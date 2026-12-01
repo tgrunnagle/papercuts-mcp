@@ -60,7 +60,7 @@ deployment.
 | D2 | **Streamable HTTP, stateless mode, single `/mcp` endpoint** | No tool needs server-to-client requests or sessions. Stateless mode makes restarts simple and lets several `serve` processes share one database (migrations, the backfill worker, and the duplicate check coordinate through Postgres advisory locks). |
 | D3 | **Postgres 17 + pgvector + pg_trgm** | One datastore covers relational data, JSONB context, full-text, fuzzy, and vector search. |
 | D4 | **pgx/v5 with hand-written SQL; goose for embedded migrations** | Search queries are dynamic (optional filters and sorts), which fits code generators like sqlc badly. goose migrations are embedded with `go:embed`, so the binary is self-contained. |
-| D5 | **Insert-only record, editable metadata, rebuildable search projection** | `papercuts` (the original report) and `addendums` are insert-only; a DB trigger rejects updates. Status, severity, and links live in `papercut_metadata`, which is edited directly through `papercuts_update`. Values derived from the record (current workaround, occurrence count, last seen, search vectors) live in `papercut_search`, are updated in the same transaction as each write, and can be rebuilt from the record at any time (`papercuts-mcp reindex`). The record stays trustworthy, mistakes in status or severity can be corrected, and derived data can't drift permanently. |
+| D5 | **Insert-only record, editable metadata, rebuildable search projection** | `papercuts` (the original report) and `addendums` are insert-only; a DB trigger rejects updates. Status, severity, and links live in `papercut_metadata`, which is edited directly through `papercuts_update`. Values derived from the record (current workaround, occurrence count, last seen, search vectors) live in `papercut_search`, are updated in the same transaction as each write, and can be rebuilt from the record (`papercuts-mcp reindex`, which recomputes everything but the vectors; §4.6). The record stays trustworthy, mistakes in status or severity can be corrected, and derived data can't drift permanently. |
 | D6 | **`active` boolean plus a structured resolution, in metadata** | Simple to query. A resolution (`fixed` \| `obsolete` \| `duplicate` \| `wont_fix` \| `invalid`) and a reason are required to deactivate. `invalid` closes noise without skewing fix metrics the way `wont_fix` would. |
 | D7 | **Soft-block duplicate check on report** | If a new report closely matches an active papercut, or a recently fixed one (a possible regression), the server **does not create it**. It returns the candidates, and the agent either records an occurrence or retries with `confirm_new: true`. In practice agents don't go back and clean up duplicates after creating them, so the check happens before creation. |
 | D8 | **One OpenAI-compatible `/v1/embeddings` client** | Works with Ollama (the compose default, fully local), OpenAI, vLLM, LM Studio, and others. If the embedder is unavailable, search falls back to full-text plus trigram. |
@@ -112,8 +112,9 @@ deploy/                   Dockerfile, docker-compose.yml
 - `papercuts-mcp migrate [up|down|status]`. Explicit migration control.
 - `papercuts-mcp reembed [--dims N]`. Re-embeds every papercut, for example after changing the
   model. With `--dims`, it first changes the vector column dimension (see §6.4).
-- `papercuts-mcp reindex`. Rebuilds `papercut_search` (except embeddings, which are marked stale)
-  from `papercuts` and `addendums`.
+- `papercuts-mcp reindex`. Rebuilds `papercut_search` from `papercuts` and `addendums`, except the
+  vectors, which are kept and marked stale only where the embedded text changed (§4.6). Like
+  `reembed`, it refuses to run while `serve` is up.
 - Graceful shutdown on SIGINT/SIGTERM: stop accepting connections, drain in-flight requests
   (15 s timeout), stop the worker, close the pool.
 
@@ -343,7 +344,17 @@ State rules:
 ### 4.6 Search projection (derived)
 
 `papercut_search` holds values computed from the insert-only tables. The service updates it in the
-same transaction as each write. `papercuts-mcp reindex` rebuilds it from scratch.
+same transaction as each write.
+
+`papercuts-mcp reindex` recomputes every field below except the vectors:
+
+- It takes the same exclusive advisory lock as `reembed` (§6.4) and fails fast while any `serve`
+  holds its shared lock, so no occurrence, addendum, or backfill write can interleave with it.
+- It updates rows in place (inserting any that are missing, as stale). It keeps `embedding`,
+  `embedding_model`, and `embedding_version`. Because title and description are insert-only, the
+  embedded text (§6.2) can only differ if `current_workaround` changed; only then does it bump
+  `embedding_version`, marking that row stale for the backfill worker. An unchanged corpus is
+  never re-embedded.
 
 | Field | Derived from |
 |-------|--------------|
@@ -411,8 +422,8 @@ CREATE TABLE papercut_search (
   occurrence_count   INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_count >= 1),
   last_seen_at       TIMESTAMPTZ NOT NULL,
   search_tsv         TSVECTOR NOT NULL,
-  -- embedding vector(N) is added by migration 0002, a Go migration that reads
-  -- EMBEDDING_DIMENSIONS (§6.4), together with its HNSW index.
+  -- embedding vector(N) is added by migration 0002, a Go migration that is given
+  -- the configured EMBEDDING_DIMENSIONS (§6.4), together with its HNSW index.
   embedding_model    TEXT,
   embedding_version  INTEGER NOT NULL DEFAULT 1,  -- bumped whenever the embedded text changes
   embedded_version   INTEGER                      -- embedding_version the stored vector came from
@@ -469,12 +480,12 @@ Implementations:
   OpenAI `text-embedding-3-*` models use to shorten their vectors (e.g. `text-embedding-3-large`
   at 1536).
 - `noop`: used when `EMBEDDING_ENABLED=false`. Vector search is skipped.
+- `fake`: deterministic hash-based vectors for tests.
 
 **Data sent to the embedder.** The embedder receives the text of every papercut (title,
 description, and current workaround) and every search query, after redaction (§4.4). With the
 default Ollama setup this never leaves the machine. With a hosted `EMBEDDING_BASE_URL` (OpenAI, for
 example), it goes to that provider. The README and §9 say so.
-- `fake`: deterministic hash-based vectors for tests.
 
 ### 6.2 What gets embedded
 
@@ -489,8 +500,9 @@ The embedded text is `title + "\n\n" + description + "\n\nWorkaround: " + curren
   without a vector, so it is stale, and the duplicate check runs without the vector signal.
 - **Backfill worker:** every `EMBEDDING_BACKFILL_INTERVAL` (default 30 s), embeds stale rows in
   batches of 32, with exponential backoff while the embedder is failing.
-  - Only one worker runs at a time across all `serve` processes: it holds a Postgres session
-    advisory lock, and other processes skip the cycle.
+  - Only one worker runs at a time across all `serve` processes. Each cycle runs in a transaction
+    that first calls `pg_try_advisory_xact_lock`; a process that doesn't get it skips the cycle.
+    The lock ends with the transaction, so it can't leak onto a pooled connection.
   - For each row it records the `embedding_version` it read, embeds without holding row locks, and
     writes back with `UPDATE … SET embedding = $v, embedded_version = $snap, embedding_model = $m
     WHERE papercut_id = $id AND embedding_version = $snap`. If a `workaround` addendum committed in
@@ -506,16 +518,31 @@ suggests `EMBEDDING_REQUEST_DIMENSIONS` for models that can shorten their output
 
 - **First install.** Migration 0002 is a goose Go migration. It creates the `embedding` column with
   the configured dimension, so a fresh install with any supported model needs no extra step.
+  - The dimension is passed in explicitly when the migrations are registered (the migration never
+    reads the environment). Only `migrate up` (and auto-migrate in `serve`) needs a valid
+    `EMBEDDING_DIMENSIONS`; `migrate down` and `migrate status` work without embedding config.
+  - 0002's down step drops the HNSW index and the `embedding` column, and sets `embedding_model`
+    and `embedded_version` to NULL. This discards every vector, which is safe because they are
+    rebuildable: after the next `up`, the backfill worker re-embeds every row.
+  - A later `up` creates the column with the dimension configured at that time.
 - **Changing the dimension later.** At startup, `serve` compares `EMBEDDING_DIMENSIONS` with the
   column's dimension. If they differ, it refuses to start and points to
   `papercuts-mcp reembed --dims N`.
-- **`reembed --dims N`** requires `serve` to be stopped. Every `serve` process holds a shared
-  Postgres advisory lock for its lifetime, and `reembed` takes the same lock exclusively, failing
-  fast if a server is running. In **one transaction** it then sets `embedding`, `embedding_model`,
-  and `embedded_version` to NULL on every row, drops the HNSW index, alters the column to
-  `vector(N)`, and recreates the index (fast, since the column is empty). After committing, it
-  runs the backfill loop until no stale rows remain. The backfill is driven by the stale state, so
-  an interrupted `reembed` resumes where it stopped.
+- **The serve lock.** Every `serve` process holds a shared Postgres session advisory lock for its
+  lifetime; `reembed` and `reindex` take the same lock exclusively and fail fast if a server is
+  running. A session lock belongs to one backend connection, so each holder takes it on a
+  **dedicated connection** opened with `pgx.Connect`, outside the pool (pgxpool would otherwise
+  recycle the connection after `MaxConnLifetime` and drop the lock without notice). `serve` pings
+  that connection every 30 s. If the connection is lost, it reconnects and re-acquires the shared
+  lock; if it can't (because `reembed` or `reindex` now holds it), `serve` logs why and exits
+  non-zero.
+- **`reembed --dims N`** requires `serve` to be stopped (it takes the serve lock exclusively). If
+  the column is not already `vector(N)`, it runs **one transaction** that sets `embedding`,
+  `embedding_model`, and `embedded_version` to NULL on every row, drops the HNSW index, alters the
+  column to `vector(N)`, and recreates the index (fast, since the column is empty). If the column
+  is already `vector(N)`, it skips that step. Either way it then runs the backfill loop until no
+  stale rows remain. The backfill is driven by the stale state, so rerunning the same command
+  after an interruption resumes where it stopped instead of discarding finished vectors.
 
 **Model.** The vector list and the duplicate check only compare against rows whose
 `embedding_model` equals the configured model, so vectors from different models are never mixed.
@@ -534,9 +561,11 @@ Each list applies the same filters (`state`, `resolution`, `context_filter`, `se
 
 1. **Full-text:** `search_tsv @@ websearch_to_tsquery('simple', $q)`, ranked by `ts_rank_cd`.
 2. **Trigram:** `$q <% title`, ranked by `word_similarity($q, title)`, with
-   `pg_trgm.word_similarity_threshold` set per transaction (default 0.5). Word similarity compares
-   the query against the best-matching part of the title, so short queries (`docker`) and typos
-   (`dokcer`) match long titles. Whole-string `similarity()` is used only to compare title with
+   `pg_trgm.word_similarity_threshold` set per transaction to `SEARCH_TRIGRAM_THRESHOLD`
+   (default 0.3). Word similarity compares the query against the best-matching part of the title,
+   so short queries (`docker`) and typos match long titles. Transposition typos in short words
+   score low (`dokcer` against "…Docker…" is about 0.43), hence the low default; loose matches
+   only add a candidate to one list, and fusion ranks it. Whole-string `similarity()` is used only to compare title with
    title in the duplicate check (§7.4).
 3. **Vector:** `embedding <=> $qvec`, ranked by cosine distance, restricted to rows whose
    `embedding_model` is the configured model. Filtered queries run with
@@ -609,8 +638,19 @@ A candidate matches if any of these holds:
 
 - vector cosine similarity ≥ `DEDUP_VECTOR_THRESHOLD` (default 0.85)
 - trigram similarity ≥ `DEDUP_TRIGRAM_THRESHOLD` (default 0.6)
-- the candidate ranks first in at least two of the three signals. This still works when the
-  embedder is down (full-text and trigram both rank it first).
+- the candidate ranks first in at least two of the three signals, counting a signal only when its
+  score also clears a floor. This still works when the embedder is down (full-text and trigram
+  both rank it first).
+
+Ranks are computed **per pool** (the active pool and the regression pool are ranked separately). A
+candidate with a zero score has no rank in that signal. The floors keep the rule from firing on
+tiny pools, where the only row ranks first on everything:
+
+| Signal | Floor for the two-of-three rule |
+|--------|----------------------------------|
+| Vector | cosine similarity ≥ 0.70 |
+| Trigram | title `similarity` ≥ 0.3 |
+| Full-text | the candidate shares at least two of the new title's lexemes, ignoring a built-in list of common stop words (`the`, `is`, `when`, `not`, …), which the `simple` configuration keeps |
 
 **Concurrency.** Two agents hitting the same friction at the same moment could both pass the check
 and both create a papercut. To prevent that, the check and the insert run in one transaction that
@@ -768,7 +808,8 @@ non-zero with a clear message if any are invalid.
 | `EMBEDDING_DOCUMENT_PREFIX` / `EMBEDDING_QUERY_PREFIX` | `search_document: ` / `search_query: ` | Set these to empty for OpenAI models. |
 | `EMBEDDING_TIMEOUT` | `5s` | |
 | `EMBEDDING_BACKFILL_INTERVAL` | `30s` | |
-| `DEDUP_VECTOR_THRESHOLD` / `DEDUP_TRIGRAM_THRESHOLD` | `0.85` / `0.6` | |
+| `SEARCH_TRIGRAM_THRESHOLD` | `0.3` | `pg_trgm.word_similarity_threshold` for the search trigram list (§7.1). |
+| `DEDUP_VECTOR_THRESHOLD` / `DEDUP_TRIGRAM_THRESHOLD` | `0.85` / `0.6` | Thresholds for an outright match. The two-of-three floors are fixed (§7.4). |
 | `DEDUP_REGRESSION_WINDOW_DAYS` | `90` | Integer number of days. How far back fixed papercuts are checked for regressions (§7.4). |
 | `PAPERCUTS_REDACT` | `true` | Secret redaction on write (§4.4). |
 
@@ -811,7 +852,9 @@ non-zero with a clear message if any are invalid.
   boost, cursor encoding, skill templating, config parsing.
 - **Store and search integration:** testcontainers-go with `pgvector/pgvector:pg17` and the fake
   embedder. Covers migrations up and down, the immutability triggers, the metadata CHECK
-  constraints, `reindex` producing the same projection as incremental writes, context containment
+  constraints, migration 0002 down and up again (with a different dimension) leaving every row
+  stale, `reindex` producing the same projection as incremental writes and refusing to run while a
+  server holds its lock, context containment
   (including matches through addendums and metadata), each retrieval list, and dedup thresholds against a small
   fixture corpus of known duplicate and distinct pairs.
 - **MCP end-to-end:** an `httptest` server and the go-sdk client over streamable HTTP. Covers listing
@@ -843,7 +886,8 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 - **1.1 Migration framework.** ← 0.3. AC: goose with embedded migrations and the Postgres session
   locker; `migrate up|down|status`; auto-migrate on `serve`; `/readyz` reports pending migrations.
 - **1.2 Initial schema.** ← 1.1. AC: the §5 migrations (0001 SQL; 0002 Go migration that adds the
-  `embedding` column with the configured dimension), including the immutability triggers and
+  `embedding` column with the dimension passed in at registration, and whose down step drops it;
+  §6.4), including the immutability triggers and
   metadata CHECK constraints; down migration; integration tests proving that updates to
   `papercuts` and `addendums` fail and that invalid metadata states are rejected.
 - **1.3 Integration test harness.** ← 1.1. AC: testcontainers helper giving each test package a fresh
@@ -853,7 +897,9 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 - **1.5 Store: record, metadata, and projection operations.** ← 1.2, 1.4. AC: create (all three
   rows in one transaction), get (with addendums), append-addendum (updating `papercut_search` in the
   same transaction, with `SELECT … FOR UPDATE` on the projection row so concurrent occurrences
-  don't lose updates), metadata update; `reindex` rebuilds the projection from the record; queries
+  don't lose updates), metadata update; `reindex` rebuilds the projection from the record under
+  the exclusive serve lock, keeping vectors and bumping `embedding_version` only where the
+  workaround changed (§4.6); queries
   for all papercuts by `repo_name` use the §5 indexes (checked with `EXPLAIN` in a test).
 - **1.6 Service layer state rules.** ← 1.5. AC: the §4.2 and §4.5 rules, enforced with actionable
   errors; `papercuts_update` semantics (omitted vs. null, no-op calls, edits to an inactive
@@ -873,17 +919,22 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   prefixes; optional `dimensions` request field; timeout handling; HTTP client tests against a stub server; dimension mismatch in the
   response raises an error.
 - **2.2 Embedding lifecycle.** ← 1.5, 2.1. AC: synchronous embed on report with fallback to stale;
-  `embedding_version` bumped by workaround addendums; a single backfill worker (advisory lock) with
-  batching, backoff, version-conditional write-back, and graceful stop; tests with fake and failing
-  embedders, including a workaround addendum that lands mid-embed.
+  `embedding_version` bumped by workaround addendums; a single backfill worker
+  (`pg_try_advisory_xact_lock` per cycle) with batching, backoff, version-conditional write-back,
+  and graceful stop; tests with fake and failing embedders, including a workaround addendum that
+  lands mid-embed.
 - **2.3 Dimension and model checks, plus `reembed`.** ← 2.2. AC: §6.4 dimension limit in config;
   startup dimension check; rows from another model marked stale and excluded from vector search;
-  `reembed --dims` in one transaction, refused while `serve` holds its lock, and resumable;
-  integration test that changes the dimension on a populated table.
+  the serve lock on a dedicated connection, with health checks and re-acquire-or-exit (§6.4), and
+  a test that kills that connection and checks `serve` re-acquires the lock; `reembed --dims` in
+  one transaction, refused while `serve` holds its lock, and resumable by rerunning the same command
+  without discarding finished vectors; integration test that changes the dimension on a populated
+  table.
 
 ### Epic 3 — Search and dedup
 - **3.1 Full-text and trigram retrieval.** ← 1.5. AC: queries with every §8.3 filter (`state`,
-  `resolution`, `resolved_since`, …); word-similarity trigram matching, with a short-query test;
+  `resolution`, `resolved_since`, …); word-similarity trigram matching, with a short-query test
+  and a typo test (`dokcer` finds a title containing "Docker");
   context filter matches through addendums and metadata; integration tests.
 - **3.2 Vector retrieval.** ← 2.2. AC: cosine ranking with filters; iterative scan settings;
   only rows from the configured model; integration tests with the fake embedder, including a
@@ -895,7 +946,9 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   pagination tests that page through results with `context_prefer` set and with `sort=resolved`
   without skipping or repeating rows.
 - **3.4 Duplicate and regression detection.** ← 3.3. AC: §7.4 rules over both pools (active, and
-  recently fixed), scored exactly; the two-of-three rule, including when the embedder is down;
+  recently fixed), scored exactly; the two-of-three rule with its floors and per-pool ranks,
+  including when the embedder is down; fixture tests with a one-row active pool and a one-row
+  regression pool, where an unrelated report is created;
   check and insert serialized under an advisory lock, with a concurrent-report test; `match_kind`
   on candidates, each including `current_workaround`; configurable thresholds and regression window; `confirm_new` usage logged; a fixture corpus test of the
   thresholds, with results recorded in the PR.
