@@ -773,10 +773,25 @@ when the SDK catches up.
 | Skill | Prompt name (args) | Skill resource | Purpose |
 |-------|--------------------|----------------|---------|
 | Overview | `papercuts-overview` | `skill://papercuts-overview/SKILL.md` | What a papercut is (and isn't), the two modes, the tool map, and the rule: no secrets or tokens in any field. |
-| Workaround mode | `papercuts-check` (`repo_name?`, `task?`) | `skill://papercuts-check/SKILL.md` | At task start: search with `context_prefer` = the current repo, read the top hits with `get`, apply the workarounds, and record an occurrence when a known papercut is hit again. |
+| Workaround mode | `papercuts-check` (`repo_name?`, `task?`) | `skill://papercuts-check/SKILL.md` | At task start: the two-step check below (a repo browse plus a task query), read the top hits with `get`, apply the workarounds, and record an occurrence when a known papercut is hit again. |
 | Filing | `papercuts-filing` (`repo_name?`) | `skill://papercuts-filing/SKILL.md` | The filing bar and never-log list (below), search first, how to write the title, description, and workaround, which context keys to fill (including `evidence` and `session_id`), how to handle `possible_duplicates` (duplicate vs. regression), and "record it and continue the task". |
 | Fix planning | `papercuts-fix` (`repo_name?`, `limit?`) | `skill://papercuts-fix/SKILL.md` | Browse by `occurrences` / `severity`, group related papercuts, propose a plan, set `github.issue_url` in metadata context with `papercuts_update` when work starts, and resolve with `papercuts_update` (`active: false`, `resolution`, `resolution_note`, `github.pr_url` and `fix.kind` in `context_patch`) once the fix merges. Close noise as `invalid`. Check recently fixed papercuts (`state=inactive`, `resolution=fixed`, `sort=resolved`) so they aren't fixed twice. |
 | Context keys | — | `papercuts://reference/context-keys` (plain resource) | The table of well-known keys from §4.3. |
+
+**Task-start check (check skill).** Neither kind of search alone covers what an agent needs
+before it starts work, so the skill runs two and merges them:
+
+1. **Repo browse.** When the repo is known: browse mode with
+   `context_filter: {"repo_name": …}`, `sort=occurrences`, `limit=5`. This surfaces the repo's
+   most-hit gotchas (for example, "the Makefile needs Docker running"), which the task's wording
+   wouldn't match. Skipped when there is no repo, since an unfiltered browse is mostly noise.
+2. **Task query.** When the agent has a task description: query mode with the task, a few key
+   terms from it (tools, commands, paths), and `context_prefer: {"repo_name": …}`, default limit.
+   This finds papercuts relevant to the task, including ones first seen in other repos.
+
+The agent merges the two result lists by `id` and calls `papercuts_get` only on hits that look
+relevant to the task. With neither a repo nor a task, it skips the check. The check is meant to
+cost two small calls; the skill tells the agent not to page through further results at task start.
 
 MCP prompt arguments are always strings. `limit` is parsed as an integer (default 10, max 50), and
 an invalid value returns an error. Skill and prompt names use hyphens (`papercuts-filing`) and
@@ -1002,8 +1017,8 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   the official go-sdk supports SEP-2640 (`skills/list`, `skills/get`) and its protocol revision,
   and which §8.4 fallback to use if not. Verified against Claude Code.
 - **5.1 Author skill content.** ← 4.2–4.4 (the tool names must be final). AC: the four `SKILL.md`
-  files with frontmatter, including the §8.4 filing bar and never-log list, and the context-keys
-  reference; each reviewed by running a real agent session against a local server.
+  files with frontmatter, including the §8.4 filing bar and never-log list, the §8.4 two-step
+  task-start check, and the context-keys reference; each reviewed by running a real agent session against a local server.
 - **5.2 Expose skills as prompts.** ← 5.1. AC: prompts with optional arguments, rendered with
   templates; E2E `prompts/list` and `prompts/get`.
 - **5.3 Expose skills through the Skills extension and resources.** ← 5.0, 5.1. AC: `skills/list`
