@@ -545,11 +545,16 @@ The embedded text is `title + "\n\n" + description + "\n\nWorkaround: " + curren
   without a vector, so it is stale, and the duplicate check runs without the vector signal.
 - **Backfill worker:** every `EMBEDDING_BACKFILL_INTERVAL` (default 30 s), embeds stale rows in
   batches of 32, with exponential backoff while the embedder is failing.
-  - Only one worker runs at a time across all `serve` processes. Each cycle runs in a transaction
-    that first calls `pg_try_advisory_xact_lock`; a process that doesn't get it skips the cycle.
-    The lock ends with the transaction, so it can't leak onto a pooled connection.
+  - Only one worker runs at a time across all `serve` processes. For each cycle the worker acquires
+    a connection and opens a transaction on it that does **nothing but** call
+    `pg_try_advisory_xact_lock`; a process that doesn't get the lock skips the cycle. That
+    transaction writes nothing, so it takes no row locks. It is committed at the end of the cycle,
+    which releases the lock, so the lock can't leak onto a pooled connection.
   - For each row it records the `embedding_version` it read, embeds without holding row locks, and
-    writes back with `UPDATE … SET embedding = $v, embedded_version = $snap, embedding_model = $m
+    writes back with a separate, autocommitted statement through the pool (never inside the lock's
+    transaction, so a write-back's row lock is released at once and occurrence and addendum writes
+    never wait on embedder calls):
+    `UPDATE … SET embedding = $v, embedded_version = $snap, embedding_model = $m
     WHERE papercut_id = $id AND embedding_version = $snap`. If a `workaround` addendum committed in
     the meantime, the update matches nothing and the row stays stale for the next cycle.
 - **Query time:** if embedding the query fails, the vector list is dropped from fusion. The response
@@ -581,6 +586,12 @@ suggests `EMBEDDING_REQUEST_DIMENSIONS` for models that can shorten their output
   that connection every 30 s. If the connection is lost, it reconnects and re-acquires the shared
   lock; if it can't (because `reembed` or `reindex` now holds it), `serve` logs why and exits
   non-zero.
+- **Closing the gap.** The session lock detects a running server; it doesn't by itself stop writes
+  in the seconds between a lost connection and the next ping. So every write transaction in
+  `serve`, and every backfill write-back, also calls `pg_try_advisory_xact_lock_shared` on the same
+  key. If `reembed` or `reindex` holds it exclusively, the write returns an `isError` ("maintenance
+  in progress; retry shortly") and the write-back is skipped (the row stays stale). No write can
+  interleave with `reembed` or `reindex`.
 - **`reembed --dims N`** requires `serve` to be stopped (it takes the serve lock exclusively). If
   the column is not already `vector(N)`, it runs **one transaction** that sets `embedding`,
   `embedding_model`, and `embedded_version` to NULL on every row, drops the HNSW index, alters the
@@ -608,10 +619,11 @@ Each list applies the same filters (`state`, `resolution`, `context_filter`, `se
 2. **Trigram:** `$q <% title`, ranked by `word_similarity($q, title)`, with
    `pg_trgm.word_similarity_threshold` set per transaction to `SEARCH_TRIGRAM_THRESHOLD` (default
    0.3). Word similarity compares the query against the best-matching part of the title, so short
-   queries (`docker`) and typos match long titles. Transposition typos in short words score low
-   (`dokcer` against "…Docker…" is about 0.43), hence the low default; loose matches only add a
-   candidate to one list, and fusion ranks it. Whole-string `similarity()` is used only to compare
-   title with title in the duplicate check (§7.4).
+   queries (`docker`) and substitution typos (`dicker`, about 0.4 against "…Docker…") match long
+   titles. Transpositions in short words score lower (`dokcer` is about 0.29) and are not a goal of
+   the trigram list; lowering the threshold to catch them would add noise to every query. Loose
+   matches only add a candidate to one list, and fusion ranks it. Whole-string `similarity()` is
+   used only to compare title with title in the duplicate check (§7.4).
 3. **Vector:** `embedding <=> $qvec`, ranked by cosine distance, restricted to rows whose
    `embedding_model` is the configured model. Filtered queries run with
    `SET LOCAL hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search = 100` (pgvector 0.8 or
@@ -1008,13 +1020,16 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   server; dimension mismatch in the response raises an error.
 - **2.2 Embedding lifecycle.** ← 1.5, 2.1. AC: synchronous embed on report with fallback to stale;
   `embedding_version` bumped by workaround addendums; a single backfill worker
-  (`pg_try_advisory_xact_lock` per cycle) with batching, backoff, version-conditional write-back,
-  and graceful stop; tests with fake and failing embedders, including a workaround addendum that
-  lands mid-embed.
+  (`pg_try_advisory_xact_lock` in a transaction that does nothing else) with batching, backoff,
+  autocommitted version-conditional write-backs, and graceful stop; tests with fake and failing
+  embedders, including a workaround addendum that lands mid-embed, and a slow embedder during
+  which occurrence writes don't block.
 - **2.3 Dimension and model checks, plus `reembed`.** ← 2.2. AC: §6.4 dimension limit in config;
   startup dimension check; rows from another model marked stale and excluded from vector search;
   the serve lock on a dedicated connection, with health checks and re-acquire-or-exit (§6.4), and
-  a test that kills that connection and checks `serve` re-acquires the lock; `reembed --dims` in
+  a test that kills that connection and checks `serve` re-acquires the lock; the per-write shared
+  transaction lock, with a test that writes are refused while `reindex` holds the lock;
+  `reembed --dims` in
   one transaction, refused while `serve` holds its lock, and resumable by rerunning the same command
   without discarding finished vectors; integration test that changes the dimension on a populated
   table.
@@ -1022,7 +1037,8 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 ### Epic 3 — Search and dedup
 - **3.1 Full-text and trigram retrieval.** ← 1.5. AC: queries with every §8.3 filter (`state`,
   `resolution`, `resolved_since`, …); word-similarity trigram matching, with a short-query test
-  and a typo test (`dokcer` finds a title containing "Docker");
+  and a typo test (`dicker` finds a title containing "Docker"; the threshold is calibrated
+  against it);
   context filter matches through addendums and metadata; integration tests.
 - **3.2 Vector retrieval.** ← 2.2. AC: cosine ranking with filters; iterative scan settings;
   only rows from the configured model; integration tests with the fake embedder, including a
@@ -1064,7 +1080,8 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   and which §8.4 fallback to use if not. Verified against Claude Code.
 - **5.1 Author skill content.** ← 4.2–4.4 (the tool names must be final). AC: the four `SKILL.md`
   files with frontmatter, including the §8.4 filing bar and never-log list, the §8.4 two-step
-  task-start check, and the context-keys reference; each reviewed by running a real agent session against a local server.
+  task-start check, and the context-keys reference; each reviewed by running a real agent session
+  against a local server.
 - **5.2 Expose skills as prompts.** ← 5.1. AC: prompts with optional arguments, rendered with
   templates; E2E `prompts/list` and `prompts/get`.
 - **5.3 Expose skills through the Skills extension and resources.** ← 5.0, 5.1. AC: `skills/list`
