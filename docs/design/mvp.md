@@ -275,29 +275,37 @@ queries, or the logs, including when a report returns `possible_duplicates` and 
 Length validation runs on the redacted text, so a replacement that pushes a field past its limit
 returns the usual actionable `isError`, never a database constraint error.
 
-Both rules below use one list of **secret names**: `password`, `passwd`, `secret`, `token`,
-`apikey`, `accesskey`, `privatekey`, `authorization`, `credential`, `credentials`. A name such as
-`AWS_SECRET_ACCESS_KEY` or `clientSecret` is split into words on `_`, `-`, `.`, and camelCase
-boundaries; it is sensitive when its **last word**, or its last two words joined (`api_key`,
-`access_key`, `private_key`), is on the list. So `DB_PASSWORD`, `GITHUB_TOKEN`, and
-`aws_secret_access_key` are sensitive, while `max_tokens`, `token_count`, `tokenizer`,
-`credential_helper`, and `secret_scanning` are not.
+**Sensitive names.** Both rules below share one predicate, implemented once. A name is sensitive
+when its lowercased form, with `_`, `-`, and `.` removed, **ends with** one of: `password`,
+`passwd`, `secret`, `secretkey`, `token`, `apikey`, `accesskey`, `privatekey`, `authorization`,
+`credential`, `credentials`.
 
-**Value patterns** (free text and context values):
+- Sensitive: `DB_PASSWORD`, `PGPASSWORD`, `GITHUB_TOKEN`, `clientSecret`, `SECRET_KEY`,
+  `AWS_SECRET_KEY`, `aws_secret_access_key`, `Proxy-Authorization`.
+- Not sensitive: `max_tokens`, `token_count`, `tokenizer`, `credential_helper`, `secret_scanning`.
 
-- `Authorization: Bearer …` and `Basic …` headers
-- Assignments to a sensitive name, in env, URL-query, YAML, and JSON forms: `GITHUB_TOKEN=…`,
-  `?access_token=…`, `CLIENT_SECRET: …`, `"password": "…"`. Roughly
-  `(?i)\b[\w.-]*(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credentials?)["']?\s*[:=]\s*["']?([^\s"'&,;]+)`,
-  with only the value group replaced.
-- Well-known key formats: GitHub tokens (`ghp_`, `gho_`, `ghs_`, `github_pat_`), AWS access key IDs,
-  Anthropic and OpenAI keys (`sk-…`), Slack tokens (`xox…`), and PEM private-key blocks
-- Passwords in connection strings (`scheme://user:PASSWORD@host`)
+**Value patterns** (free text and context values), applied in this order:
 
-**Key names** (context only). When a context key is a sensitive name, its string value, or every
-string under it, is redacted whatever it looks like. Numbers, booleans, and `null` are left alone:
-they can't hold a secret, redacting them would change their JSON type, and in a `context_patch` a
-`null` is a key delete.
+1. **Authorization values.** For a name ending in `authorization` (a header such as
+   `Authorization: token abc`, or a quoted JSON/YAML key), everything after the separator up to
+   the end of the line or the closing quote is replaced, whatever the scheme (`Bearer`, `Basic`,
+   `token`, `Digest`, …).
+2. **Assignments to a sensitive name**, in env, URL-query, YAML, and JSON forms (`GITHUB_TOKEN=…`,
+   `?access_token=…`, `CLIENT_SECRET: …`, `"password": "…"`): an identifier (`[\w.-]+`,
+   optionally quoted) that passes the predicate, then `=` or `:`, then the value. Only the value
+   is replaced, and where it ends depends on its form:
+   - a quoted value runs to the matching unescaped closing quote, so spaces, `;`, `,`, and `&`
+     inside it are redacted too;
+   - in URL-query form (the name follows `?` or `&`), the value stops at `&`, `#`, or whitespace;
+   - otherwise it stops only at whitespace or the end of the line.
+3. **Well-known key formats:** GitHub tokens (`ghp_`, `gho_`, `ghs_`, `github_pat_`), AWS access key
+   IDs, Anthropic and OpenAI keys (`sk-…`), Slack tokens (`xox…`), and PEM private-key blocks.
+4. **Passwords in connection strings** (`scheme://user:PASSWORD@host`).
+
+**Key names** (context only). When a context key is a sensitive name, its string and number
+values, or every string and number under it, are replaced with `[REDACTED:<kind>]`, whatever they
+look like (a number becomes that string). Booleans and `null` are left alone: they can't hold a
+secret, and in a `context_patch` a `null` is a key delete.
 
 The write response includes `redacted: ["<kind>", …]` when anything was replaced, so the agent
 knows. Redaction is on by default (`PAPERCUTS_REDACT=true`). It is a safety net, not a guarantee;
@@ -850,8 +858,8 @@ non-zero with a clear message if any are invalid.
 
 | Variable | Default | Notes |
 |----------|---------|-------|
-| `PAPERCUTS_HTTP_ADDR` | `127.0.0.1:8080` | Loopback by default, because there is no auth. The Docker image sets `0.0.0.0:8080`. `serve` logs a warning when bound to a non-loopback address, unless `PAPERCUTS_PUBLISHED_ON_LOOPBACK` is set. |
-| `PAPERCUTS_PUBLISHED_ON_LOOPBACK` | `false` | Set by docker-compose only, where the port is published on `127.0.0.1` (§10). It turns the non-loopback warning into an info line saying the server relies on the host publishing only on loopback. The image does not set it, so a bare `docker run` still warns. |
+| `PAPERCUTS_HTTP_ADDR` | `127.0.0.1:8080` | Loopback by default, because there is no auth. The Docker image sets `0.0.0.0:8080`. `serve` logs a warning when bound to a non-loopback address, unless `PAPERCUTS_PUBLISH_HOST` is a loopback address. |
+| `PAPERCUTS_PUBLISH_HOST` | unset | The host address the container's port is published on. docker-compose uses this one value for both its port mapping and the container's environment (§10), so the two can't disagree. When it is a loopback address, the non-loopback warning becomes an info line saying the server relies on loopback publishing; when it is anything else, or unset (a bare `docker run`), the warning stays. |
 | `PAPERCUTS_DATABASE_URL` | — (required) | libpq / pgx URL. pgx also honors the libpq variables (`PGPASSWORD`, …), so the password can be kept out of the URL. |
 | `PAPERCUTS_AUTO_MIGRATE` | `true` | |
 | `PAPERCUTS_ALLOWED_ORIGINS` | `http://localhost:*,http://127.0.0.1:*` | |
@@ -877,7 +885,7 @@ non-zero with a clear message if any are invalid.
 - **Dockerfile:** a multi-stage build. The build stage (`golang:1.24.x`, pinned by digest) uses
   `CGO_ENABLED=0` and `-trimpath -ldflags "-s -w -X main.version=…"`. The runtime stage is
   `gcr.io/distroless/static:nonroot`, pinned by digest. Sets `PAPERCUTS_HTTP_ADDR=0.0.0.0:8080` (but
-  not `PAPERCUTS_PUBLISHED_ON_LOOPBACK`) and exposes 8080. Its `HEALTHCHECK` runs
+  not `PAPERCUTS_PUBLISH_HOST`) and exposes 8080. Its `HEALTHCHECK` runs
   `papercuts-mcp healthcheck`, a tiny subcommand that GETs `/healthz`, because distroless has no
   curl.
 - **docker-compose.yml:**
@@ -896,8 +904,10 @@ non-zero with a clear message if any are invalid.
   - `papercuts`: `PAPERCUTS_DATABASE_URL` built from the `.env` user and database, without the
     password, which is passed separately as `PGPASSWORD`, so a password containing `@`, `/`, `:`,
     or `#` needs no URL encoding. Depends on postgres (healthy) and on ollama-pull (completed,
-    `required: false`, so the stack starts without the profile). Port published only as
-    `127.0.0.1:8080:8080`, since there is no auth, and `PAPERCUTS_PUBLISHED_ON_LOOPBACK=true`.
+    `required: false`, so the stack starts without the profile). Port published as
+    `"${PAPERCUTS_PUBLISH_HOST:-127.0.0.1}:8080:8080"` (loopback by default, since there is no
+    auth), and the same `PAPERCUTS_PUBLISH_HOST` value is passed into the container, so changing
+    the published address brings the warning back.
   - `.env` sets `COMPOSE_PROFILES=embeddings`, so `docker compose up` includes Ollama by default.
 - **Pinned versions.** Images are pinned by version or digest, and the model by tag, because a new
   Ollama or model build can change vectors and make stored embeddings incomparable without any
@@ -945,8 +955,8 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 - **0.1 Repo layout, Makefile, lint, CI.** AC: the §3.1 directory skeleton; `make build test lint`;
   a GitHub Actions workflow running lint, unit tests, and a Docker build on PRs.
 - **0.2 Config and logging.** ← 0.1. AC: every §9 variable parsed and validated, with typed errors;
-  loopback default address and a warning on non-loopback binds (an info line instead when
-  `PAPERCUTS_PUBLISHED_ON_LOOPBACK` is set); slog setup; unit tests.
+  loopback default address and a warning on non-loopback binds (an info line instead only when
+  `PAPERCUTS_PUBLISH_HOST` is a loopback address); slog setup; unit tests.
 - **0.3 CLI subcommands skeleton.** ← 0.2. AC: `serve`, `migrate`, `reembed`, `reindex`,
   `healthcheck`, `version` wired up (stubs are fine) with exit codes.
 
@@ -983,11 +993,14 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 - **1.7 Secret redaction.** ← 1.4. AC: the §4.4 value and key-name patterns, applied centrally in
   the service as the first step of every tool call (including search queries); `redacted` kinds
   returned; `PAPERCUTS_REDACT` toggle; table-driven tests with positive and negative samples for
-  each pattern, including positives `AWS_SECRET_ACCESS_KEY=…`, `?access_token=…`, and
-  `"password": "…"`, and negatives `max_tokens`, `token_count`, `tokenizer`, `credential_helper`, a
-  boolean under `has_api_key`, and a `null` delete in `context_patch`; a test that the fake
-  embedder never receives an unredacted secret, including on `possible_duplicates`; a test with a
-  secret that pushes a field past its length limit.
+  each pattern, including positives `AWS_SECRET_ACCESS_KEY=…`, `SECRET_KEY=…`, `PGPASSWORD=…`,
+  `AWS_SECRET_KEY` as a context key, `?access_token=…`, `"password": "…"`, a JSON-quoted
+  `"Authorization": "Bearer …"`, `Authorization: token …`, values containing `;`, `,`, `&`,
+  spaces inside quotes, and escaped quotes, and a number under `password`; negatives
+  `max_tokens`, `token_count`, `tokenizer`, `credential_helper`, a boolean under `has_api_key`, and
+  a `null` delete in `context_patch`; a test that one predicate serves both rules; a test that the
+  fake embedder never receives an unredacted secret, including on `possible_duplicates`; a test
+  with a secret that pushes a field past its length limit.
 
 ### Epic 2 — Embeddings
 - **2.1 Embedder interface, OpenAI-compatible client, fake, and noop.** ← 0.2. AC: §6.1; doc/query
