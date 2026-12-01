@@ -30,7 +30,8 @@ deployment.
 - **Efficient queries over the record.** Reports and addendums are indexed so that searches and
   common queries (e.g. every papercut seen in a given repo) stay fast.
 - **State tracking.** Each papercut's metadata says whether it is `active`. Deactivating one requires
-  a resolution and a reason.
+  a resolution and a reason. Every state change is also recorded as an insert-only `state_change`
+  addendum, so the history of fixes and regressions survives metadata edits.
 - **Duplicate-aware reporting.** Agents search first. The server also checks a new report for
   likely duplicates and steers the agent to record an **occurrence** on the existing papercut.
 - **Hybrid search.** Full-text, trigram (fuzzy title), and semantic vector search, combined with
@@ -123,7 +124,8 @@ deploy/                   Dockerfile, docker-compose.yml
 A papercut is stored in four tables:
 
 - **`papercuts`** (insert-only): the original report.
-- **`addendums`** (insert-only): everything learned later (notes, updated workarounds, occurrences).
+- **`addendums`** (insert-only): everything learned later (notes, updated workarounds, occurrences)
+  and a history of state changes.
 - **`papercut_metadata`** (editable, one row per papercut): status, severity, and links.
 - **`papercut_search`** (derived, one row per papercut): values computed from the two insert-only
   tables, kept for fast search and sorting. It can be rebuilt at any time.
@@ -195,6 +197,15 @@ Addendums are immutable, timestamped entries attached to a papercut.
 | `note` | required | `search_tsv` |
 | `workaround` | required (the new or updated workaround) | `current_workaround`, `search_tsv`; the embedding is marked stale |
 | `occurrence` | optional (what happened this time) | `occurrence_count += 1`, `last_seen_at` |
+| `state_change` | none; the details are in its context | none |
+
+`state_change` addendums are written only by the server, never by an agent (`papercuts_add_addendum`
+accepts `note` and `workaround`). One is appended in the same transaction as any change to
+`active`, `resolution`, or `duplicate_of` (§4.5), so the record keeps every fix, closure, and
+regression even though metadata is editable. Its context is
+`{"from": {…}, "to": {…}, "cleared": {…}?}`, where `from` and `to` hold `active`, `resolution`,
+`resolution_note`, `duplicate_of`, and `resolved_at` before and after the change, and `cleared`
+holds metadata context keys removed by a reactivation (§4.5).
 
 Rules (the service enforces them):
 
@@ -274,8 +285,9 @@ redaction of existing rows is v2.
 ### 4.5 Metadata and state (editable)
 
 `papercut_metadata` holds the parts of a papercut that people and agents need to correct or update.
-It is edited directly through `papercuts_update`. Changes are last-writer-wins and keep no history
-in v1 (§13).
+It is edited directly through `papercuts_update`. Changes are last-writer-wins. State changes are
+recorded as `state_change` addendums (§4.2); other edits (severity, context, a reworded
+`resolution_note`) keep no history in v1 (§13).
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -285,21 +297,48 @@ in v1 (§13).
 | `resolution_note` | string, ≤ 8000 | Why or how it was resolved. Required when inactive. |
 | `duplicate_of` | int | Required when, and only when, `resolution = duplicate`. |
 | `resolved_at` | timestamp | Set by the server when the papercut becomes inactive; cleared when it is reactivated. |
-| `context` | JSON object | Editable links and annotations, such as `github.issue_url`, `github.pr_url`, and `fix.kind` (§4.3). Updated with JSON merge-patch semantics (RFC 7396). |
-| `updated_at` | timestamp | Set by the server. |
+| `context` | JSON object | Editable links and annotations, such as `github.issue_url`, `github.pr_url`, and `fix.kind` (§4.3). Updated with `context_patch` (below). |
+| `updated_at` | timestamp | Set by the server when anything changes. |
+
+**Update semantics** (`papercuts_update`):
+
+- An omitted field is unchanged. `null` is rejected for every field; it is only meaningful inside
+  `context_patch`, as a key delete. A call that sets no field returns an `isError`.
+- `resolution`, `resolution_note`, and `duplicate_of` are accepted only when the result is
+  inactive: either the call passes `active: false`, or the papercut is already inactive and the
+  call omits `active`. Otherwise the call returns an `isError` that says to pass `active: false`.
+  `active: true` together with any of them is also an `isError`.
+- On an inactive papercut, `resolution`, `resolution_note`, and `duplicate_of` can be changed (for
+  example, `fixed` to `wont_fix`); `resolved_at` keeps its original value.
+- A field set to the value it already has is not a change. A call that changes nothing is a no-op:
+  it returns the current metadata and touches neither `updated_at` nor the record. Repeating a call
+  therefore leaves the same state as making it once, which is what `idempotentHint` claims (§8.3).
+- **`context_patch`** is a JSON merge patch (RFC 7396): `null` deletes a key, objects merge, and
+  arrays and scalars replace. Redaction (§4.4) runs on the patch first, then the patch is merged,
+  then §4.3 validation (keys, depth, 16 KB size) runs on the **merged** document. A patch that is
+  not a JSON object, or a merged result that fails validation, returns an `isError` that names the
+  rule and leaves the metadata unchanged.
 
 State rules:
 
 - Setting `active = false` requires `resolution` and `resolution_note`. Setting `active = true`
-  clears `resolution`, `resolution_note`, `duplicate_of`, and `resolved_at`.
+  clears `resolution`, `resolution_note`, `duplicate_of`, and `resolved_at`. It also removes the
+  `fix` and `github.pr_url` keys from metadata context, since they describe a fix that didn't hold.
+  `github.issue_url` is kept, because the issue usually still tracks the work.
+- Any change to `active`, `resolution`, or `duplicate_of` appends a `state_change` addendum (§4.2) in
+  the same transaction, holding the before and after values and any context keys the change
+  removed. This covers `papercuts_update` and `papercuts_record_occurrence` with `reopen: true`.
 - Resolution values: `fixed` (a change removed the friction), `obsolete` (the tool or code is
   gone), `duplicate`, `wont_fix` (real, but intentionally accepted), `invalid` (noise: not a
   papercut, a one-off mistake, or a report that fails the filing bar in §8.4).
-- `duplicate_of` must name a different papercut that is **active**. If the target is inactive, the
-  error names the papercut it resolves to (following its `duplicate_of`), so the agent can retry
-  against that one. Because active papercuts never have a `duplicate_of`, chains and cycles can't
-  form. An update that sets `duplicate_of` locks both metadata rows in id order, so two concurrent
-  updates can't make two papercuts duplicates of each other.
+- `duplicate_of` must name a different papercut that is **not itself a duplicate**. It may be
+  active or inactive (for example, a papercut already closed as `fixed` or `wont_fix`). If the
+  target is a duplicate, the error names the root it resolves to (following `duplicate_of`), so the
+  agent can retry against that one. Chains can still form later (A is marked a duplicate of B, then
+  B of C), so readers follow `duplicate_of` to the root; `papercuts_get` returns that root as
+  `duplicate_root`. **Cycles can't form**: closing a cycle would require targeting a papercut that
+  already has a `duplicate_of`. An update that sets `duplicate_of` locks both metadata rows in id
+  order, so two concurrent updates can't make two papercuts duplicates of each other.
 
 ### 4.6 Search projection (derived)
 
@@ -324,7 +363,7 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 CREATE TYPE severity       AS ENUM ('low', 'medium', 'high');
 CREATE TYPE resolution     AS ENUM ('fixed', 'obsolete', 'duplicate', 'wont_fix', 'invalid');
-CREATE TYPE addendum_kind  AS ENUM ('note', 'workaround', 'occurrence');
+CREATE TYPE addendum_kind  AS ENUM ('note', 'workaround', 'occurrence', 'state_change');
 
 -- Insert-only: the original report
 CREATE TABLE papercuts (
@@ -344,7 +383,7 @@ CREATE TABLE addendums (
   body         TEXT CHECK (body IS NULL OR char_length(body) <= 8000),
   context      JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CHECK (kind = 'occurrence' OR body IS NOT NULL)
+  CHECK (kind IN ('occurrence', 'state_change') OR body IS NOT NULL)
 );
 
 -- Editable: status, severity, links
@@ -525,14 +564,26 @@ tell how confident a result is.
 ### 7.3 Browse mode (no query)
 
 When `query` is empty, search becomes a filtered list sorted by `sort`: `last_seen` (default),
-`occurrences`, `severity` (then occurrences), `created`, or `resolved` (by `resolved_at`).
-Pagination uses an opaque `cursor`: a keyset over (sort key, id), bound to the filters it was
-issued with. A cursor reused with different filters is rejected. Fix-planning agents use
-`sort=occurrences` or `sort=severity`, and `state=inactive, resolution=fixed, sort=resolved` to see
-what was fixed recently.
+`occurrences`, `severity` (then occurrences), `created`, or `resolved` (by `resolved_at`). Every
+order ends with `id` as a tie-breaker. Fix-planning agents use `sort=occurrences` or
+`sort=severity`, and `resolution=fixed, sort=resolved` to see what was fixed recently.
 
-**Query mode** (non-empty `query`) returns a single page ranked by relevance. It ignores `sort`,
-never returns `next_cursor`, and rejects a `cursor`.
+Pagination uses an opaque `cursor`: a keyset over (preferred, sort key, id), where `preferred` is
+whether the papercut matches `context_prefer` and is present only when `context_prefer` is set.
+Every sort key is non-null for the rows it can apply to (see `sort=resolved` below), so the keyset
+comparison never meets a NULL. A cursor is bound to the filters, `context_prefer`, and `sort` it
+was issued with. Reusing it with any of them changed returns an `isError`: *"cursor was issued for
+a different search; repeat the search without cursor"*.
+
+**Parameter rules** (violations return an `isError` naming the conflict):
+
+- `resolution` or `resolved_since` imply `state=inactive` when `state` is omitted. Passing either
+  with `state=active` is an error, since it could never match.
+- `sort=resolved` requires `state=inactive`, given or implied, because active papercuts have no
+  `resolved_at`.
+- **Query mode** (non-empty `query`) returns a single page ranked by relevance and never returns
+  `next_cursor`. It rejects `sort` and `cursor`, so an agent never silently gets an order it
+  didn't ask for.
 
 ### 7.4 Duplicate check on report
 
@@ -574,7 +625,8 @@ response tells the agent what to do next:
 - **duplicate:** record an occurrence on the matching papercut, and add a `workaround` or `note`
   addendum if you learned something new
 - **regression:** call `papercuts_record_occurrence` with `reopen: true` and what you saw. This
-  reactivates the papercut and records the occurrence (count and last seen) in one transaction.
+  reactivates the papercut, records the occurrence (count and last seen), and appends a
+  `state_change` addendum that keeps the failed fix's details, all in one transaction.
 - **no real match:** call again with `confirm_new: true`
 
 Papercuts closed as `wont_fix`, `invalid`, `obsolete`, or `duplicate` are deliberately not
@@ -624,18 +676,21 @@ tool results with `isError: true` and an actionable message (for example, *"pape
 
 | Tool | Input | Output |
 |------|-------|--------|
-| `papercuts_search` | `query?`, `state?` (`active` default \| `inactive` \| `any`), `resolution?`, `context_filter?`, `context_prefer?`, `severity_min?`, `seen_since?`, `resolved_since?`, `sort?` (browse mode only), `limit?` (default 10, max 50), `cursor?` (browse mode only) | `results[]` of summaries, `next_cursor?`, `degraded?` |
-| `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (default 20, newest first) | full papercuts: report, metadata, projection values, and `addendums[]` |
+| `papercuts_search` | `query?`, `state?` (`active` default \| `inactive` \| `any`), `resolution?`, `context_filter?`, `context_prefer?`, `severity_min?`, `seen_since?`, `resolved_since?`, `sort?` (browse mode only), `limit?` (default 10, max 50), `cursor?` (browse mode only); combinations as in §7.3 | `results[]` of summaries, `next_cursor?`, `degraded?` |
+| `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (default 20, newest first) | full papercuts: report, metadata (with `duplicate_root?`), projection values, and `addendums[]` (including `state_change` entries) |
 | `papercuts_report` | `title`, `description`, `workaround?`, `severity?`, `context?`, `confirm_new?` | `status: "created" \| "possible_duplicates"`, `papercut?`, `candidates?` (each with `match_kind`), `redacted?` |
 | `papercuts_record_occurrence` | `id`, `body?`, `context?`, `reopen?` (required to record on an inactive papercut) | updated summary |
 | `papercuts_add_addendum` | `id`, `kind: "note" \| "workaround"`, `body`, `context?` | the addendum plus the updated summary |
-| `papercuts_update` | `id`, `severity?`, `active?`, `resolution?`, `resolution_note?`, `duplicate_of?` (required when, and only when, `resolution=duplicate`), `context_patch?` (JSON merge patch for metadata context, e.g. `github.pr_url`, `fix.kind`) | updated metadata plus the updated summary |
+| `papercuts_update` | `id`, `severity?`, `active?`, `resolution?`, `resolution_note?`, `duplicate_of?` (required when, and only when, `resolution=duplicate`), `context_patch?` (JSON merge patch for metadata context, e.g. `github.pr_url`, `fix.kind`); semantics in §4.5 | updated metadata plus the updated summary |
 
 **Annotations.** Every tool sets `openWorldHint: false` (it only touches its own database).
-`papercuts_search` and `papercuts_get` set `readOnlyHint: true` and `idempotentHint: true`. The
-write tools set `readOnlyHint: false` and `destructiveHint: false`: report and addendum writes only
-append, and `papercuts_update` only changes metadata that another update can change back.
-`papercuts_update` also sets `idempotentHint: true`. An E2E test asserts all of these.
+`papercuts_search` and `papercuts_get` set `readOnlyHint: true` and `idempotentHint: true`.
+`papercuts_report`, `papercuts_record_occurrence`, and `papercuts_add_addendum` set
+`readOnlyHint: false` and `destructiveHint: false`: they only append. `papercuts_update` sets
+`destructiveHint: true`, because it overwrites severity, notes, and metadata context with no history
+and can close papercuts, hiding them from default searches; clients should confirm it rather than
+auto-approve it. It also sets `idempotentHint: true`, because a repeated call is a no-op (§4.5). An
+E2E test asserts all of these.
 
 A **summary** (returned by search and writes) is
 `{id, title, severity, active, resolution?, resolved_at?, duplicate_of?, current_workaround, workaround_truncated, occurrence_count, last_seen_at, created_at, repo_name?, score?, match?}`.
@@ -761,8 +816,8 @@ non-zero with a clear message if any are invalid.
   fixture corpus of known duplicate and distinct pairs.
 - **MCP end-to-end:** an `httptest` server and the go-sdk client over streamable HTTP. Covers listing
   tools, prompts, and resources, a full workflow (report → duplicate → occurrence → workaround →
-  resolve with `papercuts_update` → regression via `record_occurrence` with `reopen`), and error
-  results.
+  resolve with `papercuts_update` → regression via `record_occurrence` with `reopen`, checking the
+  `state_change` addendums), and error results.
 - **Container smoke test (CI):** `docker compose up` with `COMPOSE_PROFILES=` (empty, so Ollama
   and the model pull are skipped) and `EMBEDDING_ENABLED=false`, wait for `/readyz`, run one MCP
   `tools/list`.
@@ -801,8 +856,12 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   don't lose updates), metadata update; `reindex` rebuilds the projection from the record; queries
   for all papercuts by `repo_name` use the §5 indexes (checked with `EXPLAIN` in a test).
 - **1.6 Service layer state rules.** ← 1.5. AC: the §4.2 and §4.5 rules, enforced with actionable
-  errors; `duplicate_of` validation with both rows locked in id order; `reopen` on
-  `record_occurrence`; `resolved_at` maintained; unit tests for the transition table.
+  errors; `papercuts_update` semantics (omitted vs. null, no-op calls, edits to an inactive
+  papercut); `duplicate_of` validation (non-duplicate target, root named in the error, both rows
+  locked in id order) and `duplicate_root`; `reopen` on `record_occurrence`; a `state_change`
+  addendum on every change to `active`, `resolution`, or `duplicate_of`, with `fix` and
+  `github.pr_url` moved out of metadata context on reactivation; `resolved_at` maintained; unit
+  tests for the transition table.
 - **1.7 Secret redaction.** ← 1.4. AC: the §4.4 value and key-name patterns, applied centrally in
   the service as the first step of every tool call (including search queries); `redacted` kinds
   returned; `PAPERCUTS_REDACT` toggle; table-driven tests with positive and negative samples for
@@ -830,8 +889,11 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   only rows from the configured model; integration tests with the fake embedder, including a
   selective filter.
 - **3.3 Hybrid fusion, context preference, and browse mode.** ← 3.1, 3.2. AC: concurrent lists +
-  RRF; `context_prefer` as a boost on relevance results only; `match` reasons; `degraded` flag; browse-mode sorts (including `resolved`) and a keyset
-  cursor bound to its filters; query mode rejects `cursor`; unit tests for fusion.
+  RRF; `context_prefer` as a boost on relevance results only; `match` reasons; `degraded` flag;
+  browse-mode sorts (including `resolved`) and a keyset cursor over (preferred, sort key, id) bound
+  to its filters, `context_prefer`, and `sort`; the §7.3 parameter rules; unit tests for fusion;
+  pagination tests that page through results with `context_prefer` set and with `sort=resolved`
+  without skipping or repeating rows.
 - **3.4 Duplicate and regression detection.** ← 3.3. AC: §7.4 rules over both pools (active, and
   recently fixed), scored exactly; the two-of-three rule, including when the embedder is down;
   check and insert serialized under an advisory lock, with a concurrent-report test; `match_kind`
@@ -848,8 +910,9 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   ← 1.6, 1.7, 3.4, 4.1. AC: §8.3; `possible_duplicates` flow, including the regression flow through
   `reopen: true`; `redacted` in responses; `isError` results for rule violations; E2E tests.
 - **4.4 Metadata tool: `papercuts_update`.** ← 1.6, 1.7, 4.1. AC: §8.3 and §4.5; merge-patch
-  semantics for `context_patch`; `redacted` in responses; E2E lifecycle test (resolve, reactivate,
-  duplicate).
+  semantics for `context_patch`, with validation on the merged document; `redacted` in responses;
+  `destructiveHint: true`; E2E lifecycle test (resolve, repeat the resolve as a no-op, reactivate
+  and check the `state_change` addendums, mark a duplicate of a fixed papercut).
 - **4.5 Server instructions.** ← 4.1. AC: §8.2 text returned at initialize; a unit test asserts it
   stays within the §8.2 budget of 2,000 characters.
 
@@ -896,7 +959,8 @@ Suggested order: Epic 0 → 1 → (2 ∥ 4.1) → 3 → 4 → 5 → 6. Epics 2 a
   days, alongside raw `occurrence_count`, so a single looping agent can't inflate a papercut. The
   data already exists in addendum contexts (`session_id`, `repo_name`).
 - **Fix verification.** A derived stage for fixed papercuts (for example `verifying` → `verified`,
-  or `regressed`) based on how much activity has passed since the fix without a recurrence.
+  or `regressed`) based on how much activity has passed since the fix without a recurrence. The v1
+  `state_change` addendums already record each fix and each reactivation.
 - **GitHub integration.** Create an issue from a papercut, and resolve papercuts automatically when
   the linked PR merges.
 - **Agent-client packaging.** A Claude Code plugin and equivalents for other clients, including:
@@ -910,8 +974,9 @@ Suggested order: Epic 0 → 1 → (2 ∥ 4.1) → 3 → 4 → 5 → 6. Epics 2 a
     blotter removed its hook entirely (§15).
 - **Retry safety.** Retried write calls can double-count occurrences or create two papercuts.
   Writes need an idempotency mechanism (for example, an optional client request ID).
-- **Metadata history.** v1 metadata edits are last-writer-wins with no history. Record who changed
-  what and when, and support optimistic concurrency.
+- **Metadata history.** v1 records state changes but keeps no history of other metadata edits
+  (severity, context, reworded notes), and edits are last-writer-wins. Record who changed what and
+  when, and support optimistic concurrency.
 - **Observability.** OpenTelemetry traces and metrics, plus usage analytics (top papercuts, time to
   resolution).
 
@@ -935,6 +1000,8 @@ Suggested order: Epic 0 → 1 → (2 ∥ 4.1) → 3 → 4 → 5 → 6. Epics 2 a
 | Allow notes on inactive papercuts? | Yes (§4.2). | Post-mortem detail (what fixed it, what to watch for) is often only known after a papercut is resolved, and a note changes no state. |
 | Flag reports that match `wont_fix` / `invalid` / `obsolete` papercuts? | No (§7.4). | Only active and recently fixed papercuts are dedup-checked. Closed papercuts are found with `state=inactive`. |
 | Make retried writes safe? | Not in v1 (§13). | Deferred to v2. |
+| Keep a history of state changes when metadata is editable? | Yes, as server-written `state_change` addendums (§4.2, §4.5). | Without it, reactivating a papercut erases how it was fixed, and v2's `regressed` stage would have no data. Other metadata edits stay history-free until v2. |
+| What can `duplicate_of` point to? | Any other papercut that isn't itself a duplicate, active or not (§4.5). | A late-found duplicate of a fixed or `wont_fix` papercut can still be linked. Cycles can't form; chains are followed to the root. |
 
 ---
 
