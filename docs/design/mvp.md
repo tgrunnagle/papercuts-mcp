@@ -10,16 +10,16 @@ that keeps costing time across sessions.
 
 An agent uses the retrieved papercuts in one of two ways, depending on why the session exists:
 
-1. **Workaround mode.** At the start of a task (or on hitting an error), the agent searches for known
-   papercuts that match its context and applies the documented workarounds instead of
+1. **Workaround mode.** At the start of a task (or on hitting an error), the agent searches for
+   known papercuts that match its context and applies the documented workarounds instead of
    rediscovering them.
 2. **Fix mode.** In a session meant to pay down friction, the agent lists the highest-impact
    active papercuts, plans fixes, links issues and PRs, and resolves papercuts once they are fixed.
 
 v1 is a single Go binary that serves MCP over **streamable HTTP only**. It stores data in **Postgres
-(with pgvector)**, gets embeddings from any **OpenAI-compatible embeddings API** (Ollama by default),
-ships as a **Docker** image with a docker-compose stack, and has **no auth**: it is meant for local
-deployment.
+(with pgvector)**, gets embeddings from any **OpenAI-compatible embeddings API** (Ollama by
+default), ships as a **Docker** image with a docker-compose stack, and has **no auth**: it is meant
+for local deployment.
 
 ### 1.1 Goals (v1)
 
@@ -29,9 +29,9 @@ deployment.
   links live in a separate metadata table that can be edited directly.
 - **Efficient queries over the record.** Reports and addendums are indexed so that searches and
   common queries (e.g. every papercut seen in a given repo) stay fast.
-- **State tracking.** Each papercut's metadata says whether it is `active`. Deactivating one requires
-  a resolution and a reason. Every state change is also recorded as an insert-only `state_change`
-  addendum, so the history of fixes and regressions survives metadata edits.
+- **State tracking.** Each papercut's metadata says whether it is `active`. Deactivating one
+  requires a resolution and a reason. Every state change is also recorded as an insert-only
+  `state_change` addendum, so the history of fixes and regressions survives metadata edits.
 - **Duplicate-aware reporting.** Agents search first. The server also checks a new report for
   likely duplicates and steers the agent to record an **occurrence** on the existing papercut.
 - **Hybrid search.** Full-text, trigram (fuzzy title), and semantic vector search, combined with
@@ -228,8 +228,8 @@ Validation:
   `github.pr_url` in docs and filters are unambiguous and always mean nesting.
 - Maximum nesting depth is 5. Maximum serialized size is 16 KB.
 
-**Well-known keys.** These are documented in the skills and in the `papercuts://reference/context-keys`
-resource. They are conventions, not enforced:
+**Well-known keys.** These are documented in the skills and in the
+`papercuts://reference/context-keys` resource. They are conventions, not enforced:
 
 | Key | Example | Meaning |
 |-----|---------|---------|
@@ -266,17 +266,29 @@ queries, or the logs, including when a report returns `possible_duplicates` and 
 Length validation runs on the redacted text, so a replacement that pushes a field past its limit
 returns the usual actionable `isError`, never a database constraint error.
 
+Both rules below use one list of **secret names**: `password`, `passwd`, `secret`, `token`,
+`apikey`, `accesskey`, `privatekey`, `authorization`, `credential`, `credentials`. A name such as
+`AWS_SECRET_ACCESS_KEY` or `clientSecret` is split into words on `_`, `-`, `.`, and camelCase
+boundaries; it is sensitive when its **last word**, or its last two words joined (`api_key`,
+`access_key`, `private_key`), is on the list. So `DB_PASSWORD`, `GITHUB_TOKEN`, and
+`aws_secret_access_key` are sensitive, while `max_tokens`, `token_count`, `tokenizer`,
+`credential_helper`, and `secret_scanning` are not.
+
 **Value patterns** (free text and context values):
 
-- `Authorization: Bearer …` and similar `token=` / `api_key=` / `password=` assignments
+- `Authorization: Bearer …` and `Basic …` headers
+- Assignments to a sensitive name, in env, URL-query, YAML, and JSON forms: `GITHUB_TOKEN=…`,
+  `?access_token=…`, `CLIENT_SECRET: …`, `"password": "…"`. Roughly
+  `(?i)\b[\w.-]*(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credentials?)["']?\s*[:=]\s*["']?([^\s"'&,;]+)`,
+  with only the value group replaced.
 - Well-known key formats: GitHub tokens (`ghp_`, `gho_`, `ghs_`, `github_pat_`), AWS access key IDs,
   Anthropic and OpenAI keys (`sk-…`), Slack tokens (`xox…`), and PEM private-key blocks
 - Passwords in connection strings (`scheme://user:PASSWORD@host`)
 
-**Key names** (context only). When a context key matches
-`password|passwd|secret|token|api[_-]?key|authorization|credential|private[_-]?key` (case-insensitive,
-anywhere in the key, e.g. `DB_PASSWORD`), its whole scalar value, or every scalar under it, is
-redacted, whatever the value looks like.
+**Key names** (context only). When a context key is a sensitive name, its string value, or every
+string under it, is redacted whatever it looks like. Numbers, booleans, and `null` are left alone:
+they can't hold a secret, redacting them would change their JSON type, and in a `context_patch` a
+`null` is a key delete.
 
 The write response includes `redacted: ["<kind>", …]` when anything was replaced, so the agent
 knows. Redaction is on by default (`PAPERCUTS_REDACT=true`). It is a safety net, not a guarantee;
@@ -326,8 +338,8 @@ State rules:
   clears `resolution`, `resolution_note`, `duplicate_of`, and `resolved_at`. It also removes the
   `fix` and `github.pr_url` keys from metadata context, since they describe a fix that didn't hold.
   `github.issue_url` is kept, because the issue usually still tracks the work.
-- Any change to `active`, `resolution`, or `duplicate_of` appends a `state_change` addendum (§4.2) in
-  the same transaction, holding the before and after values and any context keys the change
+- Any change to `active`, `resolution`, or `duplicate_of` appends a `state_change` addendum (§4.2)
+  in the same transaction, holding the before and after values and any context keys the change
   removed. This covers `papercuts_update` and `papercuts_record_occurrence` with `reopen: true`.
 - Resolution values: `fixed` (a change removed the friction), `obsolete` (the tool or code is
   gone), `duplicate`, `wont_fix` (real, but intentionally accepted), `invalid` (noise: not a
@@ -561,12 +573,12 @@ Each list applies the same filters (`state`, `resolution`, `context_filter`, `se
 
 1. **Full-text:** `search_tsv @@ websearch_to_tsquery('simple', $q)`, ranked by `ts_rank_cd`.
 2. **Trigram:** `$q <% title`, ranked by `word_similarity($q, title)`, with
-   `pg_trgm.word_similarity_threshold` set per transaction to `SEARCH_TRIGRAM_THRESHOLD`
-   (default 0.3). Word similarity compares the query against the best-matching part of the title,
-   so short queries (`docker`) and typos match long titles. Transposition typos in short words
-   score low (`dokcer` against "…Docker…" is about 0.43), hence the low default; loose matches
-   only add a candidate to one list, and fusion ranks it. Whole-string `similarity()` is used only to compare title with
-   title in the duplicate check (§7.4).
+   `pg_trgm.word_similarity_threshold` set per transaction to `SEARCH_TRIGRAM_THRESHOLD` (default
+   0.3). Word similarity compares the query against the best-matching part of the title, so short
+   queries (`docker`) and typos match long titles. Transposition typos in short words score low
+   (`dokcer` against "…Docker…" is about 0.43), hence the low default; loose matches only add a
+   candidate to one list, and fusion ranks it. Whole-string `similarity()` is used only to compare
+   title with title in the duplicate check (§7.4).
 3. **Vector:** `embedding <=> $qvec`, ranked by cosine distance, restricted to rows whose
    `embedding_model` is the configured model. Filtered queries run with
    `SET LOCAL hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search = 100` (pgvector 0.8 or
@@ -702,10 +714,11 @@ calibrated by the search integration tests (§11).
 > secrets. For detailed guidance use the `papercuts-*` skills or prompts.
 
 Constraints: the text has a budget of **2,000 characters**, well under the 4,096 at which Claude
-Code truncates server instructions (a unit test enforces the budget; see work item 4.5 in §12). It also leads with the words agents and tool search are likely to match on
-("gotcha", "workaround", "known issue", "flaky"), because tool search loads only tool names and
-server instructions up front. Keep the tool count at six `papercuts_`-prefixed tools with typed
-schemas rather than one tool with an `action` parameter.
+Code truncates server instructions (a unit test enforces the budget; see work item 4.5 in §12). It
+also leads with the words agents and tool search are likely to match on ("gotcha", "workaround",
+"known issue", "flaky"), because tool search loads only tool names and server instructions up front.
+Keep the tool count at six `papercuts_`-prefixed tools with typed schemas rather than one tool with
+an `action` parameter.
 
 ### 8.3 Tools
 
@@ -794,8 +807,9 @@ non-zero with a clear message if any are invalid.
 
 | Variable | Default | Notes |
 |----------|---------|-------|
-| `PAPERCUTS_HTTP_ADDR` | `127.0.0.1:8080` | Loopback by default, because there is no auth. The Docker image sets `0.0.0.0:8080` (the container's port is published only on the host's loopback; §10). `serve` logs a warning when bound to a non-loopback address. |
-| `PAPERCUTS_DATABASE_URL` | — (required) | libpq / pgx URL |
+| `PAPERCUTS_HTTP_ADDR` | `127.0.0.1:8080` | Loopback by default, because there is no auth. The Docker image sets `0.0.0.0:8080`. `serve` logs a warning when bound to a non-loopback address, unless `PAPERCUTS_PUBLISHED_ON_LOOPBACK` is set. |
+| `PAPERCUTS_PUBLISHED_ON_LOOPBACK` | `false` | Set by docker-compose only, where the port is published on `127.0.0.1` (§10). It turns the non-loopback warning into an info line saying the server relies on the host publishing only on loopback. The image does not set it, so a bare `docker run` still warns. |
+| `PAPERCUTS_DATABASE_URL` | — (required) | libpq / pgx URL. pgx also honors the libpq variables (`PGPASSWORD`, …), so the password can be kept out of the URL. |
 | `PAPERCUTS_AUTO_MIGRATE` | `true` | |
 | `PAPERCUTS_ALLOWED_ORIGINS` | `http://localhost:*,http://127.0.0.1:*` | |
 | `PAPERCUTS_LOG_LEVEL` / `PAPERCUTS_LOG_FORMAT` | `info` / `json` | |
@@ -819,27 +833,36 @@ non-zero with a clear message if any are invalid.
 
 - **Dockerfile:** a multi-stage build. The build stage (`golang:1.24.x`, pinned by digest) uses
   `CGO_ENABLED=0` and `-trimpath -ldflags "-s -w -X main.version=…"`. The runtime stage is
-  `gcr.io/distroless/static:nonroot`, pinned by digest. Sets `PAPERCUTS_HTTP_ADDR=0.0.0.0:8080`
-  and exposes 8080. Its `HEALTHCHECK` runs `papercuts-mcp healthcheck`, a tiny subcommand that
-  GETs `/healthz`, because distroless has no curl.
+  `gcr.io/distroless/static:nonroot`, pinned by digest. Sets `PAPERCUTS_HTTP_ADDR=0.0.0.0:8080` (but
+  not `PAPERCUTS_PUBLISHED_ON_LOOPBACK`) and exposes 8080. Its `HEALTHCHECK` runs
+  `papercuts-mcp healthcheck`, a tiny subcommand that GETs `/healthz`, because distroless has no
+  curl.
 - **docker-compose.yml:**
   - `postgres`: `pgvector/pgvector:<pgvector 0.8.x>-pg17`, pinned (iterative scans need 0.8; §7.1).
     Named volume, `pg_isready` healthcheck. `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`
-    come from `.env`, with a documented local-only default password that users can override.
-    **No host port is published.**
+    come from `.env`, with a documented local-only default password. **No host port is
+    published.** The postgres image applies `POSTGRES_PASSWORD` only when it initializes an empty
+    volume, so the README says to set it in `.env` before the first `up`, and gives the steps to
+    change it later (`ALTER USER … PASSWORD …` inside the container, then update `.env`; or remove
+    the volume, losing the data).
   - `ollama`: `ollama/ollama`, pinned to a version, named volume for models, healthcheck. In the
     `embeddings` profile. No host port is published.
   - `ollama-pull`: one-shot `ollama pull nomic-embed-text:<pinned tag>`, with
     `OLLAMA_HOST=http://ollama:11434` and `depends_on: ollama (healthy)`. In the `embeddings`
     profile.
-  - `papercuts`: `PAPERCUTS_DATABASE_URL` built from the same `.env` credentials. Depends on
-    postgres (healthy) and on ollama-pull (completed, `required: false`, so the stack starts
-    without the profile). Port published only as `127.0.0.1:8080:8080`, since there is no auth.
+  - `papercuts`: `PAPERCUTS_DATABASE_URL` built from the `.env` user and database, without the
+    password, which is passed separately as `PGPASSWORD`, so a password containing `@`, `/`, `:`,
+    or `#` needs no URL encoding. Depends on postgres (healthy) and on ollama-pull (completed,
+    `required: false`, so the stack starts without the profile). Port published only as
+    `127.0.0.1:8080:8080`, since there is no auth, and `PAPERCUTS_PUBLISHED_ON_LOOPBACK=true`.
   - `.env` sets `COMPOSE_PROFILES=embeddings`, so `docker compose up` includes Ollama by default.
 - **Pinned versions.** Images are pinned by version or digest, and the model by tag, because a new
   Ollama or model build can change vectors and make stored embeddings incomparable without any
   error. Dependabot (or Renovate) proposes updates for images, Go modules, and Actions; a model
   change is a deliberate `reembed`.
+- **Running the image without compose.** The README documents only
+  `docker run -p 127.0.0.1:8080:8080 …`, and warns that `-p 8080:8080` publishes the
+  unauthenticated server on every host interface, bypassing host firewalls such as ufw.
 - **Client setup (documented in the README):**
   `claude mcp add --transport http papercuts http://localhost:8080/mcp`, plus the generic
   `{"type": "http", "url": "http://localhost:8080/mcp"}` JSON config snippet.
@@ -850,17 +873,18 @@ non-zero with a clear message if any are invalid.
 
 - **Unit:** validation (context rules, lengths), state machine transitions, RRF fusion and context
   boost, cursor encoding, skill templating, config parsing.
-- **Store and search integration:** testcontainers-go with `pgvector/pgvector:pg17` and the fake
-  embedder. Covers migrations up and down, the immutability triggers, the metadata CHECK
-  constraints, migration 0002 down and up again (with a different dimension) leaving every row
-  stale, `reindex` producing the same projection as incremental writes and refusing to run while a
-  server holds its lock, context containment
-  (including matches through addendums and metadata), each retrieval list, and dedup thresholds against a small
-  fixture corpus of known duplicate and distinct pairs.
-- **MCP end-to-end:** an `httptest` server and the go-sdk client over streamable HTTP. Covers listing
-  tools, prompts, and resources, a full workflow (report → duplicate → occurrence → workaround →
-  resolve with `papercuts_update` → regression via `record_occurrence` with `reopen`, checking the
-  `state_change` addendums), and error results.
+- **Store and search integration:** testcontainers-go with the fake embedder and the same pinned
+  postgres image as production: the test helper reads the image reference from
+  `deploy/docker-compose.yml`, so a Dependabot bump updates both. Covers migrations up and down, the
+  immutability triggers, the metadata CHECK constraints, migration 0002 down and up again (with a
+  different dimension) leaving every row stale, `reindex` producing the same projection as
+  incremental writes and refusing to run while a server holds its lock, context containment
+  (including matches through addendums and metadata), each retrieval list, and dedup thresholds
+  against a small fixture corpus of known duplicate and distinct pairs.
+- **MCP end-to-end:** an `httptest` server and the go-sdk client over streamable HTTP. Covers
+  listing tools, prompts, and resources, a full workflow (report → duplicate → occurrence →
+  workaround → resolve with `papercuts_update` → regression via `record_occurrence` with `reopen`,
+  checking the `state_change` addendums), and error results.
 - **Container smoke test (CI):** `docker compose up` with `COMPOSE_PROFILES=` (empty, so Ollama
   and the model pull are skipped) and `EMBEDDING_ENABLED=false`, wait for `/readyz`, run one MCP
   `tools/list`.
@@ -878,9 +902,10 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 - **0.1 Repo layout, Makefile, lint, CI.** AC: the §3.1 directory skeleton; `make build test lint`;
   a GitHub Actions workflow running lint, unit tests, and a Docker build on PRs.
 - **0.2 Config and logging.** ← 0.1. AC: every §9 variable parsed and validated, with typed errors;
-  loopback default address and a warning on non-loopback binds; slog setup; unit tests.
-- **0.3 CLI subcommands skeleton.** ← 0.2. AC: `serve`, `migrate`, `reembed`, `reindex`, `healthcheck`, `version`
-  wired up (stubs are fine) with exit codes.
+  loopback default address and a warning on non-loopback binds (an info line instead when
+  `PAPERCUTS_PUBLISHED_ON_LOOPBACK` is set); slog setup; unit tests.
+- **0.3 CLI subcommands skeleton.** ← 0.2. AC: `serve`, `migrate`, `reembed`, `reindex`,
+  `healthcheck`, `version` wired up (stubs are fine) with exit codes.
 
 ### Epic 1 — Storage
 - **1.1 Migration framework.** ← 0.3. AC: goose with embedded migrations and the Postgres session
@@ -890,8 +915,8 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   §6.4), including the immutability triggers and
   metadata CHECK constraints; down migration; integration tests proving that updates to
   `papercuts` and `addendums` fail and that invalid metadata states are rejected.
-- **1.3 Integration test harness.** ← 1.1. AC: testcontainers helper giving each test package a fresh
-  migrated DB; documented build tag; runs in CI.
+- **1.3 Integration test harness.** ← 1.1. AC: testcontainers helper giving each test package a
+  fresh migrated DB; documented build tag; runs in CI.
 - **1.4 Domain types and validation.** ← 0.1. AC: §4 types; context validation (keys, depth, size,
   value types); field length rules; table-driven tests.
 - **1.5 Store: record, metadata, and projection operations.** ← 1.2, 1.4. AC: create (all three
@@ -911,13 +936,16 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 - **1.7 Secret redaction.** ← 1.4. AC: the §4.4 value and key-name patterns, applied centrally in
   the service as the first step of every tool call (including search queries); `redacted` kinds
   returned; `PAPERCUTS_REDACT` toggle; table-driven tests with positive and negative samples for
-  each pattern; a test that the fake embedder never receives an unredacted secret, including on
-  `possible_duplicates`; a test with a secret that pushes a field past its length limit.
+  each pattern, including positives `AWS_SECRET_ACCESS_KEY=…`, `?access_token=…`, and
+  `"password": "…"`, and negatives `max_tokens`, `token_count`, `tokenizer`, `credential_helper`, a
+  boolean under `has_api_key`, and a `null` delete in `context_patch`; a test that the fake
+  embedder never receives an unredacted secret, including on `possible_duplicates`; a test with a
+  secret that pushes a field past its length limit.
 
 ### Epic 2 — Embeddings
 - **2.1 Embedder interface, OpenAI-compatible client, fake, and noop.** ← 0.2. AC: §6.1; doc/query
-  prefixes; optional `dimensions` request field; timeout handling; HTTP client tests against a stub server; dimension mismatch in the
-  response raises an error.
+  prefixes; optional `dimensions` request field; timeout handling; HTTP client tests against a stub
+  server; dimension mismatch in the response raises an error.
 - **2.2 Embedding lifecycle.** ← 1.5, 2.1. AC: synchronous embed on report with fallback to stale;
   `embedding_version` bumped by workaround addendums; a single backfill worker
   (`pg_try_advisory_xact_lock` per cycle) with batching, backoff, version-conditional write-back,
@@ -948,10 +976,10 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 - **3.4 Duplicate and regression detection.** ← 3.3. AC: §7.4 rules over both pools (active, and
   recently fixed), scored exactly; the two-of-three rule with its floors and per-pool ranks,
   including when the embedder is down; fixture tests with a one-row active pool and a one-row
-  regression pool, where an unrelated report is created;
-  check and insert serialized under an advisory lock, with a concurrent-report test; `match_kind`
-  on candidates, each including `current_workaround`; configurable thresholds and regression window; `confirm_new` usage logged; a fixture corpus test of the
-  thresholds, with results recorded in the PR.
+  regression pool, where an unrelated report is created; check and insert serialized under an
+  advisory lock, with a concurrent-report test; `match_kind` on candidates, each including
+  `current_workaround`; configurable thresholds and regression window; `confirm_new` usage logged; a
+  fixture corpus test of the thresholds, with results recorded in the PR.
 
 ### Epic 4 — MCP server
 - **4.1 HTTP server and transport.** ← 0.3. AC: stateless streamable HTTP at `/mcp`; origin
@@ -986,11 +1014,14 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 ### Epic 6 — Packaging and docs
 - **6.1 Dockerfile.** ← 0.3. AC: §10 image, with base images pinned by digest; non-root;
   `HEALTHCHECK`; under 30 MB.
-- **6.2 docker-compose stack.** ← 6.1, 2.1. AC: §10 services, credentials from `.env`, and the
+- **6.2 docker-compose stack.** ← 6.1, 2.1. AC: §10 services, credentials from `.env` (password
+  passed as `PGPASSWORD`, tested with a password containing `@` and `/`), and the
   `embeddings` profile; only the server's port published, on loopback; pinned image and model
   versions; Dependabot config; `docker compose up` gives a working server on a clean machine.
-- **6.3 README and client setup.** ← 6.2, 5.0–5.3. AC: quickstart, env reference, Claude Code and
-  generic client config, a workflow example.
+- **6.3 README and client setup.** ← 6.2, 5.0–5.3. AC: quickstart (set the password in `.env`
+  before the first `up`, and how to change it later), env reference, `docker run` only with
+  `-p 127.0.0.1:8080:8080` and the warning about `-p 8080:8080`, Claude Code and generic client
+  config, a workflow example.
 - **6.4 Container smoke test in CI.** ← 6.2. AC: §11 smoke test job.
 
 Suggested order: Epic 0 → 1 → (2 ∥ 4.1) → 3 → 4 → 5 → 6. Epics 2 and 4.1 can run in parallel.
@@ -1003,7 +1034,8 @@ Suggested order: Epic 0 → 1 → (2 ∥ 4.1) → 3 → 4 → 5 → 6. Epics 2 a
 - **Authentication and authorization.** Implement the MCP authorization spec (OAuth 2.1 resource
   server) and/or static API keys for simpler deployments. Track per-principal reporter identity.
   Allow safe non-localhost deployment.
-- **Multi-tenancy.** Workspaces/projects with isolated papercuts. Possibly non-enumerable public IDs.
+- **Multi-tenancy.** Workspaces/projects with isolated papercuts. Possibly non-enumerable public
+  IDs.
 - **Duplicate management.** Merge papercuts (moving occurrences and addendums), and find duplicates
   among existing papercuts in bulk.
 - **Corrections and redaction.** Let a privileged operator correct or redact existing content
