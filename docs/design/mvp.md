@@ -57,7 +57,7 @@ for local deployment.
 | # | Decision | Rationale |
 |---|----------|-----------|
 | D1 | **Go + official `github.com/modelcontextprotocol/go-sdk`** | It is the official SDK. It has streamable HTTP, typed tool handlers that generate JSON Schemas, and prompts and resources. |
-| D2 | **Streamable HTTP, stateless mode, single `/mcp` endpoint** | No tool needs server-to-client requests or sessions. Stateless mode makes restarts simple and lets several `serve` processes share one database (migrations, the backfill worker, and the duplicate check coordinate through Postgres advisory locks). |
+| D2 | **Streamable HTTP, stateless mode, single `/mcp` endpoint** | No tool needs server-to-client requests or sessions. Stateless mode makes restarts simple and lets several `serve` processes share one database (migrations, the backfill worker, the duplicate check, and the maintenance commands coordinate through Postgres advisory locks). |
 | D3 | **Postgres 17 + pgvector + pg_trgm** | One datastore covers relational data, JSONB context, full-text, fuzzy, and vector search. |
 | D4 | **pgx/v5 with hand-written SQL; goose for embedded migrations** | Search queries are dynamic (optional filters and sorts), which fits code generators like sqlc badly. goose migrations are embedded with `go:embed`, so the binary is self-contained. |
 | D5 | **Insert-only record, editable metadata, rebuildable search projection** | `papercuts` (the original report) and `addendums` are insert-only; a DB trigger rejects updates. Status, severity, and links live in `papercut_metadata`, which is edited directly through `papercuts_update`. Values derived from the record (current workaround, occurrence count, last seen, search vectors) live in `papercut_search`, are updated in the same transaction as each write, and can be rebuilt from the record (`papercuts-mcp reindex`, which recomputes everything but the vectors; §4.6). The record stays trustworthy, mistakes in status or severity can be corrected, and derived data can't drift permanently. |
@@ -371,11 +371,15 @@ recorded as `state_change` addendums (§4.2); other edits (severity, context, a 
 
 - An omitted field is unchanged. `null` is rejected for every field; it is only meaningful inside
   `context_patch`, as a key delete. A call that sets no field returns an `isError`.
-- **Locking.** Every `papercuts_update`, and every `papercuts_record_occurrence`, first reads the
-  papercut's metadata row with `SELECT … FOR UPDATE` (together with the `duplicate_of` target, if
-  one is named, locked in id order). The diff, the no-op check, the inactive-only rule, and the
-  `state_change` before-values are all computed from that locked read, so concurrent updates
-  serialize instead of recording wrong history or hitting a CHECK constraint.
+- **Locking.** Every `papercuts_update`, `papercuts_record_occurrence`, and
+  `papercuts_add_addendum` first reads the papercut's metadata row with `SELECT … FOR UPDATE`
+  (together with the `duplicate_of` target, if one is named, locked in id order). The diff, the
+  no-op check, the inactive-only rules (§4.2), and the `state_change` before-values are all
+  computed from that locked read, so concurrent writes serialize instead of recording wrong
+  history, hitting a CHECK constraint, or landing a workaround on a papercut that was just closed.
+- **Lock order.** Every write path takes its locks in one order: the shared serve lock (§6.4),
+  then the duplicate-check lock (`papercuts_report` only, §7.4), then metadata rows in id order,
+  then the projection row. Holding to it keeps the write paths from deadlocking one another.
 - `resolution`, `resolution_note`, and `duplicate_of` are accepted only when the result is
   inactive: either the call passes `active: false`, or the papercut is already inactive. Otherwise
   the call returns an `isError` that says to pass `active: false`. `active: true` together with
@@ -427,7 +431,8 @@ same transaction as each write.
 `papercuts-mcp reindex` recomputes every field below except the vectors:
 
 - It takes the same exclusive advisory lock as `reembed` (§6.4) and fails fast while any `serve`
-  holds its shared lock, so no occurrence, addendum, or backfill write can interleave with it.
+  holds its shared session lock. Every write also takes that key shared for its own transaction
+  (§6.4, "Closing the gap"), so no occurrence, addendum, or backfill write can interleave with it.
 - It updates rows in place (inserting any that are missing, as stale). It keeps `embedding`,
   `embedding_model`, and `embedding_version`. Because title and description are insert-only, the
   embedded text (§6.2) can only differ if `current_workaround` changed; only then does it bump
@@ -584,12 +589,14 @@ The embedded text is `title + "\n\n" + description + "\n\nWorkaround: " + curren
     transaction writes nothing, so it takes no row locks. It is committed at the end of the cycle,
     which releases the lock, so the lock can't leak onto a pooled connection.
   - For each row it records the `embedding_version` it read, embeds without holding row locks, and
-    writes back with a separate, autocommitted statement through the pool (never inside the lock's
-    transaction, so a write-back's row lock is released at once and occurrence and addendum writes
-    never wait on embedder calls):
+    writes back in its own short transaction through the pool, never inside the cycle lock's
+    transaction. The write-back transaction calls `pg_try_advisory_xact_lock_shared` on the serve
+    key first (§6.4) and skips the row if that fails, then runs
     `UPDATE … SET embedding = $v, embedded_version = $snap, embedding_model = $m
-    WHERE papercut_id = $id AND embedding_version = $snap`. If a `workaround` addendum committed in
-    the meantime, the update matches nothing and the row stays stale for the next cycle.
+    WHERE papercut_id = $id AND embedding_version = $snap` and commits. Its row lock is released
+    at once, so occurrence and addendum writes never wait on embedder calls. If a `workaround`
+    addendum committed in the meantime, the update matches nothing and the row stays stale for the
+    next cycle.
 - **Query time:** if embedding the query fails, the vector list is dropped from fusion. The response
   includes `"degraded": ["vector"]` so agents know.
 
@@ -621,10 +628,18 @@ suggests `EMBEDDING_REQUEST_DIMENSIONS` for models that can shorten their output
   non-zero.
 - **Closing the gap.** The session lock detects a running server; it doesn't by itself stop writes
   in the seconds between a lost connection and the next ping. So every write transaction in
-  `serve`, and every backfill write-back, also calls `pg_try_advisory_xact_lock_shared` on the same
-  key. If `reembed` or `reindex` holds it exclusively, the write returns an `isError` ("maintenance
-  in progress; retry shortly") and the write-back is skipped (the row stays stale). No write can
-  interleave with `reembed` or `reindex`.
+  `serve` calls `pg_try_advisory_xact_lock_shared` on the same key as its **first statement**,
+  before any row lock or write, and holds it until it commits; backfill write-backs do the same in
+  their own short transactions (§6.3). No write can interleave with `reembed` or `reindex`.
+  - If `reembed` or `reindex` holds the key exclusively, a tool write returns an `isError` with
+    `structuredContent` `{"code": "maintenance"}` and the message "the database is under
+    maintenance (reembed or reindex is running)", and a write-back is skipped (the row stays
+    stale).
+  - This refusal can only happen in that gap, and the process that returns it exits at its next
+    ping. So clients should treat it like a dropped connection: a retry succeeds only once
+    maintenance ends and the server is restarted.
+  - `reembed`'s own backfill loop (below) runs while `reembed` holds the key exclusively, so its
+    write-backs skip the shared-lock call, which would always fail against `reembed`'s own lock.
 - **`reembed --dims N`** requires `serve` to be stopped (it takes the serve lock exclusively). If
   the column is not already `vector(N)`, it runs **one transaction** that sets `embedding`,
   `embedding_model`, and `embedded_version` to NULL on every row, drops the HNSW index, alters the
@@ -803,7 +818,9 @@ an `action` parameter.
 All tools have typed inputs and outputs, with JSON Schemas generated from Go structs. They return
 `structuredContent` along with a JSON text block. Validation and state-rule failures come back as
 tool results with `isError: true` and an actionable message (for example, *"papercut 42 is resolved
-(fixed); pass reopen: true to record a regression"*), not as protocol errors.
+(fixed); pass reopen: true to record a regression"*), not as protocol errors. An error a client
+must handle differently from a bad input also carries a stable `code` in `structuredContent`; in
+v1 the only one is `maintenance` (§6.4).
 
 | Tool | Input | Output |
 |------|-------|--------|
@@ -1027,7 +1044,8 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 - **1.6 Service layer state rules.** ← 1.5. AC: the §4.2 and §4.5 rules, enforced with actionable
   errors; `papercuts_update` semantics (omitted vs. null, no-op calls, edits to an inactive
   papercut, reactivation removal before the merge); the metadata row locked `FOR UPDATE` by every
-  update and occurrence, with a concurrent close/reopen test; `duplicate_of` validation
+  update, occurrence, and addendum, in the §4.5 lock order, with concurrent close/reopen and
+  close/workaround tests; `duplicate_of` validation
   (non-duplicate target, root named in the error, both rows locked in id order) and
   `duplicate_root`; `reopen` on `record_occurrence`; a redacted `state_change` addendum on every
   change to `active`, `resolution`, or `duplicate_of`, exempt from the context limits and from
@@ -1062,18 +1080,19 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 - **2.2 Embedding lifecycle.** ← 1.5, 2.1. AC: synchronous embed on report with fallback to stale;
   `embedding_version` bumped by workaround addendums; a single backfill worker
   (`pg_try_advisory_xact_lock` in a transaction that does nothing else) with batching, backoff,
-  autocommitted version-conditional write-backs, and graceful stop; tests with fake and failing
+  version-conditional write-backs, each in its own short transaction that takes the shared serve
+  lock first, and graceful stop; tests with fake and failing
   embedders, including a workaround addendum that lands mid-embed, and a slow embedder during
   which occurrence writes don't block.
 - **2.3 Dimension and model checks, plus `reembed`.** ← 2.2. AC: §6.4 dimension limit in config;
   startup dimension check; rows from another model marked stale and excluded from vector search;
   the serve lock on a dedicated connection, with health checks and re-acquire-or-exit (§6.4), and
   a test that kills that connection and checks `serve` re-acquires the lock; the per-write shared
-  transaction lock, with a test that writes are refused while `reindex` holds the lock;
-  `reembed --dims` in
-  one transaction, refused while `serve` holds its lock, and resumable by rerunning the same command
-  without discarding finished vectors; integration test that changes the dimension on a populated
-  table.
+  transaction lock as each write's first statement, with a test that writes are refused with
+  `code: "maintenance"` while `reindex` holds the lock; `reembed --dims` in one transaction,
+  refused while `serve` holds its lock, and resumable by rerunning the same command without
+  discarding finished vectors; an integration test that changes the dimension on a populated table
+  and checks that `reembed` finishes with no stale rows.
 
 ### Epic 3 — Search and dedup
 - **3.1 Full-text and trigram retrieval.** ← 1.5. AC: queries with every §8.3 filter (`state`,
