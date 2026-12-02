@@ -91,6 +91,9 @@ var flagSamples = []sample{
 	// password after it is still replaced.
 	sl("curl -u "+gh+":hunter2 https://h", "curl -u [REDACTED:github_token]:"+pw+" https://h", KindGitHubToken, KindPassword),
 	sl("https://AKIAABCDEFGHIJKLMNOP:hunter2@s3.example.com/x", "https://[REDACTED:aws_access_key]:"+pw+"@s3.example.com/x", KindAWSAccessKey, KindPassword),
+	// A quoted -u value runs to its closing quote, spaces included.
+	sl(`curl -u "admin:hun ter2" https://h`, `curl -u "admin:`+pw+`" https://h`, KindPassword),
+	sl(`curl --user='admin:a b c' https://h`, `curl --user='admin:`+pw+`' https://h`, KindPassword),
 	sl("curl -u alice@example.com:hunter2 https://h", "curl -u alice@example.com:"+pw+" https://h", KindPassword),
 	// A password with a sensitive assignment inside loses all of it, not
 	// only the part rule 2 redacted.

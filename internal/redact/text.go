@@ -483,9 +483,14 @@ var (
 	// scheme://user:PASSWORD@host; group 1 is the password. The user stops
 	// at / and @, which end URL userinfo.
 	urlPasswordRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://` + userPart(`/@`) + `:([^\s@/'"]+)@`)
-	// -u user:PASSWORD or --user user:PASSWORD; group 1 is the part after
-	// the first colon. The user may be an email address.
-	userArgRE = regexp.MustCompile(`(?:^|[\s"'])(?:-u|--user)(?:[ \t]+|=)['"]?` + userPart(``) + `:([^\s'"]+)`)
+	// -u user:PASSWORD or --user user:PASSWORD; the password is the part
+	// after the first colon. A quoted argument's password runs to its
+	// closing quote, spaces included; an unquoted one stops at whitespace.
+	// Each alternative captures the password in its own group.
+	userArgRE = regexp.MustCompile(`(?:^|[\s"'])(?:-u|--user)(?:[ \t]+|=)(?:` +
+		`"` + userPart(``) + `:([^"]*)"` +
+		`|'` + userPart(``) + `:([^']*)'` +
+		`|['"]?` + userPart(``) + `:([^\s'"]+))`)
 )
 
 func redactUserPasswords(s string, ks *kindSet) string {
@@ -495,17 +500,24 @@ func redactUserPasswords(s string, ks *kindSet) string {
 	return s
 }
 
-// replaceGroup replaces submatch 1 of every match of re with a placeholder,
-// leaving a submatch that already is one.
+// replaceGroup replaces the password, the first submatch that took part in
+// each match of re, with a placeholder, leaving a password that already is
+// one.
 func replaceGroup(s string, re *regexp.Regexp, kind Kind, ks *kindSet) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
-		gs, ge := m[2], m[3]
+		gs, ge := -1, -1
+		for g := 2; g+1 < len(m); g += 2 {
+			if m[g] >= 0 {
+				gs, ge = m[g], m[g+1]
+				break
+			}
+		}
 		// userPart keeps a placeholder whole, so the password never starts or
 		// ends inside one. A password that is exactly a placeholder is done;
 		// any other, even one holding a rule 2 placeholder, is replaced whole.
-		if gs < 0 || isPlaceholder(s[gs:ge]) {
+		if gs < 0 || gs == ge || isPlaceholder(s[gs:ge]) {
 			continue
 		}
 		b.WriteString(s[last:gs])
