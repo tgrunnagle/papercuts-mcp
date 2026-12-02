@@ -107,7 +107,13 @@ func isURLForm(s string) bool {
 // postgresql:// URL, or a libpq keyword/value connection string.
 func validDatabaseURL(s string) bool {
 	if isURLForm(s) {
-		_, err := url.Parse(s)
+		u, err := url.Parse(s)
+		if err != nil {
+			return false
+		}
+		// url.Parse does not check the query, and pgx drops a pair it cannot
+		// decode, so a malformed query would lose a parameter silently.
+		_, err = url.ParseQuery(u.RawQuery)
 		return err == nil
 	}
 	pairs, ok := parseKeywordValue(s)
@@ -127,7 +133,12 @@ func redactDatabaseURL(s string) string {
 		if err != nil {
 			return redacted
 		}
-		q := u.Query()
+		// u.Query drops pairs it cannot decode, which would leave a secret in
+		// RawQuery unmasked, so an undecodable query hides the whole value.
+		q, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			return redacted
+		}
 		masked := false
 		for k := range q {
 			if secretKeys[k] {

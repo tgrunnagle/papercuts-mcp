@@ -111,6 +111,8 @@ func TestLoadInvalid(t *testing.T) {
 		{name: "database url bad url", variable: EnvDatabaseURL, value: "postgres://u:p@h:bad port/db"},
 		{name: "database url not keyword string", variable: EnvDatabaseURL, value: "just some words"},
 		{name: "database url unterminated quote", variable: EnvDatabaseURL, value: "host='db"},
+		{name: "database url query semicolon", variable: EnvDatabaseURL, value: "postgres://u@h/db?password=s3cr;et"},
+		{name: "database url query bad escape", variable: EnvDatabaseURL, value: "postgres://u@h/db?password=s3cr%zzet"},
 		{name: "http addr no port", variable: EnvHTTPAddr, value: "127.0.0.1"},
 		{name: "http addr bad port", variable: EnvHTTPAddr, value: "127.0.0.1:http"},
 		{name: "http addr port out of range", variable: EnvHTTPAddr, value: "127.0.0.1:70000"},
@@ -335,11 +337,27 @@ func TestConfigNeverPrintsSecrets(t *testing.T) {
 		})
 	}
 
+	t.Run("undecodable query", func(t *testing.T) {
+		for _, raw := range []string{
+			"postgres://papercuts@db/papercuts?password=" + password + ";x",
+			"postgres://papercuts@db/papercuts?password=" + password + "%zz",
+		} {
+			c := Config{DatabaseURL: NewSecret(raw)}
+			for _, out := range []string{c.RedactedDatabaseURL(), c.String()} {
+				if strings.Contains(out, password) {
+					t.Errorf("output reveals a secret: %s", out)
+				}
+			}
+		}
+	})
+
 	t.Run("error messages", func(t *testing.T) {
 		for _, bad := range []string{
 			"postgres://papercuts:" + password + "@db:bad port/papercuts",
 			"host=db password='" + password,
 			"mysql://papercuts:" + password + "@db/papercuts",
+			"postgres://papercuts@db/papercuts?password=" + password + ";x",
+			"postgres://papercuts@db/papercuts?sslpassword=" + password + "%zz",
 		} {
 			_, err := Load(envOf(map[string]string{EnvDatabaseURL: bad, EnvEmbeddingAPIKey: apiKey, EnvLogLevel: "loud"}), ScopeFull)
 			if err == nil {
