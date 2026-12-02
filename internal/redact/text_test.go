@@ -87,6 +87,12 @@ var flagSamples = []sample{
 	// rule 4 must not then split that placeholder at its colon.
 	sl("curl -u password=x https://h", "curl -u password="+sec+" https://h", KindSecret),
 	sl("curl --user=token:abc https://h", "curl --user=token:"+sec+" https://h", KindSecret),
+	// A user part that rule 3 already redacted is one atomic unit: the
+	// password after it is still replaced.
+	sl("curl -u "+gh+":hunter2 https://h", "curl -u [REDACTED:github_token]:"+pw+" https://h", KindGitHubToken, KindPassword),
+	sl("https://AKIAABCDEFGHIJKLMNOP:hunter2@s3.example.com/x", "https://[REDACTED:aws_access_key]:"+pw+"@s3.example.com/x", KindAWSAccessKey, KindPassword),
+	sl("curl -u alice@example.com:hunter2 https://h", "curl -u alice@example.com:"+pw+" https://h", KindPassword),
+	sl("curl -u admin:password=x https://h", "curl -u admin:password="+sec+" https://h", KindSecret),
 	ml("mysql --password hunter2 --verbose", "mysql --password "+sec+" --verbose", KindSecret),
 	ml("--password hunter2 at line start", "--password "+sec+" at line start"),
 	ml("mysql --password=hunter2 -v", "mysql --password="+sec+" -v"),

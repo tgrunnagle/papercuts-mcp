@@ -471,12 +471,21 @@ func redactKeyFormats(s string, ks *kindSet) string {
 
 // --- Rule 4: passwords in connection strings and user arguments ------------
 
+// userPart matches the user in user:PASSWORD, given the characters a user may
+// not contain. A placeholder there (rule 3 may already have replaced a token
+// used as the user) is one atomic unit, so its own colon is never taken for
+// the separator.
+func userPart(excluded string) string {
+	return `(?:\[REDACTED:[a-z_]+\]|[^\s:'"\[` + excluded + `])*`
+}
+
 var (
-	// scheme://user:PASSWORD@host; group 1 is the password.
-	urlPasswordRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@'"]*:([^\s@/'"]+)@`)
+	// scheme://user:PASSWORD@host; group 1 is the password. The user stops
+	// at / and @, which end URL userinfo.
+	urlPasswordRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://` + userPart(`/@`) + `:([^\s@/'"]+)@`)
 	// -u user:PASSWORD or --user user:PASSWORD; group 1 is the part after
-	// the first colon.
-	userArgRE = regexp.MustCompile(`(?:^|[\s"'])(?:-u|--user)(?:[ \t]+|=)['"]?[^\s:'"]*:([^\s'"]+)`)
+	// the first colon. The user may be an email address.
+	userArgRE = regexp.MustCompile(`(?:^|[\s"'])(?:-u|--user)(?:[ \t]+|=)['"]?` + userPart(``) + `:([^\s'"]+)`)
 )
 
 func redactUserPasswords(s string, ks *kindSet) string {
@@ -487,15 +496,15 @@ func redactUserPasswords(s string, ks *kindSet) string {
 }
 
 // replaceGroup replaces submatch 1 of every match of re with a placeholder,
-// skipping any match that holds a placeholder.
+// leaving a submatch that already holds a placeholder.
 func replaceGroup(s string, re *regexp.Regexp, kind Kind, ks *kindSet) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
 		gs, ge := m[2], m[3]
-		// A placeholder anywhere in the match is a complete value: its colon
-		// is not a user:password separator, and it is never split.
-		if gs < 0 || strings.Contains(s[m[0]:ge], placeholderPrefix) {
+		// A password that already holds a placeholder (rule 2 redacted an
+		// assignment inside it) is left whole, so no placeholder is split.
+		if gs < 0 || strings.Contains(s[gs:ge], placeholderPrefix) {
 			continue
 		}
 		b.WriteString(s[last:gs])
