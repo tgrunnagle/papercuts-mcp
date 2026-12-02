@@ -291,14 +291,16 @@ and as names on their own (`PWD`, the working directory) for the suffix rule.
 - Not sensitive: `max_tokens`, `token_count`, `tokenizer`, `credential_helper`, `secret_scanning`,
   `PWD`, `OLDPWD`, `cache_bypass`.
 
-**Names and values.** Rules 1 and 2 below find a name and its value the same way.
+**Names and values.** Rules 1 and 2 below find a name and its value the same way. Everywhere in
+these rules, a **quote** is `"` or `'`, and a value or string closes only on the same character
+that opened it, so Python reprs such as `{'password': 'a b'}` match like JSON does.
 
 - **Name:** an identifier (`[\w.-]+`) that passes the predicate, either bare or quoted. A quote
   may have any number of backslashes before it, so `\"password\"` in escaped JSON inside a log
   line matches. A name can also be a CLI flag: `-` or `--` before it (`--password`).
-- **Separator:** `=` or `:`, with optional whitespace. For a CLI flag, whitespace alone also
-  separates; in that form a value that starts with `-` isn't taken, so `--no-password --verbose`
-  keeps `--verbose`.
+- **Separator:** `=`, `:`, or `=>` (Ruby, PHP, and Perl hashes), with optional whitespace on both
+  sides. For a CLI flag, whitespace alone also separates; in that form a value that starts with
+  `-` isn't taken, so `--no-password --verbose` keeps `--verbose`.
 - **Value end.** The first of these forms that applies decides where the value ends:
   - **Quoted** (a quote, with any backslashes before it, right after the separator): the value
     runs to the matching closing quote at the same escape level, so `\"hunter2\"` ends at the next
@@ -309,24 +311,31 @@ and as names on their own (`PWD`, the working directory) for the suffix rule.
     `"Authorization":["Bearer x"]` and `"credentials": {"user": "a", "pass": "b"}` are replaced
     whole. With no matching bracket, it runs to the end of the field.
   - **URL query** (the name follows `?` or `&`): the value stops at `&`, `#`, or whitespace.
-  - **Line start** (the name begins a line, after optional indentation, `- `, or `export `: the
-    YAML, `.env`, and header forms): the value runs to the end of the line, so
+  - **Line start** (the name begins a line of a multi-line field, after optional indentation,
+    `- `, `export `, or curl's `> ` and `< ` prefixes: the YAML, `.env`, and header forms): the
+    value runs to the end of the line, so
     `db_password: correct horse battery staple` is redacted whole. A ` #` after the value starts a
     comment, which is kept. A YAML block indicator (`|` or `>`, with an optional `-`, `+`, or
     indentation digit) also redacts the following lines that are indented deeper than the name's
-    line.
+    line. Multi-line fields are `description`, `workaround`, addendum `body`, `resolution_note`, and
+    string context values. A `title` or search `query` never uses this form, even at its start,
+    so the title `GITHUB_TOKEN: not forwarded into devcontainer` loses only `not` instead of
+    everything after the colon.
   - **Inside a quoted string** (the name follows an opening quote, as in
-    `-H "Authorization: Bearer x" https://…`): the value runs to that string's closing quote, so
-    the URL after it is kept.
+    `-H "Authorization: Bearer x" https://…` or `-H 'Authorization: Bearer x' https://…`): the
+    value runs to that string's closing quote, so the URL after it is kept.
   - **Otherwise** (mid-line: prose, log fields, CLI flags): the value stops at whitespace.
 
 **Value patterns** (free text and context values), applied in this order:
 
 1. **Authorization values**, for a name ending in `authorization`. The value ends as above, except
-   that a mid-line value starting with a known scheme (`Bearer`, `Basic`, `Digest`, `token`,
-   `Negotiate`, `AWS4-HMAC-SHA256`) runs to the end of the line, so a header in a log line loses
-   its whole credential. A mid-line mention in prose, such as the title
-   `OAuth authorization: callback port 8080 already in use`, loses only its first word.
+   in the Otherwise (mid-line) form, where it covers at least two words, the scheme and the
+   credential after it, so an unlisted scheme (`ApiKey abc`, `Bot x`, `SSWS x`) still loses its
+   credential. A mid-line value that starts with a known scheme (`Bearer`, `Basic`, `Digest`,
+   `token`, `Negotiate`, `AWS4-HMAC-SHA256`) runs to the end of the line, so a header in a log line
+   loses everything after it. The other forms are unchanged, so a quoted `-H` argument keeps the
+   URL after it. A mid-line mention in prose, such as the title
+   `OAuth authorization: callback port 8080 already in use`, loses two words (`callback port`).
 2. **Assignments to a sensitive name** (`GITHUB_TOKEN=…`, `?access_token=…`, `CLIENT_SECRET: …`,
    `"password": "…"`, `--password …`). Only the value is replaced. In prose, a mid-line
    `name: word` matches too, so `invalid token: signature mismatch` loses `signature`. Losing one
@@ -1064,21 +1073,24 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 - **1.7 Secret redaction.** ← 1.4. AC: the §4.4 value and key-name patterns, applied centrally in
   the service as the first step of every tool call (including search queries); `redacted` kinds
   returned; `PAPERCUTS_REDACT` toggle; table-driven tests with positive and negative samples for
-  each pattern and value form. Positives: `AWS_SECRET_ACCESS_KEY=…`, `SECRET_KEY=…`,
-  `PGPASSWORD=…`, `GPG_PASSPHRASE=…`, `MYSQL_PWD=…`, `SMTP_PASS=…`, `AWS_SECRET_KEY` as a
-  context key, `?access_token=…`, `"password": "…"`, a JSON-quoted `"Authorization": "Bearer …"`,
+  each pattern and value form. Positives: `AWS_SECRET_ACCESS_KEY=…`, `SECRET_KEY=…`, `PGPASSWORD=…`,
+  `GPG_PASSPHRASE=…`, `MYSQL_PWD=…`, `SMTP_PASS=…`, `AWS_SECRET_KEY` as a context key,
+  `?access_token=…`, `"password": "…"`, a JSON-quoted `"Authorization": "Bearer …"`,
   `Authorization: token …`, values containing `;`, `,`, `&`, spaces inside quotes, and escaped
   quotes, a number under `password`, `{"Authorization":["Bearer x"]}` and
   `"credentials": {"user": "a", "pass": "b"}` in a description, `{\"password\":\"hunter2\"}` and
   `\"Authorization\":\"Bearer x\"` in free text, `password: correct horse battery` at line start, a
-  `.env` value with spaces, a `token: |` block scalar, `--password hunter2`, and
-  `curl -u admin:hunter2`. Negatives: `max_tokens`, `token_count`, `tokenizer`,
-  `credential_helper`, `PWD=/home/x`, `cache_bypass`, a boolean under `has_api_key`, a `null`
-  delete in `context_patch`, `--no-password --verbose` keeping `--verbose`, a YAML ` # comment`
-  kept, the URL after `-H "Authorization: Bearer x"` kept, and the title
-  `OAuth authorization: callback port 8080 already in use`, which loses only `callback`; also
-  `the secret: rotate it weekly`, which loses only `rotate`. A test that one predicate serves both
-  rules; a test that the fake embedder never receives an unredacted secret, including on
+  `.env` value with spaces, a `token: |` block scalar, `--password hunter2`,
+  `curl -u admin:hunter2`, `{'password': 'a b'}`, `{'Authorization': 'Bearer x'}`,
+  `{"Authorization" => "Bearer x"}`, `'password' => 'a b'`, `> Authorization: ApiKey abc` (curl `-v`
+  output), and a mid-line `Authorization: Bot x`. Negatives: `max_tokens`, `token_count`,
+  `tokenizer`, `credential_helper`, `PWD=/home/x`, `cache_bypass`, a boolean under `has_api_key`, a
+  `null` delete in `context_patch`, `--no-password --verbose` keeping `--verbose`, a YAML
+  ` # comment` kept, the URL after `-H "Authorization: Bearer x"` and `-H 'Authorization: Bearer x'`
+  kept, the title `OAuth authorization: callback port 8080 already in use`, which loses only
+  `callback port`, and the title `GITHUB_TOKEN: not forwarded into devcontainer`, which loses only
+  `not`; also `the secret: rotate it weekly`, which loses only `rotate`. A test that one predicate
+  serves both rules; a test that the fake embedder never receives an unredacted secret, including on
   `possible_duplicates`; a test with a secret that pushes a field past its length limit.
 
 ### Epic 2 — Embeddings
