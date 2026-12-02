@@ -141,22 +141,17 @@ func (es Errors) Unwrap() []error {
 // default. On failure the returned error is an Errors holding every problem.
 func Load(lookup func(string) (string, bool), scope Scope) (*Config, error) {
 	p := parser{lookup: lookup}
-	c := &Config{
-		HTTPAddr:                  p.hostPort(EnvHTTPAddr, "127.0.0.1:8080"),
-		PublishHost:               p.publishHost(),
-		AutoMigrate:               p.boolean(EnvAutoMigrate, true),
-		AllowedOrigins:            p.origins(EnvAllowedOrigins, "http://localhost:*,http://127.0.0.1:*"),
-		LogLevel:                  p.logLevel(),
-		LogFormat:                 p.oneOf(EnvLogFormat, LogFormatJSON, LogFormatJSON, LogFormatText),
-		Redact:                    p.boolean(EnvRedact, true),
-		SearchTrigramThreshold:    p.unitInterval(EnvSearchTrigramThreshold, 0.3),
-		DedupVectorThreshold:      p.unitInterval(EnvDedupVectorThreshold, 0.85),
-		DedupTrigramThreshold:     p.unitInterval(EnvDedupTrigramThreshold, 0.6),
-		DedupRegressionWindowDays: p.minInt(EnvDedupRegressionWindowDays, 90, 1),
-	}
+	c := &Config{}
+	// Parse in the order of the § 9 table, so errors come out in that order.
+	c.HTTPAddr = p.hostPort(EnvHTTPAddr, "127.0.0.1:8080")
+	c.PublishHost = p.publishHost()
 	if scope.Database {
 		c.DatabaseURL = p.databaseURL()
 	}
+	c.AutoMigrate = p.boolean(EnvAutoMigrate, true)
+	c.AllowedOrigins = p.origins(EnvAllowedOrigins, "http://localhost:*,http://127.0.0.1:*")
+	c.LogLevel = p.logLevel()
+	c.LogFormat = p.oneOf(EnvLogFormat, LogFormatJSON, LogFormatJSON, LogFormatText)
 	if scope.Embedding {
 		c.Embedding = Embedding{
 			Enabled:           p.boolean(EnvEmbeddingEnabled, true),
@@ -171,6 +166,11 @@ func Load(lookup func(string) (string, bool), scope Scope) (*Config, error) {
 			BackfillInterval:  p.positiveDuration(EnvEmbeddingBackfillInterval, 30*time.Second),
 		}
 	}
+	c.SearchTrigramThreshold = p.unitInterval(EnvSearchTrigramThreshold, 0.3)
+	c.DedupVectorThreshold = p.unitInterval(EnvDedupVectorThreshold, 0.85)
+	c.DedupTrigramThreshold = p.unitInterval(EnvDedupTrigramThreshold, 0.6)
+	c.DedupRegressionWindowDays = p.minInt(EnvDedupRegressionWindowDays, 90, 1)
+	c.Redact = p.boolean(EnvRedact, true)
 	if len(p.errs) > 0 {
 		return nil, p.errs
 	}
