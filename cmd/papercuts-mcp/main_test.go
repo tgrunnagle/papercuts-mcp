@@ -33,6 +33,13 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+func TestVersionValidatesConfig(t *testing.T) {
+	code, stdout, stderr := runWith([]string{"version"}, map[string]string{"PAPERCUTS_LOG_LEVEL": "loud"})
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "PAPERCUTS_LOG_LEVEL") || strings.Contains(stderr, "PAPERCUTS_DATABASE_URL") {
+		t.Errorf("version with a bad log level = %d, stdout %q, stderr %q; want exit 1 naming only PAPERCUTS_LOG_LEVEL", code, stdout, stderr)
+	}
+}
+
 func TestDispatchDefaultsToServe(t *testing.T) {
 	for _, kv := range []map[string]string{
 		validEnv(),

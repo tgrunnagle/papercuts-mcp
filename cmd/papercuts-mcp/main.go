@@ -66,6 +66,9 @@ func run(args []string, lookup env, stdout, stderr io.Writer) int {
 		if code, ok := parseFlags(newFlagSet("version", stderr), args, 0); !ok {
 			return code
 		}
+		if _, _, code, ok := setup(config.ScopeBase, lookup, stderr); !ok {
+			return code
+		}
 		_, _ = fmt.Fprintf(stdout, "papercuts-mcp %s\n", version)
 		return exitOK
 	case "help", "-h", "-help", "--help":

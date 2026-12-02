@@ -122,8 +122,8 @@ Makefile                  build, test, lint, fmt; pins golangci-lint
 - **Exit codes.** 0 on success; 1 on a runtime or configuration failure, in every subcommand
   (including `healthcheck`, because Docker reserves `HEALTHCHECK` status 2); 2 on a usage error
   (unknown subcommand, argument, or flag).
-- **Configuration scope.** Each subcommand validates only the variables it needs: `version` reads
-  none; `healthcheck` needs no `PAPERCUTS_DATABASE_URL`; `migrate down`, `migrate status`, and
+- **Configuration scope.** Each subcommand validates only the variables it needs: `version` and
+  `healthcheck` need no `PAPERCUTS_DATABASE_URL`; `migrate down`, `migrate status`, and
   `reindex` skip the `EMBEDDING_*` variables (§6.4); `serve`, `migrate up`, and `reembed` validate
   all of them. A configuration error prints one line per invalid variable on stderr.
 - Graceful shutdown on SIGINT/SIGTERM: stop accepting connections, drain in-flight requests
