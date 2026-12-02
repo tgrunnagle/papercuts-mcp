@@ -1,0 +1,1285 @@
+# papercuts-mcp — Design (v1 / MVP)
+
+Status: draft for review · Last updated: 2026-12-01
+
+## 1. Summary
+
+`papercuts-mcp` is an MCP server that AI agents use to **record** and **retrieve** workflow
+papercuts: gotchas, recurring workarounds, flaky tools, misleading docs, and other friction
+that keeps costing time across sessions.
+
+An agent uses the retrieved papercuts in one of two ways, depending on why the session exists:
+
+1. **Workaround mode.** At the start of a task (or on hitting an error), the agent searches for
+   known papercuts that match its context and applies the documented workarounds instead of
+   rediscovering them.
+2. **Fix mode.** In a session meant to pay down friction, the agent lists the highest-impact
+   active papercuts, plans fixes, links issues and PRs, and resolves papercuts once they are fixed.
+
+v1 is a single Go binary that serves MCP over **streamable HTTP only**. It stores data in **Postgres
+(with pgvector)**, gets embeddings from any **OpenAI-compatible embeddings API** (Ollama by
+default), ships as a **Docker** image with a docker-compose stack, and has **no auth**: it is meant
+for local deployment.
+
+### 1.1 Goals (v1)
+
+- Agents can report a papercut with free-form, nested **context** (repo, skills, GitHub links, …).
+- **Append-only record, editable metadata.** A papercut's report (title, description, original
+  workaround, context) and its **addendums** are insert-only and never change. Status, severity, and
+  links live in a separate metadata table that can be edited directly.
+- **Efficient queries over the record.** Reports and addendums are indexed so that searches and
+  common queries (e.g. every papercut seen in a given repo) stay fast.
+- **State tracking.** Each papercut's metadata says whether it is `active`. Deactivating one
+  requires a resolution and a reason. Every state change is also recorded as an insert-only
+  `state_change` addendum, so the history of fixes and regressions survives metadata edits.
+- **Duplicate-aware reporting.** Agents search first. The server also checks a new report for
+  likely duplicates and steers the agent to record an **occurrence** on the existing papercut.
+- **Hybrid search.** Full-text, trigram (fuzzy title), and semantic vector search, combined with
+  Reciprocal Rank Fusion, with filters on context.
+- **Built-in skills.** The server exposes usage guidance as MCP **Skills-extension** skills
+  (backed by resources) and as MCP **prompts**.
+- **Basic secret redaction on write.** Reports and addendums can't be edited, so a leaked token
+  would otherwise be permanent.
+- One-command local deployment: `docker compose up`.
+
+### 1.2 Non-goals (v1)
+
+- Authentication, authorization, multi-tenancy (v2).
+- stdio or SSE transports.
+- Editing or deleting reports and addendums, and merging duplicates (v2).
+- A UI of any kind.
+- Automatic GitHub integration (v2).
+
+---
+
+## 2. Key decisions
+
+| # | Decision | Rationale |
+|---|----------|-----------|
+| D1 | **Go + official `github.com/modelcontextprotocol/go-sdk`** | It is the official SDK. It has streamable HTTP, typed tool handlers that generate JSON Schemas, and prompts and resources. |
+| D2 | **Streamable HTTP, stateless mode, single `/mcp` endpoint** | No tool needs server-to-client requests or sessions. Stateless mode makes restarts simple and lets several `serve` processes share one database (migrations, the backfill worker, the duplicate check, and the maintenance commands coordinate through Postgres advisory locks). |
+| D3 | **Postgres 17 + pgvector + pg_trgm** | One datastore covers relational data, JSONB context, full-text, fuzzy, and vector search. |
+| D4 | **pgx/v5 with hand-written SQL; goose for embedded migrations** | Search queries are dynamic (optional filters and sorts), which fits code generators like sqlc badly. goose migrations are embedded with `go:embed`, so the binary is self-contained. |
+| D5 | **Insert-only record, editable metadata, rebuildable search projection** | `papercuts` (the original report) and `addendums` are insert-only; a DB trigger rejects updates. Status, severity, and links live in `papercut_metadata`, which is edited directly through `papercuts_update`. Values derived from the record (current workaround, occurrence count, last seen, search vectors) live in `papercut_search`, are updated in the same transaction as each write, and can be rebuilt from the record (`papercuts-mcp reindex`, which recomputes everything but the vectors; §4.6). The record stays trustworthy, mistakes in status or severity can be corrected, and derived data can't drift permanently. |
+| D6 | **`active` boolean plus a structured resolution, in metadata** | Simple to query. A resolution (`fixed` \| `obsolete` \| `duplicate` \| `wont_fix` \| `invalid`) and a reason are required to deactivate. `invalid` closes noise without skewing fix metrics the way `wont_fix` would. |
+| D7 | **Soft-block duplicate check on report** | If a new report closely matches an active papercut, or a recently fixed one (a possible regression), the server **does not create it**. It returns the candidates, and the agent either records an occurrence or retries with `confirm_new: true`. In practice agents don't go back and clean up duplicates after creating them, so the check happens before creation. |
+| D8 | **One OpenAI-compatible `/v1/embeddings` client** | Works with Ollama (the compose default, fully local), OpenAI, vLLM, LM Studio, and others. If the embedder is unavailable, search falls back to full-text plus trigram. |
+| D9 | **Skills authored once as embedded markdown** | Each skill is served through the MCP Skills extension (SEP-2640: `skills/list`, `skills/get`, static `skill://<name>/SKILL.md` resources with frontmatter), so clients such as Claude Code surface them as real skills. The same content is also served as an MCP prompt, where arguments are templated in. The server's `instructions` point agents to both. |
+| D10 | **Integer IDs** | Short IDs (`42`) cost agents fewer tokens and are harder to mistype than UUIDs. Exposing them is fine while there is no auth or multi-tenancy (revisit in v2). |
+| D11 | **`simple` full-text configuration** | Papercut text is mostly commands, flags, and paths, which English stemming mangles. Trigram and vector search cover fuzzy and semantic matching. |
+
+---
+
+## 3. Architecture
+
+```mermaid
+flowchart LR
+  A[Agent / MCP client] -- streamable HTTP POST /mcp --> H[HTTP server<br/>origin check, logging]
+  H --> M[MCP server<br/>tools · prompts · resources]
+  M --> S[papercuts service<br/>validation, dedup, state rules]
+  S --> Q[search<br/>FTS · trigram · vector · RRF]
+  S --> ST[store<br/>pgx, transactions]
+  Q --> ST
+  S --> E[embedder<br/>OpenAI-compatible client]
+  W[embedding backfill worker] --> E
+  W --> ST
+  ST --> PG[(Postgres + pgvector + pg_trgm)]
+  E --> O[Ollama / OpenAI / …]
+```
+
+### 3.1 Repository layout
+
+```
+cmd/papercuts-mcp/        main: subcommands serve | migrate | reembed | reindex
+internal/config/          env parsing + validation
+internal/store/           pgx pool, queries, transactions
+internal/store/migrations/ goose SQL migrations (go:embed)
+internal/embed/           Embedder interface, OpenAI-compatible client, fake for tests
+internal/search/          FTS / trigram / vector queries, RRF fusion, dedup scoring
+internal/papercuts/       domain types, validation, service (business rules)
+internal/mcpserver/       tool/prompt/resource registration + handlers
+internal/skills/          embedded skill markdown + templating
+internal/httpserver/      mux, /mcp, /healthz, /readyz, origin middleware, shutdown
+deploy/                   Dockerfile, docker-compose.yml
+```
+
+### 3.2 Process and binary
+
+- `papercuts-mcp serve` (default). Runs pending migrations unless `PAPERCUTS_AUTO_MIGRATE=false`,
+  checks that the embedding config matches the DB, starts the backfill worker, and serves HTTP.
+  Migrations run through goose's Postgres session locker (an advisory lock), so two processes
+  starting together don't run them concurrently.
+- `papercuts-mcp migrate [up|down|status]`. Explicit migration control.
+- `papercuts-mcp reembed [--dims N]`. Re-embeds every papercut, for example after changing the
+  model. With `--dims`, it first changes the vector column dimension (see §6.4).
+- `papercuts-mcp reindex`. Rebuilds `papercut_search` from `papercuts` and `addendums`, except the
+  vectors, which are kept and marked stale only where the embedded text changed (§4.6). Like
+  `reembed`, it refuses to run while `serve` is up.
+- Graceful shutdown on SIGINT/SIGTERM: stop accepting connections, drain in-flight requests
+  (15 s timeout), stop the worker, close the pool.
+
+---
+
+## 4. Domain model
+
+A papercut is stored in four tables:
+
+- **`papercuts`** (insert-only): the original report.
+- **`addendums`** (insert-only): everything learned later (notes, updated workarounds, occurrences)
+  and a history of state changes.
+- **`papercut_metadata`** (editable, one row per papercut): status, severity, and links.
+- **`papercut_search`** (derived, one row per papercut): values computed from the two insert-only
+  tables, kept for fast search and sorting. It can be rebuilt from the two insert-only tables with
+  `reindex` (§4.6), with `serve` stopped.
+
+```mermaid
+erDiagram
+  PAPERCUT ||--o{ ADDENDUM : has
+  PAPERCUT ||--|| PAPERCUT_METADATA : has
+  PAPERCUT ||--|| PAPERCUT_SEARCH : has
+  PAPERCUT {
+    bigint id PK
+    text title
+    text description
+    text workaround "original"
+    jsonb context
+    timestamptz created_at
+  }
+  ADDENDUM {
+    bigint id PK
+    bigint papercut_id FK
+    addendum_kind kind
+    text body
+    jsonb context
+    timestamptz created_at
+  }
+  PAPERCUT_METADATA {
+    bigint papercut_id PK
+    severity severity
+    bool active
+    resolution resolution
+    text resolution_note
+    bigint duplicate_of
+    timestamptz resolved_at
+    jsonb context
+    timestamptz updated_at
+  }
+  PAPERCUT_SEARCH {
+    bigint papercut_id PK
+    text current_workaround
+    int occurrence_count
+    timestamptz last_seen_at
+    tsvector search_tsv
+    vector embedding
+    text embedding_model
+    int embedding_version
+    int embedded_version
+  }
+```
+
+### 4.1 Papercut (insert-only)
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `id` | int | Server-assigned. |
+| `title` | string, 1–200 chars | Short and searchable, phrased as the symptom (e.g. "`go test ./...` hangs when Docker is not running"). |
+| `description` | string, 1–8000 chars | What happens, when it happens, and why (if known). |
+| `workaround` | string, ≤ 8000, optional | The workaround known when the papercut was reported. |
+| `context` | JSON object | The context of the original report. See §4.3. |
+| `created_at` | timestamp | Set by the server. It is a column, not a context key. |
+
+The report's `severity` is stored as the initial value in `papercut_metadata` (§4.5).
+
+### 4.2 Addendum (insert-only)
+
+Addendums are immutable, timestamped entries attached to a papercut.
+
+**Order.** A papercut's addendums are ordered by `id`, never by `created_at`. Every addendum write
+holds the papercut's metadata row lock (§4.5) from before its insert until it commits, so `id`
+order is commit order for each papercut. `created_at` is the transaction's start time; a writer
+that started earlier can insert later, and the two addendums a `reopen: true` call writes share one
+`created_at`. "Newest first" is `ORDER BY id DESC`, and "latest" means the highest `id`.
+
+| Kind | Body | Effect on `papercut_search` |
+|------|------|-----------------------------|
+| `note` | required | `search_tsv` |
+| `workaround` | required (the new or updated workaround) | `current_workaround`, `search_tsv`; the embedding is marked stale |
+| `occurrence` | optional (what happened this time) | `occurrence_count += 1`, `last_seen_at` |
+| `state_change` | none; the details are in its context | none |
+
+`state_change` addendums are written only by the server, never by an agent (`papercuts_add_addendum`
+accepts `note` and `workaround`). One is appended in the same transaction as any change to
+`active`, `resolution`, or `duplicate_of` (§4.5), so the record keeps every fix, closure, and
+regression even though metadata is editable. Its context is
+`{"from": {…}, "to": {…}, "cleared": {…}?}`:
+
+- `from` and `to` hold `active`, `resolution`, `duplicate_of`, and `resolved_at` before and after
+  the change. `from` also holds the `resolution_note` current when the change happened, which the
+  change replaced or cleared; the new note is in metadata, so `to` omits it. Edits to the note
+  between two state changes are not recorded, so only the version current at each state change is
+  kept.
+- `cleared` holds the metadata context keys a reactivation removed (§4.5).
+- The context is built by the server. It is run through §4.4 redaction before insert (as every
+  write is), and it is exempt from the §4.3 size and depth limits, which apply to agent-supplied
+  contexts; a close or reopen must never fail on them.
+- `state_change` contexts are not matched by `context_filter` or `context_prefer`, so keys such as
+  `from` and `cleared.github.pr_url` don't make a papercut match a filter.
+
+Rules (the service enforces them):
+
+- `occurrence` and `workaround` on an **inactive** papercut return an error. For an occurrence, the
+  agent passes `reopen: true` to `papercuts_record_occurrence`, which reactivates the papercut and
+  records the occurrence in one transaction (this is the regression flow in §7.4). For a
+  workaround, the agent reactivates the papercut first with `papercuts_update`.
+- `note` is allowed on inactive papercuts, so agents can add post-mortem detail.
+
+### 4.3 Context
+
+`context` is an optional, nested JSON object of contextual key-value data. Reports and addendums
+each carry an immutable one, and metadata carries an editable one (§4.5).
+
+Validation:
+- Must be a JSON object. Values can be strings, numbers, booleans, arrays of scalars, or nested
+  objects.
+- Keys match `^[A-Za-z0-9_-]{1,64}$`. Dots are not allowed, so dotted paths such as
+  `github.pr_url` in docs and filters are unambiguous and always mean nesting.
+- Maximum nesting depth is 5. Maximum serialized size is 16 KB.
+
+**Well-known keys.** These are documented in the skills and in the
+`papercuts://reference/context-keys` resource. They are conventions, not enforced:
+
+| Key | Example | Meaning |
+|-----|---------|---------|
+| `repo_name` | `"tgrunnagle/papercuts-mcp"` | `owner/name` of the repo where the papercut was seen. |
+| `branch` | `"main"` | |
+| `paths` | `["Makefile", "internal/store"]` | Files and directories involved. |
+| `skills` | `["dev:review-pr"]` | Skills in use when the papercut was hit. |
+| `tools` | `["go test", "docker compose"]` | CLIs, MCP tools, or commands involved. |
+| `mcp_servers` | `["github"]` | |
+| `agent` | `{"name": "claude-code", "model": "claude-opus-5-5"}` | The reporting agent. |
+| `os` | `"darwin"` | |
+| `github.issue_url` | `{"github": {"issue_url": "…"}}` | Issue that tracks the fix (typically in metadata context). |
+| `github.pr_url` | `{"github": {"pr_url": "…"}}` | PR that fixes it (typically in metadata context, set when resolving). |
+| `session_id` | `"7f3c…"` | The agent session's ID. Lets v2 count distinct sessions (§13). |
+| `evidence` | `{"cmd": "go test ./...", "exit_code": 1, "error_excerpt": "…"}` | What actually failed. Keep `error_excerpt` under about 4 KB. Redaction (§4.4) applies. |
+| `fix.kind` | `{"fix": {"kind": "test"}}` | In metadata context when resolving as `fixed`: what kind of change removed the papercut (`doc` \| `skill` \| `guard` \| `test` \| `tool` \| `process` \| `code`). |
+
+**Filtering semantics.** A `context_filter` object matches a papercut if the report's context,
+**any of its addendums' contexts**, or its metadata context contains the filter, using JSONB
+containment (`@>`). Each of the three is GIN-indexed (§5). Array
+containment works naturally: `{"skills": ["x"]}` matches any context whose `skills` array includes
+`"x"`. Because addendum contexts count, a papercut first reported in repo A and later seen in repo
+B (through an occurrence addendum with `repo_name: B`) is found by filtering on either repo.
+
+### 4.4 Secret redaction
+
+Reports and addendums can't be edited, so the service redacts likely secrets in every free-text
+field (`title`, `description`, `workaround`, addendum `body`, `resolution_note`), every string value
+in any `context`, and every search `query`. Matches are replaced with `[REDACTED:<kind>]`.
+
+**Order.** Redaction is the **first** step of every tool call, before validation, the duplicate
+check, embedding, logging, and the write. Raw secrets never reach the embedder, the duplicate-check
+queries, or the logs, including when a report returns `possible_duplicates` and writes nothing.
+Length validation runs on the redacted text, so a replacement that pushes a field past its limit
+returns the usual actionable `isError`, never a database constraint error.
+
+**Sensitive names.** Both rules below share one predicate, implemented once. A name is sensitive
+when its lowercased form, with `_`, `-`, and `.` removed, **ends with** one of: `password`,
+`passwd`, `passphrase`, `secret`, `secretkey`, `token`, `apikey`, `accesskey`, `privatekey`,
+`authorization`, `credential`, `credentials`. It is also sensitive when its **last word** is
+`pass`, `pwd`, or `pat` and at least one word comes before it; words split at `_`, `-`, `.`, and a
+lowercase-to-uppercase change. These three are too common inside other words (`bypass`, `compass`)
+and as names on their own (`PWD`, the working directory) for the suffix rule.
+
+- Sensitive: `DB_PASSWORD`, `PGPASSWORD`, `GITHUB_TOKEN`, `clientSecret`, `SECRET_KEY`,
+  `AWS_SECRET_KEY`, `aws_secret_access_key`, `Proxy-Authorization`, `GPG_PASSPHRASE`, `MYSQL_PWD`,
+  `SMTP_PASS`, `dbPass`, `GITLAB_PAT`.
+- Not sensitive: `max_tokens`, `token_count`, `tokenizer`, `credential_helper`, `secret_scanning`,
+  `PWD`, `OLDPWD`, `cache_bypass`.
+
+**Names and values.** Rules 1 and 2 below find a name and its value the same way. Everywhere in
+these rules, a **quote** is `"` or `'`, and a value or string closes only on the same character
+that opened it, so Python reprs such as `{'password': 'a b'}` match like JSON does.
+
+- **Name:** an identifier (`[\w.-]+`) that passes the predicate, either bare or quoted. A quote
+  may have any number of backslashes before it, so `\"password\"` in escaped JSON inside a log
+  line matches. A name can also be a CLI flag: `-` or `--` before it (`--password`).
+- **Separator:** `=`, `:`, or `=>` (Ruby, PHP, and Perl hashes), with optional whitespace on both
+  sides. For a CLI flag, whitespace alone also separates; in that form a value that starts with
+  `-` isn't taken, so `--no-password --verbose` keeps `--verbose`.
+- **Value end.** The first of these forms that applies decides where the value ends:
+  - **Quoted** (a quote, with any backslashes before it, right after the separator): the value
+    runs to the matching closing quote at the same escape level, so `\"hunter2\"` ends at the next
+    `\"`, and spaces, `;`, `,`, and `&` inside are redacted. Only a quote opened right after the
+    separator can close a value.
+  - **Bracketed** (`[` or `{` right after the separator): the value runs to the matching close
+    bracket, counting nesting and skipping brackets inside quoted strings, so
+    `"Authorization":["Bearer x"]` and `"credentials": {"user": "a", "pass": "b"}` are replaced
+    whole. With no matching bracket, it runs to the end of the field.
+  - **URL query** (the name follows `?` or `&`): the value stops at `&`, `#`, or whitespace.
+  - **Line start** (the name begins a line of a multi-line field, after optional indentation,
+    `- `, `export `, or curl's `> ` and `< ` prefixes: the YAML, `.env`, and header forms): the
+    value runs to the end of the line, so
+    `db_password: correct horse battery staple` is redacted whole. A ` #` after the value starts a
+    comment, which is kept. A YAML block indicator (`|` or `>`, with an optional `-`, `+`, or
+    indentation digit) also redacts the following lines that are indented deeper than the name's
+    line. Multi-line fields are `description`, `workaround`, addendum `body`, `resolution_note`, and
+    string context values. A `title` or search `query` never uses this form, even at its start,
+    so the title `GITHUB_TOKEN: not forwarded into devcontainer` loses only `not` instead of
+    everything after the colon.
+  - **Inside a quoted string** (the name follows an opening quote, as in
+    `-H "Authorization: Bearer x" https://…` or `-H 'Authorization: Bearer x' https://…`): the
+    value runs to that string's closing quote, so the URL after it is kept.
+  - **Otherwise** (mid-line: prose, log fields, CLI flags): the value stops at whitespace.
+
+**Value patterns** (free text and context values), applied in this order:
+
+1. **Authorization values**, for a name ending in `authorization`. The value ends as above, except
+   in the Otherwise (mid-line) form, where it covers at least two words, the scheme and the
+   credential after it, so an unlisted scheme (`ApiKey abc`, `Bot x`, `SSWS x`) still loses its
+   credential. A mid-line value that starts with a known scheme (`Bearer`, `Basic`, `Digest`,
+   `token`, `Negotiate`, `AWS4-HMAC-SHA256`) runs to the end of the line, so a header in a log line
+   loses everything after it; in a `title` or search `query` it stops at the two words instead, so
+   the title `authorization: token refresh fails after laptop sleep` loses only `token refresh`.
+   The other forms are unchanged, so a quoted `-H` argument keeps the URL after it. A mid-line
+   mention in prose, such as the title `OAuth authorization: callback port 8080 already in use`,
+   loses two words (`callback port`).
+2. **Assignments to a sensitive name** (`GITHUB_TOKEN=…`, `?access_token=…`, `CLIENT_SECRET: …`,
+   `"password": "…"`, `--password …`). Only the value is replaced. In prose, a mid-line
+   `name: word` matches too, so `invalid token: signature mismatch` loses `signature`. Losing one
+   word is the accepted cost: requiring the value to look like a credential would miss real
+   passwords.
+3. **Well-known key formats:** GitHub tokens (`ghp_`, `gho_`, `ghs_`, `github_pat_`), AWS access key
+   IDs, Anthropic and OpenAI keys (`sk-…`), Slack tokens (`xox…`), and PEM private-key blocks.
+4. **Passwords in connection strings and user arguments:** `scheme://user:PASSWORD@host`, and the
+   part after the first `:` in the argument to `-u` or `--user` (`curl -u admin:hunter2`).
+
+**Key names** (context only). When a context key is a sensitive name, its string and number
+values, or every string and number under it, are replaced with `[REDACTED:<kind>]`, whatever they
+look like (a number becomes that string). Booleans and `null` are left alone: they can't hold a
+secret, and in a `context_patch` a `null` is a key delete.
+
+The write response includes `redacted: ["<kind>", …]` when anything was replaced, so the agent
+knows. Redaction is on by default (`PAPERCUTS_REDACT=true`). It is a safety net, not a guarantee;
+the skills still tell agents never to include secrets in any field or search query. Operator-driven
+redaction of existing rows is v2.
+
+`resolution_note` and metadata context are editable, but the next state change copies the note
+current at that moment, and any fix links it removes, into an insert-only `state_change` addendum
+(§4.2). Intermediate note edits aren't recorded. The skills warn that a resolution note becomes
+part of the permanent record, like any report or addendum text.
+
+### 4.5 Metadata and state (editable)
+
+`papercut_metadata` holds the parts of a papercut that people and agents need to correct or update.
+It is edited directly through `papercuts_update`. Changes are last-writer-wins. State changes are
+recorded as `state_change` addendums (§4.2), along with the note current at each one. Other edits
+keep no history in v1 (§13): severity, context, and note edits between state changes.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `severity` | `low` \| `medium` \| `high`, default `medium` | Defined by consequence. `low`: a minor detour. `medium`: costs real time or needs a non-obvious workaround. `high`: blocks the task, or risks bad output, without the workaround. Used to rank papercuts for fixing. |
+| `active` | bool | `true` on create. |
+| `resolution` | enum | Required when inactive, null when active. |
+| `resolution_note` | string, ≤ 8000 | Why or how it was resolved. Required when inactive. |
+| `duplicate_of` | int | Required when, and only when, `resolution = duplicate`. |
+| `resolved_at` | timestamp | Set by the server when the papercut becomes inactive, and reset to now when `resolution` changes on an inactive papercut (below); cleared when it is reactivated. |
+| `context` | JSON object | Editable links and annotations, such as `github.issue_url`, `github.pr_url`, and `fix.kind` (§4.3). Updated with `context_patch` (below). |
+| `updated_at` | timestamp | Set by the server when anything changes. |
+
+**Update semantics** (`papercuts_update`):
+
+- An omitted field is unchanged. `null` is rejected for every field; it is only meaningful inside
+  `context_patch`, as a key delete. A call that sets no field returns an `isError`.
+- **Locking.** Every `papercuts_update`, `papercuts_record_occurrence`, and
+  `papercuts_add_addendum` first reads the papercut's metadata row with `SELECT … FOR UPDATE`
+  (together with the `duplicate_of` target, if one is named, locked in id order). The diff, the
+  no-op check, the inactive-only rules (§4.2), and the `state_change` before-values are all
+  computed from that locked read, so concurrent writes serialize instead of recording wrong
+  history, hitting a CHECK constraint, or landing a workaround on a papercut that was just closed.
+- **Lock order.** Every write path takes its locks in one order: the shared serve lock (§6.4),
+  then the duplicate-check lock (`papercuts_report` only, §7.4), then metadata rows in id order,
+  then the projection row. Holding to it keeps the write paths from deadlocking one another.
+- `resolution`, `resolution_note`, and `duplicate_of` are accepted only when the result is
+  inactive: either the call passes `active: false`, or the papercut is already inactive. Otherwise
+  the call returns an `isError` that says to pass `active: false`. `active: true` together with
+  any of them is also an `isError`.
+- On a papercut that is **already inactive**, `active: false` counts as unchanged and doesn't
+  require the resolution fields; a call can pass any subset of them. Changes behave as follows:
+  - Changing `resolution` sets `resolved_at` to now, so a papercut moved to `fixed` enters the
+    regression pool (§7.4) and sorts by its new fix date. Changing only `resolution_note` or
+    `duplicate_of` keeps `resolved_at`.
+  - When the resulting resolution isn't `duplicate` and the call doesn't pass `duplicate_of`, the
+    server clears the stored `duplicate_of` itself (since `null` can't be sent), so
+    `duplicate` → `wont_fix` works in one call. A call that passes `duplicate_of` when the
+    resulting resolution isn't `duplicate` returns an `isError` ("duplicate_of requires
+    resolution: duplicate"); a passed value is never dropped silently.
+- A field set to the value it already has is not a change. A call that changes nothing is a no-op:
+  it returns the current metadata and touches neither `updated_at` nor the record. Repeating a call
+  therefore leaves the same state as making it once, which is what `idempotentHint` claims (§8.3).
+- **`context_patch`** is a JSON merge patch (RFC 7396): `null` deletes a key, objects merge, and
+  arrays and scalars replace. Redaction (§4.4) runs on the patch first. Then, in this order: the
+  reactivation removal (below) if the call reactivates the papercut, the merge, and §4.3
+  validation (keys, depth, 16 KB size) of the **merged** document. Because the removal runs before
+  the merge, a patch that sets `github.pr_url` in the same call as `active: true` keeps it, and a
+  repeat of that call is a no-op. A patch that is not a JSON object, or a merged result that fails
+  validation, returns an `isError` that names the rule and leaves the metadata unchanged.
+
+State rules:
+
+- Setting `active = false` requires `resolution` and `resolution_note`. Setting `active = true`
+  clears `resolution`, `resolution_note`, `duplicate_of`, and `resolved_at`. It also removes the
+  `fix` and `github.pr_url` keys from metadata context, since they describe a fix that didn't hold.
+  `github.issue_url` is kept, because the issue usually still tracks the work.
+- Any change to `active`, `resolution`, or `duplicate_of` appends a `state_change` addendum (§4.2)
+  in the same transaction, holding the before and after values and any context keys the change
+  removed. This covers `papercuts_update` and `papercuts_record_occurrence` with `reopen: true`.
+- Resolution values: `fixed` (a change removed the friction), `obsolete` (the tool or code is
+  gone), `duplicate`, `wont_fix` (real, but intentionally accepted), `invalid` (noise: not a
+  papercut, a one-off mistake, or a report that fails the filing bar in §8.4).
+- `duplicate_of` must name a different papercut that is **not itself a duplicate**. It may be
+  active or inactive (for example, a papercut already closed as `fixed` or `wont_fix`). If the
+  target is a duplicate, the error names the root it resolves to (following `duplicate_of`), so the
+  agent can retry against that one. Chains can still form later (A is marked a duplicate of B, then
+  B of C), so readers follow `duplicate_of` to the root; `papercuts_get` returns that root as
+  `duplicate_root`. **Cycles can't form**: closing a cycle would require targeting a papercut that
+  already has a `duplicate_of`, and because both metadata rows are locked in id order, two
+  concurrent updates can't make two papercuts duplicates of each other.
+
+### 4.6 Search projection (derived)
+
+`papercut_search` holds values computed from the insert-only tables. The service updates it in the
+same transaction as each write.
+
+`papercuts-mcp reindex` recomputes every field below except the vectors:
+
+- It takes the same exclusive advisory lock as `reembed` (§6.4) and fails fast while any `serve`
+  holds its shared session lock. Every write also takes that key shared for its own transaction
+  (§6.4, "Closing the gap"), so no occurrence, addendum, or backfill write can interleave with it.
+- It updates rows in place (inserting any that are missing, as stale). It keeps `embedding`,
+  `embedding_model`, and `embedding_version`. Because title and description are insert-only, the
+  embedded text (§6.2) can only differ if `current_workaround` changed; only then does it bump
+  `embedding_version`, marking that row stale for the backfill worker. An unchanged corpus is
+  never re-embedded.
+
+| Field | Derived from |
+|-------|--------------|
+| `current_workaround` | The body of the `workaround` addendum with the highest `id` (§4.2), or else the report's `workaround`. |
+| `occurrence_count` | 1 (the report) plus the number of `occurrence` addendums. |
+| `last_seen_at` | The greatest `created_at` among the report and its `occurrence` addendums. A live write sets it to `GREATEST(last_seen_at, created_at)`, so it matches what `reindex` computes. |
+| `search_tsv` | Title (weight A), description (B), current workaround (C), and `note` and `workaround` addendum bodies (D). |
+| `embedding`, `embedding_model`, `embedding_version`, `embedded_version` | See §6. The embedding is **stale** when `embedded_version` differs from `embedding_version`. |
+
+---
+
+## 5. Database schema (v1 migrations `0001_init.sql` and `0002_embedding.go`)
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+CREATE TYPE severity       AS ENUM ('low', 'medium', 'high');
+CREATE TYPE resolution     AS ENUM ('fixed', 'obsolete', 'duplicate', 'wont_fix', 'invalid');
+CREATE TYPE addendum_kind  AS ENUM ('note', 'workaround', 'occurrence', 'state_change');
+
+-- Insert-only: the original report
+CREATE TABLE papercuts (
+  id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  title        TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 200),
+  description  TEXT NOT NULL CHECK (char_length(description) BETWEEN 1 AND 8000),
+  workaround   TEXT CHECK (workaround IS NULL OR char_length(workaround) <= 8000),
+  context      JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Insert-only: later information
+CREATE TABLE addendums (
+  id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  papercut_id  BIGINT NOT NULL REFERENCES papercuts(id) ON DELETE CASCADE,
+  kind         addendum_kind NOT NULL,
+  body         TEXT CHECK (body IS NULL OR char_length(body) <= 8000),
+  context      JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (kind IN ('occurrence', 'state_change') OR body IS NOT NULL)
+);
+
+-- Editable: status, severity, links
+CREATE TABLE papercut_metadata (
+  papercut_id     BIGINT PRIMARY KEY REFERENCES papercuts(id) ON DELETE CASCADE,
+  severity        severity NOT NULL DEFAULT 'medium',
+  active          BOOLEAN NOT NULL DEFAULT true,
+  resolution      resolution,
+  resolution_note TEXT CHECK (resolution_note IS NULL OR char_length(resolution_note) <= 8000),
+  duplicate_of    BIGINT REFERENCES papercuts(id),
+  resolved_at     TIMESTAMPTZ,
+  context         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (active = (resolution IS NULL)),
+  CHECK (active = (resolved_at IS NULL)),
+  CHECK (active OR resolution_note IS NOT NULL),
+  CHECK ((duplicate_of IS NOT NULL) = (resolution IS NOT DISTINCT FROM 'duplicate')),
+  CHECK (duplicate_of <> papercut_id)
+);
+
+-- Derived: rebuildable search projection
+CREATE TABLE papercut_search (
+  papercut_id        BIGINT PRIMARY KEY REFERENCES papercuts(id) ON DELETE CASCADE,
+  current_workaround TEXT,
+  occurrence_count   INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_count >= 1),
+  last_seen_at       TIMESTAMPTZ NOT NULL,
+  search_tsv         TSVECTOR NOT NULL,
+  -- embedding vector(N) is added by migration 0002, a Go migration that is given
+  -- the configured EMBEDDING_DIMENSIONS (§6.4), together with its HNSW index.
+  embedding_model    TEXT,
+  embedding_version  INTEGER NOT NULL DEFAULT 1,  -- bumped whenever the embedded text changes
+  embedded_version   INTEGER                      -- embedding_version the stored vector came from
+);
+
+-- Immutability guards: triggers reject any UPDATE on papercuts and addendums.
+
+-- The record: "all papercuts for a repo", context filters, fuzzy titles, timelines
+CREATE INDEX papercuts_context_idx     ON papercuts USING gin (context jsonb_path_ops);
+CREATE INDEX papercuts_repo_idx        ON papercuts ((context->>'repo_name'), created_at DESC);
+CREATE INDEX papercuts_title_trgm_idx  ON papercuts USING gin (title gin_trgm_ops);
+CREATE INDEX addendums_papercut_idx    ON addendums (papercut_id, id);
+CREATE INDEX addendums_context_idx     ON addendums USING gin (context jsonb_path_ops);
+CREATE INDEX addendums_repo_idx        ON addendums ((context->>'repo_name'), papercut_id);
+-- Metadata: state filters and fix-planning views
+CREATE INDEX metadata_state_idx        ON papercut_metadata (active, severity);
+CREATE INDEX metadata_resolved_idx     ON papercut_metadata (resolution, resolved_at DESC) WHERE NOT active;
+CREATE INDEX metadata_context_idx      ON papercut_metadata USING gin (context jsonb_path_ops);
+-- Projection: ranking and sorting
+CREATE INDEX search_tsv_idx            ON papercut_search USING gin (search_tsv);
+CREATE INDEX search_seen_idx           ON papercut_search (last_seen_at DESC);
+CREATE INDEX search_occurrences_idx    ON papercut_search (occurrence_count DESC);
+CREATE INDEX search_stale_idx          ON papercut_search (papercut_id)
+  WHERE embedded_version IS DISTINCT FROM embedding_version;
+-- 0002 (Go): ALTER TABLE papercut_search ADD COLUMN embedding vector(N);
+--            CREATE INDEX search_embedding_idx ON papercut_search USING hnsw (embedding vector_cosine_ops);
+```
+
+A report creates its `papercuts`, `papercut_metadata`, and `papercut_search` rows in one
+transaction. Hard deletes are not exposed in v1. `ON DELETE CASCADE` is only for manual cleanup by
+an operator.
+
+---
+
+## 6. Embeddings
+
+### 6.1 Embedder interface
+
+```go
+type Embedder interface {
+    EmbedDocuments(ctx context.Context, texts []string) ([][]float32, error)
+    EmbedQuery(ctx context.Context, text string) ([]float32, error)
+    Model() string
+    Dimensions() int
+}
+```
+
+Implementations:
+- `openai.Client`: `POST {EMBEDDING_BASE_URL}/embeddings` with `{model, input}` and an optional
+  `Authorization: Bearer {EMBEDDING_API_KEY}` header. It supports the optional
+  `EMBEDDING_DOCUMENT_PREFIX` / `EMBEDDING_QUERY_PREFIX` settings, which models such as
+  `nomic-embed-text` need (`search_document: ` / `search_query: `). With
+  `EMBEDDING_REQUEST_DIMENSIONS=true` it also sends `dimensions: EMBEDDING_DIMENSIONS`, which
+  OpenAI `text-embedding-3-*` models use to shorten their vectors (e.g. `text-embedding-3-large`
+  at 1536).
+- `noop`: used when `EMBEDDING_ENABLED=false`. Vector search is skipped.
+- `fake`: deterministic hash-based vectors for tests.
+
+**Data sent to the embedder.** The embedder receives the text of every papercut (title,
+description, and current workaround) and every search query, after redaction (§4.4). With the
+default Ollama setup this never leaves the machine. With a hosted `EMBEDDING_BASE_URL` (OpenAI, for
+example), it goes to that provider. The README and §9 say so.
+
+### 6.2 What gets embedded
+
+The embedded text is `title + "\n\n" + description + "\n\nWorkaround: " + current_workaround`. A
+`workaround` addendum increments `embedding_version`, which marks the embedding stale.
+
+### 6.3 Lifecycle
+
+- **On report:** the new text is embedded synchronously, with a timeout
+  (`EMBEDDING_TIMEOUT`, default 5 s). That vector is used for the duplicate check and stored with
+  the row (`embedded_version = embedding_version = 1`). If embedding fails, the row is stored
+  without a vector, so it is stale, and the duplicate check runs without the vector signal.
+- **Backfill worker:** every `EMBEDDING_BACKFILL_INTERVAL` (default 30 s), embeds stale rows in
+  batches of 32, with exponential backoff while the embedder is failing.
+  - Only one worker runs at a time across all `serve` processes. For each cycle the worker acquires
+    a connection and opens a transaction on it that does **nothing but** call
+    `pg_try_advisory_xact_lock`; a process that doesn't get the lock skips the cycle. That
+    transaction writes nothing, so it takes no row locks. It is committed at the end of the cycle,
+    which releases the lock, so the lock can't leak onto a pooled connection.
+  - For each row it records the `embedding_version` it read, embeds without holding row locks, and
+    writes back in its own short transaction through the pool, never inside the cycle lock's
+    transaction. The write-back transaction calls `pg_try_advisory_xact_lock_shared` on the serve
+    key first (§6.4) and skips the row if that fails, then runs
+    `UPDATE … SET embedding = $v, embedded_version = $snap, embedding_model = $m
+    WHERE papercut_id = $id AND embedding_version = $snap` and commits. Its row lock is released
+    at once, so occurrence and addendum writes never wait on embedder calls. If a `workaround`
+    addendum committed in the meantime, the update matches nothing and the row stays stale for the
+    next cycle.
+- **Query time:** if embedding the query fails, the vector list is dropped from fusion. The response
+  includes `"degraded": ["vector"]` so agents know.
+
+### 6.4 Model and dimension changes
+
+**Dimensions.** `EMBEDDING_DIMENSIONS` must be between 1 and 2000, because pgvector's HNSW index
+supports at most 2000 dimensions on the `vector` type. Config validation rejects larger values and
+suggests `EMBEDDING_REQUEST_DIMENSIONS` for models that can shorten their output.
+
+- **First install.** Migration 0002 is a goose Go migration. It creates the `embedding` column with
+  the configured dimension, so a fresh install with any supported model needs no extra step.
+  - The dimension is passed in explicitly when the migrations are registered (the migration never
+    reads the environment). Only `migrate up` (and auto-migrate in `serve`) needs a valid
+    `EMBEDDING_DIMENSIONS`; `migrate down` and `migrate status` work without embedding config.
+  - 0002's down step drops the HNSW index and the `embedding` column, and sets `embedding_model`
+    and `embedded_version` to NULL. This discards every vector, which is safe because they are
+    rebuildable: after the next `up`, the backfill worker re-embeds every row.
+  - A later `up` creates the column with the dimension configured at that time.
+- **Changing the dimension later.** At startup, `serve` compares `EMBEDDING_DIMENSIONS` with the
+  column's dimension. If they differ, it refuses to start and points to
+  `papercuts-mcp reembed --dims N`.
+- **The serve lock.** Every `serve` process holds a shared Postgres session advisory lock for its
+  lifetime; `reembed` and `reindex` take the same lock exclusively and fail fast if a server is
+  running. A session lock belongs to one backend connection, so each holder takes it on a
+  **dedicated connection** opened with `pgx.Connect`, outside the pool (pgxpool would otherwise
+  recycle the connection after `MaxConnLifetime` and drop the lock without notice). `serve` pings
+  that connection every 30 s. If the connection is lost, it reconnects and re-acquires the shared
+  lock; if it can't (because `reembed` or `reindex` now holds it), `serve` logs why and exits
+  non-zero.
+- **Closing the gap.** The session lock detects a running server; it doesn't by itself stop writes
+  in the seconds between a lost connection and the next ping. So every write transaction in
+  `serve` calls `pg_try_advisory_xact_lock_shared` on the same key as its **first statement**,
+  before any row lock or write, and holds it until it commits; backfill write-backs do the same in
+  their own short transactions (§6.3). No write can interleave with `reembed` or `reindex`.
+  - If `reembed` or `reindex` holds the key exclusively, a tool write returns an `isError` with
+    `structuredContent` `{"code": "maintenance"}` and the message "the database is under
+    maintenance (reembed or reindex is running)", and a write-back is skipped (the row stays
+    stale).
+  - This refusal can only happen in that gap, and the process that returns it exits at its next
+    ping. So clients should treat it like a dropped connection: a retry succeeds only once
+    maintenance ends and the server is restarted.
+  - `reembed`'s own backfill loop (below) runs while `reembed` holds the key exclusively, so its
+    write-backs skip the shared-lock call, which would always fail against `reembed`'s own lock.
+- **`reembed --dims N`** requires `serve` to be stopped (it takes the serve lock exclusively). If
+  the column is not already `vector(N)`, it runs **one transaction** that sets `embedding`,
+  `embedding_model`, and `embedded_version` to NULL on every row, drops the HNSW index, alters the
+  column to `vector(N)`, and recreates the index (fast, since the column is empty). If the column
+  is already `vector(N)`, it skips that step. Either way it then runs the backfill loop until no
+  stale rows remain. The backfill is driven by the stale state, so rerunning the same command
+  after an interruption resumes where it stopped instead of discarding finished vectors.
+
+**Model.** The vector list and the duplicate check only compare against rows whose
+`embedding_model` equals the configured model, so vectors from different models are never mixed.
+At startup, `serve` marks rows with a different `embedding_model` stale (it sets their
+`embedded_version` to NULL), and the backfill worker re-embeds them. Until it does, those rows
+appear only in the full-text and trigram lists.
+
+---
+
+## 7. Search and duplicate detection
+
+### 7.1 Retrieval lists
+
+Each list applies the same filters (`state`, `resolution`, `context_filter`, `severity_min`,
+`seen_since`, `resolved_since`; see §8.3) and returns up to 50 candidate IDs, in rank order:
+
+1. **Full-text:** `search_tsv @@ websearch_to_tsquery('simple', $q)`, ranked by `ts_rank_cd`.
+2. **Trigram:** `$q <% title`, ranked by `word_similarity($q, title)`, with
+   `pg_trgm.word_similarity_threshold` set per transaction to `SEARCH_TRIGRAM_THRESHOLD` (default
+   0.3). Word similarity compares the query against the best-matching part of the title, so short
+   queries (`docker`) and substitution typos (`dicker`, about 0.4 against "…Docker…") match long
+   titles. Transpositions in short words score lower (`dokcer` is about 0.29) and are not a goal of
+   the trigram list; lowering the threshold to catch them would add noise to every query. Loose
+   matches only add a candidate to one list, and fusion ranks it. Whole-string `similarity()` is
+   used only to compare title with title in the duplicate check (§7.4).
+3. **Vector:** `embedding <=> $qvec`, ranked by cosine distance, restricted to rows whose
+   `embedding_model` is the configured model. Filtered queries run with
+   `SET LOCAL hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search = 100` (pgvector 0.8 or
+   later), so selective filters still return enough rows. Results are re-sorted by distance in Go,
+   because relaxed order can return them slightly out of order.
+
+An integration test runs each list with a selective filter (for example, a single repo) and checks
+that it still returns every matching row.
+
+### 7.2 Fusion
+
+The lists are combined with Reciprocal Rank Fusion in Go: `score(d) = Σ 1/(60 + rank_i(d))`. The
+lists run concurrently, and the fusion code is pure and unit-tested.
+
+**Context preference.** `context_prefer` is a boost, not a list. A result whose report, addendum,
+or metadata context contains the `context_prefer` object has its fused score multiplied by 1.25.
+Only results already found by a relevance list are boosted, so an agent can prefer its own repo's
+papercuts without unrelated same-repo papercuts crowding out relevant ones. In browse mode (§7.3),
+preferred papercuts sort first, then by `sort`.
+
+Each result includes `match` reasons (`["fulltext", "trigram", "vector", "context"]`) so agents can
+tell how confident a result is.
+
+### 7.3 Browse mode (no query)
+
+When `query` is empty, search becomes a filtered list sorted by `sort`: `last_seen` (default),
+`occurrences`, `severity` (then occurrences), `created`, or `resolved` (by `resolved_at`). Every
+order ends with `id` as a tie-breaker. Fix-planning agents use `sort=occurrences` or
+`sort=severity`, and `resolution=fixed, sort=resolved` to see what was fixed recently.
+
+Pagination uses an opaque `cursor`: a keyset over (preferred, sort key, id), where `preferred` is
+whether the papercut matches `context_prefer` and is present only when `context_prefer` is set.
+Every sort key is non-null for the rows it can apply to (see `sort=resolved` below), so the keyset
+comparison never meets a NULL. A cursor is bound to the filters, `context_prefer`, and `sort` it
+was issued with. Reusing it with any of them changed returns an `isError`: *"cursor was issued for
+a different search; repeat the search without cursor"*.
+
+**Parameter rules** (violations return an `isError` naming the conflict):
+
+- `resolution` or `resolved_since` imply `state=inactive` when `state` is omitted. Passing either
+  with `state=active` is an error, since it could never match.
+- `sort=resolved` requires `state=inactive`, given or implied, because active papercuts have no
+  `resolved_at`.
+- **Query mode** (non-empty `query`) returns a single page ranked by relevance and never returns
+  `next_cursor`. It rejects `sort` and `cursor`, so an agent never silently gets an order it
+  didn't ask for.
+
+### 7.4 Duplicate check on report
+
+Unless `confirm_new: true` is passed, `papercuts_report` searches the new report against two pools:
+
+- **active** papercuts, where a match is a likely **duplicate**
+- papercuts resolved as `fixed` within `DEDUP_REGRESSION_WINDOW_DAYS` (default 90), where a match
+  is a likely **regression**: the fix didn't hold
+
+The pools are small (a local install holds thousands of papercuts at most), so the duplicate check
+computes **exact** scores over each pool instead of using the HNSW index: the pool is selected in a
+`MATERIALIZED` CTE, then scored. Approximate search can't drop a real candidate this way.
+
+The check uses three signals. Each is computed only from the new report's text:
+
+- **Vector:** cosine similarity between the embedding of the new report (title, description, and
+  workaround, as in §6.2) and each candidate's embedding.
+- **Trigram:** `similarity(title, $new_title)`, whole title against whole title.
+- **Full-text:** the new report's **title** lexemes combined with OR (not AND, which would require a
+  candidate to contain every word), ranked by `ts_rank_cd`.
+
+A candidate matches if any of these holds:
+
+- vector cosine similarity ≥ `DEDUP_VECTOR_THRESHOLD` (default 0.85)
+- trigram similarity ≥ `DEDUP_TRIGRAM_THRESHOLD` (default 0.6)
+- the candidate ranks first in at least two of the three signals, counting a signal only when its
+  score also clears a floor. This still works when the embedder is down (full-text and trigram
+  both rank it first).
+
+Ranks are computed **per pool** (the active pool and the regression pool are ranked separately). A
+candidate with a zero score has no rank in that signal. The floors keep the rule from firing on
+tiny pools, where the only row ranks first on everything:
+
+| Signal | Floor for the two-of-three rule |
+|--------|----------------------------------|
+| Vector | cosine similarity ≥ 0.70 |
+| Trigram | title `similarity` ≥ 0.3 |
+| Full-text | the candidate shares at least two of the new title's lexemes, ignoring a built-in list of common stop words (`the`, `is`, `when`, `not`, …), which the `simple` configuration keeps |
+
+**Concurrency.** Two agents hitting the same friction at the same moment could both pass the check
+and both create a papercut. To prevent that, the check and the insert run in one transaction that
+first takes a single, global `pg_advisory_xact_lock`. The new report is embedded **before** the
+transaction starts, so the lock is held only for the database work (milliseconds at this scale).
+
+If there are any matches, nothing is created. The tool returns `status: "possible_duplicates"`
+with up to 5 candidates. Each candidate is a summary plus `match_kind: "duplicate" | "regression"`,
+and includes its `current_workaround`, so the agent can apply a known workaround immediately. The
+response tells the agent what to do next:
+
+- **duplicate:** record an occurrence on the matching papercut, and add a `workaround` or `note`
+  addendum if you learned something new
+- **regression:** call `papercuts_record_occurrence` with `reopen: true` and what you saw. This
+  reactivates the papercut, records the occurrence (count and last seen), and appends a
+  `state_change` addendum that keeps the failed fix's details, all in one transaction.
+- **no real match:** call again with `confirm_new: true`
+
+Papercuts closed as `wont_fix`, `invalid`, `obsolete`, or `duplicate` are deliberately not
+checked: a new report that matches one is created. Agents see closed papercuts by searching with
+`state=inactive` or `state=any`.
+
+Every `confirm_new: true` report is logged (as an info-level event with the top candidate's
+scores) so the thresholds can be tuned from real use. The thresholds are starting points,
+calibrated by the search integration tests (§11).
+
+---
+
+## 8. MCP surface
+
+### 8.1 Transport
+
+- `POST /mcp` (and `GET`/`DELETE` as the spec requires; in stateless mode these return 405), served
+  by the SDK's `StreamableHTTPHandler` with `Stateless: true`.
+- **Origin validation.** Requests with an `Origin` header not in `PAPERCUTS_ALLOWED_ORIGINS`
+  (default: `http://localhost:*`, `http://127.0.0.1:*`) get a 403. This defends against DNS
+  rebinding, which the MCP spec requires for local servers. Requests without an `Origin` header
+  (CLI clients) are allowed.
+- `GET /healthz` (process alive) and `GET /readyz` (DB ping succeeds and migrations are current).
+- Structured request logging with `log/slog`: method, tool name, duration, and error. Tool arguments
+  are **not** logged.
+
+### 8.2 Server instructions (returned at initialize)
+
+> Known gotchas, workarounds, known issues, and flaky tools for this workflow ("papercuts").
+> Before non-trivial work, call `papercuts_search` with your context (e.g. `repo_name`) to learn
+> known workarounds. When you hit friction that cost you time, search first, then either
+> `papercuts_record_occurrence` or `papercuts_report`, and continue your task. Never include
+> secrets. For detailed guidance use the `papercuts-*` skills or prompts.
+
+Constraints: the text has a budget of **2,000 characters**, well under the 4,096 at which Claude
+Code truncates server instructions (a unit test enforces the budget; see work item 4.5 in §12). It
+also leads with the words agents and tool search are likely to match on ("gotcha", "workaround",
+"known issue", "flaky"), because tool search loads only tool names and server instructions up front.
+Keep the tool count at six `papercuts_`-prefixed tools with typed schemas rather than one tool with
+an `action` parameter.
+
+### 8.3 Tools
+
+All tools have typed inputs and outputs, with JSON Schemas generated from Go structs. They return
+`structuredContent` along with a JSON text block. Validation and state-rule failures come back as
+tool results with `isError: true` and an actionable message (for example, *"papercut 42 is resolved
+(fixed); pass reopen: true to record a regression"*), not as protocol errors. An error a client
+must handle differently from a bad input also carries a stable `code` in `structuredContent`; in
+v1 the only one is `maintenance` (§6.4).
+
+| Tool | Input | Output |
+|------|-------|--------|
+| `papercuts_search` | `query?`, `state?` (`active` default \| `inactive` \| `any`), `resolution?`, `context_filter?`, `context_prefer?`, `severity_min?`, `seen_since?`, `resolved_since?`, `sort?` (browse mode only), `limit?` (default 10, max 50), `cursor?` (browse mode only); combinations as in §7.3 | `results[]` of summaries, `next_cursor?`, `degraded?` |
+| `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (per papercut, newest first by `id`, §4.2; default 20, max 200 with one id and 50 with several; a larger value is an `isError`), `addendum_kinds?` (any of `note`, `workaround`, `occurrence`, `state_change`; default all), `addendum_before?` (an addendum id of the requested papercut, else an `isError`; only with one id; returns addendums with `id < addendum_before`) | full papercuts: report, metadata (with `duplicate_root?`), projection values, `addendums[]` (including `state_change` entries), and per papercut `addendum_counts` (total per kind, ignoring `addendum_kinds`) and `addendums_truncated` (more addendums matching `addendum_kinds` exist; page with `addendum_before` set to the oldest one returned) |
+| `papercuts_report` | `title`, `description`, `workaround?`, `severity?`, `context?`, `confirm_new?` | `status: "created" \| "possible_duplicates"`, `papercut?`, `candidates?` (each with `match_kind`), `redacted?` |
+| `papercuts_record_occurrence` | `id`, `body?`, `context?`, `reopen?` (required to record on an inactive papercut) | updated summary |
+| `papercuts_add_addendum` | `id`, `kind: "note" \| "workaround"`, `body`, `context?` | the addendum plus the updated summary |
+| `papercuts_update` | `id`, `severity?`, `active?`, `resolution?`, `resolution_note?`, `duplicate_of?` (required when, and only when, `resolution=duplicate`), `context_patch?` (JSON merge patch for metadata context, e.g. `github.pr_url`, `fix.kind`); semantics in §4.5 | updated metadata plus the updated summary |
+
+**Annotations.** Every tool sets `openWorldHint: false` (it only touches its own database).
+`papercuts_search` and `papercuts_get` set `readOnlyHint: true` and `idempotentHint: true`.
+`papercuts_report`, `papercuts_record_occurrence`, and `papercuts_add_addendum` set
+`readOnlyHint: false`, `destructiveHint: false`, and `idempotentHint: false` (a repeat appends
+again). Report and addendum writes only append. `papercuts_record_occurrence` with `reopen: true`
+also changes state, but only by reactivating, and everything it clears is kept in the
+`state_change` addendum it appends (§4.2), so nothing is lost. `papercuts_update` sets
+`destructiveHint: true`, because it overwrites severity, metadata context, and intermediate note
+edits with no history and can close papercuts, hiding them from default searches; clients should
+confirm it rather than auto-approve it. It also sets `idempotentHint: true`, because a repeated
+call is a no-op (§4.5). An E2E test asserts all of these.
+
+A **summary** (returned by search and writes) is
+`{id, title, severity, active, resolution?, resolved_at?, duplicate_of?, current_workaround, workaround_truncated, occurrence_count, last_seen_at, created_at, repo_name?, score?, match?}`.
+`current_workaround` is cut to 300 characters, and `workaround_truncated` says when it was.
+`repo_name` comes from the report's context; the full contexts are only in `papercuts_get`.
+Summaries stay small so search results are cheap in the agent's context window. Write tools also
+return `redacted?` (§4.4).
+
+### 8.4 Skills
+
+The markdown lives in `internal/skills/<name>/SKILL.md` (`go:embed`). Each file has `name` and
+`description` frontmatter. Each skill is served two ways:
+
+- **MCP Skills extension (SEP-2640).** The server implements `skills/list` and `skills/get`, and
+  exposes each skill as a **static** resource at `skill://<name>/SKILL.md`, readable through
+  `resources/read`. Clients that support the extension (Claude Code, as `papercuts:<name>`) show
+  these as real skills. Skill manifests carry content digests, so this text is never templated.
+- **MCP prompts.** The same text, rendered with `text/template` so optional arguments (e.g. a
+  pre-filled `context_prefer`) are substituted in. This is for clients without the Skills extension
+  and for slash-command use.
+
+Before implementation, confirm that the official Go SDK supports the Skills extension and the
+protocol revision that defines it (work item 5.0 in §12). If it doesn't, implement `skills/list` and
+`skills/get` as custom methods, or ship prompts and plain resources first and add the extension
+when the SDK catches up.
+
+| Skill | Prompt name (args) | Skill resource | Purpose |
+|-------|--------------------|----------------|---------|
+| Overview | `papercuts-overview` | `skill://papercuts-overview/SKILL.md` | What a papercut is (and isn't), the two modes, the tool map, and the rule: no secrets or tokens in any field. |
+| Workaround mode | `papercuts-check` (`repo_name?`, `task?`) | `skill://papercuts-check/SKILL.md` | At task start: the two-step check below (a repo browse plus a task query), read the top hits with `get`, apply the workarounds, and record an occurrence when a known papercut is hit again. |
+| Filing | `papercuts-filing` (`repo_name?`) | `skill://papercuts-filing/SKILL.md` | The filing bar and never-log list (below), search first, how to write the title, description, and workaround, which context keys to fill (including `evidence` and `session_id`), how to handle `possible_duplicates` (duplicate vs. regression), and "record it and continue the task". |
+| Fix planning | `papercuts-fix` (`repo_name?`, `limit?`) | `skill://papercuts-fix/SKILL.md` | Browse by `occurrences` / `severity`, group related papercuts, propose a plan, set `github.issue_url` in metadata context with `papercuts_update` when work starts, and resolve with `papercuts_update` (`active: false`, `resolution`, `resolution_note`, `github.pr_url` and `fix.kind` in `context_patch`) once the fix merges. Close noise as `invalid`. Warn that the resolution note becomes permanent at the next state change (§4.4). Check recently fixed papercuts (`state=inactive`, `resolution=fixed`, `sort=resolved`) so they aren't fixed twice. |
+| Context keys | — | `papercuts://reference/context-keys` (plain resource) | The table of well-known keys from §4.3. |
+
+**Task-start check (check skill).** Neither kind of search alone covers what an agent needs
+before it starts work, so the skill runs two and merges them:
+
+1. **Repo browse.** When the repo is known: browse mode with
+   `context_filter: {"repo_name": …}`, `sort=occurrences`, `limit=5`. This surfaces the repo's
+   most-hit gotchas (for example, "the Makefile needs Docker running"), which the task's wording
+   wouldn't match. Skipped when there is no repo, since an unfiltered browse is mostly noise.
+2. **Task query.** When the agent has a task description: query mode with the task, a few key
+   terms from it (tools, commands, paths), and `context_prefer: {"repo_name": …}`, default limit.
+   This finds papercuts relevant to the task, including ones first seen in other repos.
+
+The agent merges the two result lists by `id` and calls `papercuts_get` only on hits that look
+relevant to the task. With neither a repo nor a task, it skips the check. The check is meant to
+cost two small calls; the skill tells the agent not to page through further results at task start.
+
+MCP prompt arguments are always strings. `limit` is parsed as an integer (default 10, max 50), and
+an invalid value returns an error. Skill and prompt names use hyphens (`papercuts-filing`) and
+tool names use underscores (`papercuts_report`), and no skill shares a tool's name.
+
+**Filing bar (filing skill).** Reports and addendums can't be edited or deleted, so this filter is
+the main defense against noise. Report only when **both** are true:
+
+1. Anyone working in the same setup (for example, on a fresh checkout) would hit it, not just you
+   in this session.
+2. A change to the repo, a tool, docs, or a skill could remove it.
+
+Never report:
+- your own mistakes (typos, wrong flags you chose, your own lint or test failures)
+- flaky failures that passed on retry, unless they happen repeatedly
+- sandbox or permission prompts and denials
+- anything containing secrets, tokens, or credentials
+
+After reporting or recording an occurrence, continue the original task. Don't stop to fix the
+papercut unless the session's intent is fixing.
+
+---
+
+## 9. Configuration
+
+All configuration comes from environment variables. The server validates them at startup and exits
+non-zero with a clear message if any are invalid.
+
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `PAPERCUTS_HTTP_ADDR` | `127.0.0.1:8080` | Loopback by default, because there is no auth. The Docker image sets `0.0.0.0:8080`. `serve` logs a warning when bound to a non-loopback address, unless `PAPERCUTS_PUBLISH_HOST` is a loopback address. |
+| `PAPERCUTS_PUBLISH_HOST` | unset | The host address the container's port is published on. docker-compose uses this one value for both its port mapping and the container's environment (§10), so in the default stack the two can't disagree. Compose appends `ports` from override files instead of replacing them, so an override that adds a mapping publishes an address the warning doesn't know about; the README says to change `PAPERCUTS_PUBLISH_HOST` instead. When it is a loopback address, the non-loopback warning becomes an info line saying the server relies on loopback publishing; when it is anything else, or unset (a bare `docker run`), the warning stays. |
+| `PAPERCUTS_DATABASE_URL` | — (required) | libpq / pgx URL. pgx also honors the libpq variables (`PGPASSWORD`, …), so the password can be kept out of the URL. |
+| `PAPERCUTS_AUTO_MIGRATE` | `true` | |
+| `PAPERCUTS_ALLOWED_ORIGINS` | `http://localhost:*,http://127.0.0.1:*` | |
+| `PAPERCUTS_LOG_LEVEL` / `PAPERCUTS_LOG_FORMAT` | `info` / `json` | |
+| `EMBEDDING_ENABLED` | `true` | |
+| `EMBEDDING_BASE_URL` | `http://ollama:11434/v1` | |
+| `EMBEDDING_MODEL` | `nomic-embed-text` | |
+| `EMBEDDING_DIMENSIONS` | `768` | 1–2000 (§6.4). |
+| `EMBEDDING_REQUEST_DIMENSIONS` | `false` | Send `dimensions` in embedding requests (§6.1). |
+| `EMBEDDING_API_KEY` | empty | With a hosted embedder, papercut text and search queries are sent to that provider (§6.1). |
+| `EMBEDDING_DOCUMENT_PREFIX` / `EMBEDDING_QUERY_PREFIX` | `search_document: ` / `search_query: ` | Set these to empty for OpenAI models. |
+| `EMBEDDING_TIMEOUT` | `5s` | |
+| `EMBEDDING_BACKFILL_INTERVAL` | `30s` | |
+| `SEARCH_TRIGRAM_THRESHOLD` | `0.3` | `pg_trgm.word_similarity_threshold` for the search trigram list (§7.1). |
+| `DEDUP_VECTOR_THRESHOLD` / `DEDUP_TRIGRAM_THRESHOLD` | `0.85` / `0.6` | Thresholds for an outright match. The two-of-three floors are fixed (§7.4). |
+| `DEDUP_REGRESSION_WINDOW_DAYS` | `90` | Integer number of days. How far back fixed papercuts are checked for regressions (§7.4). |
+| `PAPERCUTS_REDACT` | `true` | Secret redaction on write (§4.4). |
+
+---
+
+## 10. Packaging
+
+- **Dockerfile:** a multi-stage build. The build stage (`golang:1.24.x`, pinned by digest) uses
+  `CGO_ENABLED=0` and `-trimpath -ldflags "-s -w -X main.version=…"`. The runtime stage is
+  `gcr.io/distroless/static:nonroot`, pinned by digest. Sets `PAPERCUTS_HTTP_ADDR=0.0.0.0:8080` (but
+  not `PAPERCUTS_PUBLISH_HOST`) and exposes 8080. Its `HEALTHCHECK` runs
+  `papercuts-mcp healthcheck`, a tiny subcommand that GETs `/healthz`, because distroless has no
+  curl.
+- **docker-compose.yml:**
+  - `postgres`: `pgvector/pgvector:<pgvector 0.8.x>-pg17`, pinned (iterative scans need 0.8; §7.1).
+    Named volume, `pg_isready` healthcheck. `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`
+    come from `.env`, with a documented local-only default password. **No host port is
+    published.** The postgres image applies `POSTGRES_PASSWORD` only when it initializes an empty
+    volume, so the README says to set it in `.env` before the first `up`, and gives the steps to
+    change it later (`ALTER USER … PASSWORD …` inside the container, then update `.env`; or remove
+    the volume, losing the data).
+  - `ollama`: `ollama/ollama`, pinned to a version, named volume for models, healthcheck. In the
+    `embeddings` profile. No host port is published.
+  - `ollama-pull`: one-shot `ollama pull nomic-embed-text:<pinned tag>`, with
+    `OLLAMA_HOST=http://ollama:11434` and `depends_on: ollama (healthy)`. In the `embeddings`
+    profile.
+  - `papercuts`: `PAPERCUTS_DATABASE_URL` built from the `.env` user and database, without the
+    password, which is passed separately as `PGPASSWORD`, so a password containing `@`, `/`, `:`,
+    or `#` needs no URL encoding. Depends on postgres (healthy) and on ollama-pull (completed,
+    `required: false`, so the stack starts without the profile). Port published as
+    `"${PAPERCUTS_PUBLISH_HOST:-127.0.0.1}:8080:8080"` (loopback by default, since there is no
+    auth), and the same `PAPERCUTS_PUBLISH_HOST` value is passed into the container, so changing
+    the published address brings the warning back. The README's override guidance says to change
+    `PAPERCUTS_PUBLISH_HOST` rather than add a `ports` entry, which compose would append (§9).
+  - `.env` sets `COMPOSE_PROFILES=embeddings`, so `docker compose up` includes Ollama by default.
+- **Pinned versions.** Images are pinned by version or digest, and the model by tag, because a new
+  Ollama or model build can change vectors and make stored embeddings incomparable without any
+  error. Dependabot (or Renovate) proposes updates for images, Go modules, and Actions; a model
+  change is a deliberate `reembed`.
+- **Running the image without compose.** The README documents only
+  `docker run -p 127.0.0.1:8080:8080 …`, and warns that `-p 8080:8080` publishes the
+  unauthenticated server on every host interface, bypassing host firewalls such as ufw.
+- **Client setup (documented in the README):**
+  `claude mcp add --transport http papercuts http://localhost:8080/mcp`, plus the generic
+  `{"type": "http", "url": "http://localhost:8080/mcp"}` JSON config snippet.
+
+---
+
+## 11. Testing strategy
+
+- **Unit:** validation (context rules, lengths), state machine transitions, RRF fusion and context
+  boost, cursor encoding, skill templating, config parsing.
+- **Store and search integration:** testcontainers-go with the fake embedder and the same pinned
+  postgres image as production: the test helper reads the image reference from
+  `deploy/docker-compose.yml`, so a Dependabot bump updates both. Covers migrations up and down, the
+  immutability triggers, the metadata CHECK constraints, migration 0002 down and up again (with a
+  different dimension) leaving every row stale, `reindex` producing the same projection as
+  incremental writes and refusing to run while a server holds its lock, context containment
+  (including matches through addendums and metadata), each retrieval list, and dedup thresholds
+  against a small fixture corpus of known duplicate and distinct pairs.
+- **MCP end-to-end:** an `httptest` server and the go-sdk client over streamable HTTP. Covers
+  listing tools, prompts, and resources, a full workflow (report → duplicate → occurrence →
+  workaround → resolve with `papercuts_update` → regression via `record_occurrence` with `reopen`,
+  checking the `state_change` addendums), and error results.
+- **Container smoke test (CI):** `docker compose up` with `COMPOSE_PROFILES=` (empty, so Ollama
+  and the model pull are skipped) and `EMBEDDING_ENABLED=false`, wait for `/readyz`, run one MCP
+  `tools/list`.
+- **CI (GitHub Actions):** `gofmt`/`golangci-lint`, `go test ./...` (integration tests behind a
+  build tag or `-short` skip), Docker build.
+
+---
+
+## 12. Work breakdown (GitHub issue hierarchy)
+
+Each **epic** is a parent issue and each numbered item is a child issue. Dependencies are listed as
+`← needs`. Acceptance criteria (AC) are written so they can be pasted into the issues.
+
+### Epic 0 — Project foundation
+- **0.1 Repo layout, Makefile, lint, CI.** AC: the §3.1 directory skeleton; `make build test lint`;
+  a GitHub Actions workflow running lint, unit tests, and a Docker build on PRs.
+- **0.2 Config and logging.** ← 0.1. AC: every §9 variable parsed and validated, with typed errors;
+  loopback default address and a warning on non-loopback binds (an info line instead only when
+  `PAPERCUTS_PUBLISH_HOST` is a loopback address); slog setup; unit tests.
+- **0.3 CLI subcommands skeleton.** ← 0.2. AC: `serve`, `migrate`, `reembed`, `reindex`,
+  `healthcheck`, `version` wired up (stubs are fine) with exit codes.
+
+### Epic 1 — Storage
+- **1.1 Migration framework.** ← 0.3. AC: goose with embedded migrations and the Postgres session
+  locker; `migrate up|down|status`; auto-migrate on `serve`; `/readyz` reports pending migrations.
+- **1.2 Initial schema.** ← 1.1. AC: the §5 migrations (0001 SQL; 0002 Go migration that adds the
+  `embedding` column with the dimension passed in at registration, and whose down step drops it;
+  §6.4), including the immutability triggers and
+  metadata CHECK constraints; down migration; integration tests proving that updates to
+  `papercuts` and `addendums` fail and that invalid metadata states are rejected.
+- **1.3 Integration test harness.** ← 1.1. AC: testcontainers helper giving each test package a
+  fresh migrated DB; documented build tag; runs in CI.
+- **1.4 Domain types and validation.** ← 0.1. AC: §4 types; context validation (keys, depth, size,
+  value types); field length rules; table-driven tests.
+- **1.5 Store: record, metadata, and projection operations.** ← 1.2, 1.4. AC: create (all three
+  rows in one transaction), get (with addendums), append-addendum (updating `papercut_search` in the
+  same transaction, with `SELECT … FOR UPDATE` on the projection row so concurrent occurrences
+  don't lose updates), metadata update; `reindex` rebuilds the projection from the record under
+  the exclusive serve lock, keeping vectors and bumping `embedding_version` only where the
+  workaround changed (§4.6); queries
+  for all papercuts by `repo_name` use the §5 indexes (checked with `EXPLAIN` in a test).
+- **1.6 Service layer state rules.** ← 1.5. AC: the §4.2 and §4.5 rules, enforced with actionable
+  errors; `papercuts_update` semantics (omitted vs. null, no-op calls, edits to an inactive
+  papercut, reactivation removal before the merge); the metadata row locked `FOR UPDATE` by every
+  update, occurrence, and addendum, in the §4.5 lock order, with concurrent close/reopen and
+  close/workaround tests; `duplicate_of` validation
+  (non-duplicate target, root named in the error, both rows locked in id order) and
+  `duplicate_root`; `reopen` on `record_occurrence`; a redacted `state_change` addendum on every
+  change to `active`, `resolution`, or `duplicate_of`, exempt from the context limits and from
+  context filters, with `fix` and `github.pr_url` moved out of metadata context on reactivation;
+  `resolved_at` maintained (reset when `resolution` changes); unit tests for the transition table,
+  including `duplicate` → `wont_fix` on an inactive papercut, `duplicate_of` passed alone on a
+  `fixed` papercut (an `isError`), and a repeated
+  `active: true` + `context_patch` call.
+- **1.7 Secret redaction.** ← 1.4. AC: the §4.4 value and key-name patterns, applied centrally in
+  the service as the first step of every tool call (including search queries); `redacted` kinds
+  returned; `PAPERCUTS_REDACT` toggle; table-driven tests with positive and negative samples for
+  each pattern and value form. Positives: `AWS_SECRET_ACCESS_KEY=…`, `SECRET_KEY=…`, `PGPASSWORD=…`,
+  `GPG_PASSPHRASE=…`, `MYSQL_PWD=…`, `SMTP_PASS=…`, `AWS_SECRET_KEY` as a context key,
+  `?access_token=…`, `"password": "…"`, a JSON-quoted `"Authorization": "Bearer …"`,
+  `Authorization: token …`, values containing `;`, `,`, `&`, spaces inside quotes, and escaped
+  quotes, a number under `password`, `{"Authorization":["Bearer x"]}` and
+  `"credentials": {"user": "a", "pass": "b"}` in a description, `{\"password\":\"hunter2\"}` and
+  `\"Authorization\":\"Bearer x\"` in free text, `password: correct horse battery` at line start, a
+  `.env` value with spaces, a `token: |` block scalar, `--password hunter2`,
+  `curl -u admin:hunter2`, `{'password': 'a b'}`, `{'Authorization': 'Bearer x'}`,
+  `{"Authorization" => "Bearer x"}`, `'password' => 'a b'`, `> Authorization: ApiKey abc` (curl `-v`
+  output), and a mid-line `Authorization: Bot x`. Negatives: `max_tokens`, `token_count`,
+  `tokenizer`, `credential_helper`, `PWD=/home/x`, `cache_bypass`, a boolean under `has_api_key`, a
+  `null` delete in `context_patch`, `--no-password --verbose` keeping `--verbose`, a YAML
+  ` # comment` kept, the URL after `-H "Authorization: Bearer x"` and `-H 'Authorization: Bearer x'`
+  kept, the title `OAuth authorization: callback port 8080 already in use`, which loses only
+  `callback port`, the titles `authorization: token refresh fails after laptop sleep` and
+  `Proxy strips Authorization: Bearer header on redirect`, which lose only `token refresh` and
+  `Bearer header`, the same text as a search query, and the title
+  `GITHUB_TOKEN: not forwarded into devcontainer`, which loses only `not`; also
+  `the secret: rotate it weekly`, which loses only `rotate`. A test that one predicate serves both
+  rules; a test that the fake embedder never receives an unredacted secret, including on
+  `possible_duplicates`; a test with a secret that pushes a field past its length limit.
+
+### Epic 2 — Embeddings
+- **2.1 Embedder interface, OpenAI-compatible client, fake, and noop.** ← 0.2. AC: §6.1; doc/query
+  prefixes; optional `dimensions` request field; timeout handling; HTTP client tests against a stub
+  server; dimension mismatch in the response raises an error.
+- **2.2 Embedding lifecycle.** ← 1.5, 2.1. AC: synchronous embed on report with fallback to stale;
+  `embedding_version` bumped by workaround addendums; a single backfill worker
+  (`pg_try_advisory_xact_lock` in a transaction that does nothing else) with batching, backoff,
+  version-conditional write-backs, each in its own short transaction that takes the shared serve
+  lock first, and graceful stop; tests with fake and failing
+  embedders, including a workaround addendum that lands mid-embed, and a slow embedder during
+  which occurrence writes don't block.
+- **2.3 Dimension and model checks, plus `reembed`.** ← 2.2. AC: §6.4 dimension limit in config;
+  startup dimension check; rows from another model marked stale and excluded from vector search;
+  the serve lock on a dedicated connection, with health checks and re-acquire-or-exit (§6.4), and
+  a test that kills that connection and checks `serve` re-acquires the lock; the per-write shared
+  transaction lock as each write's first statement, with a test that writes are refused with
+  `code: "maintenance"` while `reindex` holds the lock; `reembed --dims` in one transaction,
+  refused while `serve` holds its lock, and resumable by rerunning the same command without
+  discarding finished vectors; an integration test that changes the dimension on a populated table
+  and checks that `reembed` finishes with no stale rows.
+
+### Epic 3 — Search and dedup
+- **3.1 Full-text and trigram retrieval.** ← 1.5. AC: queries with every §8.3 filter (`state`,
+  `resolution`, `resolved_since`, …); word-similarity trigram matching, with a short-query test
+  and a typo test (`dicker` finds a title containing "Docker"; the threshold is calibrated
+  against it);
+  context filter matches through addendums and metadata; integration tests.
+- **3.2 Vector retrieval.** ← 2.2. AC: cosine ranking with filters; iterative scan settings;
+  only rows from the configured model; integration tests with the fake embedder, including a
+  selective filter.
+- **3.3 Hybrid fusion, context preference, and browse mode.** ← 3.1, 3.2. AC: concurrent lists +
+  RRF; `context_prefer` as a boost on relevance results only; `match` reasons; `degraded` flag;
+  browse-mode sorts (including `resolved`) and a keyset cursor over (preferred, sort key, id) bound
+  to its filters, `context_prefer`, and `sort`; the §7.3 parameter rules; unit tests for fusion;
+  pagination tests that page through results with `context_prefer` set and with `sort=resolved`
+  without skipping or repeating rows.
+- **3.4 Duplicate and regression detection.** ← 3.3. AC: §7.4 rules over both pools (active, and
+  recently fixed), scored exactly; the two-of-three rule with its floors and per-pool ranks,
+  including when the embedder is down; fixture tests with a one-row active pool and a one-row
+  regression pool, where an unrelated report is created; check and insert serialized under an
+  advisory lock, with a concurrent-report test; `match_kind` on candidates, each including
+  `current_workaround`; configurable thresholds and regression window; `confirm_new` usage logged; a
+  fixture corpus test of the thresholds, with results recorded in the PR.
+
+### Epic 4 — MCP server
+- **4.1 HTTP server and transport.** ← 0.3. AC: stateless streamable HTTP at `/mcp`; origin
+  middleware with tests; `/healthz` and `/readyz`; request logging without arguments; graceful
+  shutdown.
+- **4.2 Read tools: `papercuts_search` and `papercuts_get`.** ← 3.3, 4.1. AC: §8.3 schemas and
+  annotations; summaries with `workaround_truncated` and without full contexts; on `get`, the
+  `addendum_limit` caps (200 with one id, 50 with several, `isError` above), the `addendum_kinds`
+  filter, `addendum_counts` ignoring that filter, and `addendums_truncated` with paging through
+  `addendum_before`, including a page boundary between the two addendums a `reopen: true` call
+  writes; E2E tests.
+- **4.3 Write tools: `papercuts_report`, `papercuts_record_occurrence`, `papercuts_add_addendum`.**
+  ← 1.6, 1.7, 3.4, 4.1. AC: §8.3; `possible_duplicates` flow, including the regression flow through
+  `reopen: true`; `redacted` in responses; `isError` results for rule violations; E2E tests.
+- **4.4 Metadata tool: `papercuts_update`.** ← 1.6, 1.7, 4.1. AC: §8.3 and §4.5; merge-patch
+  semantics for `context_patch`, with validation on the merged document; `redacted` in responses;
+  `destructiveHint: true`; E2E lifecycle test (resolve, repeat the resolve as a no-op, reactivate
+  and check the `state_change` addendums, mark a duplicate of a fixed papercut).
+- **4.5 Server instructions.** ← 4.1. AC: §8.2 text returned at initialize; a unit test asserts it
+  stays within the §8.2 budget of 2,000 characters.
+
+### Epic 5 — Skills
+- **5.0 Spike: Skills extension support in the Go SDK.** ← none. AC: a short write-up of whether
+  the official go-sdk supports SEP-2640 (`skills/list`, `skills/get`) and its protocol revision,
+  and which §8.4 fallback to use if not. Verified against Claude Code.
+- **5.1 Author skill content.** ← 4.2–4.4 (the tool names must be final). AC: the four `SKILL.md`
+  files with frontmatter, including the §8.4 filing bar and never-log list, the §8.4 two-step
+  task-start check, and the context-keys reference; each reviewed by running a real agent session
+  against a local server.
+- **5.2 Expose skills as prompts.** ← 5.1. AC: prompts with optional arguments, rendered with
+  templates; E2E `prompts/list` and `prompts/get`.
+- **5.3 Expose skills through the Skills extension and resources.** ← 5.0, 5.1. AC: `skills/list`
+  and `skills/get` (or the 5.0 fallback); static `skill://<name>/SKILL.md` resources and the
+  context-keys resource readable through `resources/read`; E2E tests; the skills appear in
+  Claude Code.
+
+### Epic 6 — Packaging and docs
+- **6.1 Dockerfile.** ← 0.3. AC: §10 image, with base images pinned by digest; non-root;
+  `HEALTHCHECK`; under 30 MB.
+- **6.2 docker-compose stack.** ← 6.1, 2.1. AC: §10 services, credentials from `.env` (password
+  passed as `PGPASSWORD`, tested with a password containing `@` and `/`), and the
+  `embeddings` profile; only the server's port published, on loopback; pinned image and model
+  versions; Dependabot config; `docker compose up` gives a working server on a clean machine.
+- **6.3 README and client setup.** ← 6.2, 5.0–5.3. AC: quickstart (set the password in `.env`
+  before the first `up`, and how to change it later), env reference, `docker run` only with
+  `-p 127.0.0.1:8080:8080` and the warning about `-p 8080:8080`, Claude Code and generic client
+  config, a workflow example.
+- **6.4 Container smoke test in CI.** ← 6.2. AC: §11 smoke test job.
+
+Suggested order: Epic 0 → 1 → (2 ∥ 4.1) → 3 → 4 → 5 → 6. Epics 2 and 4.1 can run in parallel.
+
+---
+
+## 13. Future phases: requirements only
+
+### v2
+- **Authentication and authorization.** Implement the MCP authorization spec (OAuth 2.1 resource
+  server) and/or static API keys for simpler deployments. Track per-principal reporter identity.
+  Allow safe non-localhost deployment.
+- **Multi-tenancy.** Workspaces/projects with isolated papercuts. Possibly non-enumerable public
+  IDs.
+- **Duplicate management.** Merge papercuts (moving occurrences and addendums), and find duplicates
+  among existing papercuts in bulk.
+- **Corrections and redaction.** Let a privileged operator correct or redact existing content
+  (for example, a secret the v1 patterns missed) while keeping an audit trail.
+- **Impact ranking by breadth.** Browse sorts on distinct sessions, distinct repos, and distinct
+  days, alongside raw `occurrence_count`, so a single looping agent can't inflate a papercut. The
+  data already exists in addendum contexts (`session_id`, `repo_name`).
+- **Fix verification.** A derived stage for fixed papercuts (for example `verifying` → `verified`,
+  or `regressed`) based on how much activity has passed since the fix without a recurrence. The v1
+  `state_change` addendums already record each fix and each reactivation.
+- **GitHub integration.** Create an issue from a papercut, and resolve papercuts automatically when
+  the linked PR merges.
+- **Agent-client packaging.** A Claude Code plugin and equivalents for other clients, including:
+  - A **failure-time hook** (`PostToolUseFailure`, `http` or `mcp_tool` type) that searches with the
+    error text and returns a one-line known workaround as `additionalContext`: workaround mode at
+    the moment of failure, at near-zero token cost.
+  - A **SessionStart** hook (a `command` or `http` hook, since `mcp_tool` hooks don't run on
+    SessionStart at launch) that runs the workaround check for the current repo.
+  - Hooks must only **retrieve**. They must not record failures automatically: the StartupBros
+    papercut plugin needed quarantine and fingerprinting to cope with auto-captured noise, and
+    blotter removed its hook entirely (§15).
+- **Retry safety.** Retried write calls can double-count occurrences or create two papercuts.
+  Writes need an idempotency mechanism (for example, an optional client request ID).
+- **Metadata history.** v1 records state changes but keeps no history of other metadata edits
+  (severity, context, note edits between state changes), and edits are last-writer-wins. Record
+  who changed what and when, and support optimistic concurrency.
+- **Observability.** OpenTelemetry traces and metrics, plus usage analytics (top papercuts, time to
+  resolution).
+
+### Later / under consideration
+- A web UI for browsing and triage.
+- MCP resource subscriptions or notifications when papercuts matching a context change.
+- LLM-assisted clustering and summarization of related papercuts.
+- Retention and archival policies. Export and import.
+- Rate limiting and quotas (once there are remote, multi-user deployments).
+
+---
+
+## 14. Decision log
+
+| Question | Decision | Reason |
+|----------|----------|--------|
+| Should papercuts carry a severity? | Yes, `low` \| `medium` \| `high`, editable in metadata (§4.5). | Every comparable papercuts tool has a three-level field, and fix-mode agents need it to prioritize. Levels are defined by consequence. |
+| Block likely duplicates, or create and warn? | Block until `confirm_new: true` (D7). | Agents rarely clean up duplicates after the fact, and v1 has no merge. Occurrence addendums keep the repeat signal that the StartupBros plugin's "never dedup before logging" rule protects (§15). `confirm_new` usage is logged to tune thresholds. |
+| Integer IDs or UUIDs? | Integers (D10). | Short IDs are cheaper for agents and harder to mistype. Prior art uses content-hash IDs only because file-based logs merge across git branches, which a central database doesn't need. |
+| Full-text language? | `simple` (D11). | Papercut text is mostly commands, flags, and paths, which English stemming mangles. |
+| Allow notes on inactive papercuts? | Yes (§4.2). | Post-mortem detail (what fixed it, what to watch for) is often only known after a papercut is resolved, and a note changes no state. |
+| Flag reports that match `wont_fix` / `invalid` / `obsolete` papercuts? | No (§7.4). | Only active and recently fixed papercuts are dedup-checked. Closed papercuts are found with `state=inactive`. |
+| Make retried writes safe? | Not in v1 (§13). | Deferred to v2. |
+| Keep a history of state changes when metadata is editable? | Yes, as server-written `state_change` addendums (§4.2, §4.5). | Without it, reactivating a papercut erases how it was fixed, and v2's `regressed` stage would have no data. Other metadata edits stay history-free until v2. |
+| What can `duplicate_of` point to? | Any other papercut that isn't itself a duplicate, active or not (§4.5). | A late-found duplicate of a fixed or `wont_fix` papercut can still be linked. Cycles can't form; chains are followed to the root. |
+
+---
+
+## 15. Prior art
+
+No papercuts **MCP server** existed at the time of writing. Existing tools are CLIs, skills, or
+Claude Code plugins that write to a local, per-repo or per-machine file. What this design takes
+from them:
+
+| Prior art | What we took |
+|-----------|--------------|
+| [treygoff24/papercuts](https://github.com/treygoff24/papercuts) (Rust CLI, append-only JSONL) | Append-only model; three-level severity; `evidence` (command, exit code, capped stderr); "file it and keep going". |
+| [BigCactusLabs/blotter](https://github.com/BigCactusLabs/blotter) (fork of the above) | `invalid` resolution; `fix.kind` (from its promotion types); write-time redaction; checking for recurrence after a fix. It removed its Claude Code hook in 1.0 and went back to instruction snippets, one reason v2 hooks only retrieve. |
+| The StartupBros [papercut plugin](https://github.com/StartupBros-com/hov-stack/tree/main/plugins/papercut) (a Claude Code `PostToolUseFailure` hook plus a CLI) | Ranking by distinct sessions (v2); `regressed` and verification stages (v2); a one-line hint at the moment of failure (v2 hook). Its hook logs every hard tool failure, and it needs quarantine and signature fingerprinting to cope with the resulting noise, the other reason v2 hooks only retrieve. Its rule is "never dedup before logging", because repeats are its ranking signal; and because different wordings never group, agents must reuse a manual signature. Our occurrence addendums keep the repeat signal, and semantic dedup replaces the signatures. |
+| [every-app/open-seo papercuts skill](https://claudeskills.info/skills/every-app/open-seo/papercuts/) and the [nevalang papercut skill](https://tessl.io/registry/skills/github/nevalang/neva/papercut) | The two-question filing bar and never-log list (§8.4). |
+| [mem0](https://docs.mem0.ai/core-concepts/memory-operations/add), [MCP memory server](https://github.com/modelcontextprotocol/servers/tree/main/src/memory), [Basic Memory](https://github.com/basicmachines-co/basic-memory), [beads](https://github.com/steveyegge/beads) | Add-only memory beats update-in-place; hybrid full-text + vector search; `duplicates` / `supersedes` links (our `duplicate_of`). |
+| [MCP Skills extension (SEP-2640)](https://modelcontextprotocol.io/extensions/skills/overview), [Claude Code hooks](https://code.claude.com/docs/en/hooks) and [MCP docs](https://code.claude.com/docs/en/mcp), [Writing tools for agents](https://www.anthropic.com/engineering/writing-tools-for-agents) | Skills delivery (D9); the 4,096-character instructions limit and tool-search keywords (§8.2); namespaced, typed, concise tools with actionable errors (§8.3). |
+
+What this design does that the prior art doesn't:
+- **Shared store across repos and machines.** The papercut plugin lists "no team aggregation" as a
+  limitation.
+- **Semantic dedup.** It solves the wording problem other tools work around with manual signatures.
+- **Workaround mode.** Prior art collects a backlog for humans to fix; none feed stored workarounds
+  back to agents at task start.
