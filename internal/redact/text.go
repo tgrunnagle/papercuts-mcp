@@ -496,15 +496,16 @@ func redactUserPasswords(s string, ks *kindSet) string {
 }
 
 // replaceGroup replaces submatch 1 of every match of re with a placeholder,
-// leaving a submatch that already holds a placeholder.
+// leaving a submatch that already is one.
 func replaceGroup(s string, re *regexp.Regexp, kind Kind, ks *kindSet) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
 		gs, ge := m[2], m[3]
-		// A password that already holds a placeholder (rule 2 redacted an
-		// assignment inside it) is left whole, so no placeholder is split.
-		if gs < 0 || strings.Contains(s[gs:ge], placeholderPrefix) {
+		// userPart keeps a placeholder whole, so the password never starts or
+		// ends inside one. A password that is exactly a placeholder is done;
+		// any other, even one holding a rule 2 placeholder, is replaced whole.
+		if gs < 0 || isPlaceholder(s[gs:ge]) {
 			continue
 		}
 		b.WriteString(s[last:gs])
