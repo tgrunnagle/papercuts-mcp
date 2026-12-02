@@ -208,8 +208,10 @@ regression even though metadata is editable. Its context is
 `{"from": {…}, "to": {…}, "cleared": {…}?}`:
 
 - `from` and `to` hold `active`, `resolution`, `duplicate_of`, and `resolved_at` before and after
-  the change. `from` also holds the `resolution_note` the change replaced or cleared; the current
-  note is in metadata, so `to` omits it.
+  the change. `from` also holds the `resolution_note` current when the change happened, which the
+  change replaced or cleared; the new note is in metadata, so `to` omits it. Edits to the note
+  between two state changes are not recorded, so only the version current at each state change is
+  kept.
 - `cleared` holds the metadata context keys a reactivation removed (§4.5).
 - The context is built by the server. It is run through §4.4 redaction before insert (as every
   write is), and it is exempt from the §4.3 size and depth limits, which apply to agent-supplied
@@ -345,16 +347,17 @@ knows. Redaction is on by default (`PAPERCUTS_REDACT=true`). It is a safety net,
 the skills still tell agents never to include secrets in any field or search query. Operator-driven
 redaction of existing rows is v2.
 
-`resolution_note` and metadata context are editable, but the next state change copies the replaced
-note and any removed fix links into an insert-only `state_change` addendum (§4.2). The skills warn
-that a resolution note becomes part of the permanent record, like any report or addendum text.
+`resolution_note` and metadata context are editable, but the next state change copies the note
+current at that moment, and any fix links it removes, into an insert-only `state_change` addendum
+(§4.2). Intermediate note edits aren't recorded. The skills warn that a resolution note becomes
+part of the permanent record, like any report or addendum text.
 
 ### 4.5 Metadata and state (editable)
 
 `papercut_metadata` holds the parts of a papercut that people and agents need to correct or update.
 It is edited directly through `papercuts_update`. Changes are last-writer-wins. State changes are
-recorded as `state_change` addendums (§4.2); other edits (severity, context, a reworded
-`resolution_note`) keep no history in v1 (§13).
+recorded as `state_change` addendums (§4.2), along with the note current at each one. Other edits
+keep no history in v1 (§13): severity, context, and note edits between state changes.
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -363,7 +366,7 @@ recorded as `state_change` addendums (§4.2); other edits (severity, context, a 
 | `resolution` | enum | Required when inactive, null when active. |
 | `resolution_note` | string, ≤ 8000 | Why or how it was resolved. Required when inactive. |
 | `duplicate_of` | int | Required when, and only when, `resolution = duplicate`. |
-| `resolved_at` | timestamp | Set by the server when the papercut becomes inactive; cleared when it is reactivated. |
+| `resolved_at` | timestamp | Set by the server when the papercut becomes inactive, and reset to now when `resolution` changes on an inactive papercut (below); cleared when it is reactivated. |
 | `context` | JSON object | Editable links and annotations, such as `github.issue_url`, `github.pr_url`, and `fix.kind` (§4.3). Updated with `context_patch` (below). |
 | `updated_at` | timestamp | Set by the server when anything changes. |
 
@@ -389,8 +392,11 @@ recorded as `state_change` addendums (§4.2); other edits (severity, context, a 
   - Changing `resolution` sets `resolved_at` to now, so a papercut moved to `fixed` enters the
     regression pool (§7.4) and sorts by its new fix date. Changing only `resolution_note` or
     `duplicate_of` keeps `resolved_at`.
-  - When the resulting resolution isn't `duplicate`, the server clears `duplicate_of` itself
-    (since `null` can't be sent), so `duplicate` → `wont_fix` works in one call.
+  - When the resulting resolution isn't `duplicate` and the call doesn't pass `duplicate_of`, the
+    server clears the stored `duplicate_of` itself (since `null` can't be sent), so
+    `duplicate` → `wont_fix` works in one call. A call that passes `duplicate_of` when the
+    resulting resolution isn't `duplicate` returns an `isError` ("duplicate_of requires
+    resolution: duplicate"); a passed value is never dropped silently.
 - A field set to the value it already has is not a change. A call that changes nothing is a no-op:
   it returns the current metadata and touches neither `updated_at` nor the record. Repeating a call
   therefore leaves the same state as making it once, which is what `idempotentHint` claims (§8.3).
@@ -825,7 +831,7 @@ v1 the only one is `maintenance` (§6.4).
 | Tool | Input | Output |
 |------|-------|--------|
 | `papercuts_search` | `query?`, `state?` (`active` default \| `inactive` \| `any`), `resolution?`, `context_filter?`, `context_prefer?`, `severity_min?`, `seen_since?`, `resolved_since?`, `sort?` (browse mode only), `limit?` (default 10, max 50), `cursor?` (browse mode only); combinations as in §7.3 | `results[]` of summaries, `next_cursor?`, `degraded?` |
-| `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (default 20, max 200, newest first), `addendum_kinds?` (default all) | full papercuts: report, metadata (with `duplicate_root?`), projection values, `addendums[]` (including `state_change` entries), `addendum_counts` (total per kind), and `addendums_truncated` |
+| `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (per papercut, newest first; default 20, max 200 with one id and 50 with several; a larger value is an `isError`), `addendum_kinds?` (any of `note`, `workaround`, `occurrence`, `state_change`; default all), `addendum_before?` (an addendum id; only with one id; returns addendums older than it) | full papercuts: report, metadata (with `duplicate_root?`), projection values, `addendums[]` (including `state_change` entries), and per papercut `addendum_counts` (total per kind, ignoring `addendum_kinds`) and `addendums_truncated` (more addendums matching `addendum_kinds` exist; page with `addendum_before` set to the oldest one returned) |
 | `papercuts_report` | `title`, `description`, `workaround?`, `severity?`, `context?`, `confirm_new?` | `status: "created" \| "possible_duplicates"`, `papercut?`, `candidates?` (each with `match_kind`), `redacted?` |
 | `papercuts_record_occurrence` | `id`, `body?`, `context?`, `reopen?` (required to record on an inactive papercut) | updated summary |
 | `papercuts_add_addendum` | `id`, `kind: "note" \| "workaround"`, `body`, `context?` | the addendum plus the updated summary |
@@ -838,10 +844,10 @@ v1 the only one is `maintenance` (§6.4).
 again). Report and addendum writes only append. `papercuts_record_occurrence` with `reopen: true`
 also changes state, but only by reactivating, and everything it clears is kept in the
 `state_change` addendum it appends (§4.2), so nothing is lost. `papercuts_update` sets
-`destructiveHint: true`, because it overwrites severity, notes, and metadata context with no history
-and can close papercuts, hiding them from default searches; clients should confirm it rather than
-auto-approve it. It also sets `idempotentHint: true`, because a repeated call is a no-op (§4.5). An
-E2E test asserts all of these.
+`destructiveHint: true`, because it overwrites severity, metadata context, and intermediate note
+edits with no history and can close papercuts, hiding them from default searches; clients should
+confirm it rather than auto-approve it. It also sets `idempotentHint: true`, because a repeated
+call is a no-op (§4.5). An E2E test asserts all of these.
 
 A **summary** (returned by search and writes) is
 `{id, title, severity, active, resolution?, resolved_at?, duplicate_of?, current_workaround, workaround_truncated, occurrence_count, last_seen_at, created_at, repo_name?, score?, match?}`.
@@ -921,7 +927,7 @@ non-zero with a clear message if any are invalid.
 | Variable | Default | Notes |
 |----------|---------|-------|
 | `PAPERCUTS_HTTP_ADDR` | `127.0.0.1:8080` | Loopback by default, because there is no auth. The Docker image sets `0.0.0.0:8080`. `serve` logs a warning when bound to a non-loopback address, unless `PAPERCUTS_PUBLISH_HOST` is a loopback address. |
-| `PAPERCUTS_PUBLISH_HOST` | unset | The host address the container's port is published on. docker-compose uses this one value for both its port mapping and the container's environment (§10), so the two can't disagree. When it is a loopback address, the non-loopback warning becomes an info line saying the server relies on loopback publishing; when it is anything else, or unset (a bare `docker run`), the warning stays. |
+| `PAPERCUTS_PUBLISH_HOST` | unset | The host address the container's port is published on. docker-compose uses this one value for both its port mapping and the container's environment (§10), so in the default stack the two can't disagree. Compose appends `ports` from override files instead of replacing them, so an override that adds a mapping publishes an address the warning doesn't know about; the README says to change `PAPERCUTS_PUBLISH_HOST` instead. When it is a loopback address, the non-loopback warning becomes an info line saying the server relies on loopback publishing; when it is anything else, or unset (a bare `docker run`), the warning stays. |
 | `PAPERCUTS_DATABASE_URL` | — (required) | libpq / pgx URL. pgx also honors the libpq variables (`PGPASSWORD`, …), so the password can be kept out of the URL. |
 | `PAPERCUTS_AUTO_MIGRATE` | `true` | |
 | `PAPERCUTS_ALLOWED_ORIGINS` | `http://localhost:*,http://127.0.0.1:*` | |
@@ -969,7 +975,8 @@ non-zero with a clear message if any are invalid.
     `required: false`, so the stack starts without the profile). Port published as
     `"${PAPERCUTS_PUBLISH_HOST:-127.0.0.1}:8080:8080"` (loopback by default, since there is no
     auth), and the same `PAPERCUTS_PUBLISH_HOST` value is passed into the container, so changing
-    the published address brings the warning back.
+    the published address brings the warning back. The README's override guidance says to change
+    `PAPERCUTS_PUBLISH_HOST` rather than add a `ports` entry, which compose would append (§9).
   - `.env` sets `COMPOSE_PROFILES=embeddings`, so `docker compose up` includes Ollama by default.
 - **Pinned versions.** Images are pinned by version or digest, and the model by tag, because a new
   Ollama or model build can change vectors and make stored embeddings incomparable without any
@@ -1051,7 +1058,8 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   change to `active`, `resolution`, or `duplicate_of`, exempt from the context limits and from
   context filters, with `fix` and `github.pr_url` moved out of metadata context on reactivation;
   `resolved_at` maintained (reset when `resolution` changes); unit tests for the transition table,
-  including `duplicate` → `wont_fix` on an inactive papercut, and a repeated
+  including `duplicate` → `wont_fix` on an inactive papercut, `duplicate_of` passed alone on a
+  `fixed` papercut (an `isError`), and a repeated
   `active: true` + `context_patch` call.
 - **1.7 Secret redaction.** ← 1.4. AC: the §4.4 value and key-name patterns, applied centrally in
   the service as the first step of every tool call (including search queries); `redacted` kinds
@@ -1122,8 +1130,10 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   middleware with tests; `/healthz` and `/readyz`; request logging without arguments; graceful
   shutdown.
 - **4.2 Read tools: `papercuts_search` and `papercuts_get`.** ← 3.3, 4.1. AC: §8.3 schemas and
-  annotations; summaries with `workaround_truncated` and without full contexts; `addendum_kinds`,
-  `addendum_counts`, and `addendums_truncated` on `get`; E2E tests.
+  annotations; summaries with `workaround_truncated` and without full contexts; on `get`, the
+  `addendum_limit` caps (200 with one id, 50 with several, `isError` above), the `addendum_kinds`
+  filter, `addendum_counts` ignoring that filter, and `addendums_truncated` with paging through
+  `addendum_before`; E2E tests.
 - **4.3 Write tools: `papercuts_report`, `papercuts_record_occurrence`, `papercuts_add_addendum`.**
   ← 1.6, 1.7, 3.4, 4.1. AC: §8.3; `possible_duplicates` flow, including the regression flow through
   `reopen: true`; `redacted` in responses; `isError` results for rule violations; E2E tests.
@@ -1198,8 +1208,8 @@ Suggested order: Epic 0 → 1 → (2 ∥ 4.1) → 3 → 4 → 5 → 6. Epics 2 a
 - **Retry safety.** Retried write calls can double-count occurrences or create two papercuts.
   Writes need an idempotency mechanism (for example, an optional client request ID).
 - **Metadata history.** v1 records state changes but keeps no history of other metadata edits
-  (severity, context, reworded notes), and edits are last-writer-wins. Record who changed what and
-  when, and support optimistic concurrency.
+  (severity, context, note edits between state changes), and edits are last-writer-wins. Record
+  who changed what and when, and support optimistic concurrency.
 - **Observability.** OpenTelemetry traces and metrics, plus usage analytics (top papercuts, time to
   resolution).
 
