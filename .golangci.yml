@@ -1,5 +1,10 @@
 version: "2"
 
+run:
+  # Lint the integration tests and internal/testdb too.
+  build-tags:
+    - integration
+
 linters:
   default: standard
 

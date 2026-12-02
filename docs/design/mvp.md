@@ -93,7 +93,8 @@ flowchart LR
 cmd/papercuts-mcp/        main: subcommands serve | migrate | reembed | reindex | healthcheck | version
 internal/config/          env parsing + validation
 internal/store/           pgx pool, queries, transactions
-internal/store/migrations/ goose SQL migrations (go:embed)
+internal/store/migrations/ goose migrations (SQL via go:embed, plus Go migration 0002) and their runner
+internal/testdb/          integration-test helper: a fresh migrated Postgres database per call (build tag `integration`)
 internal/embed/           Embedder interface, OpenAI-compatible client, fake for tests
 internal/search/          FTS / trigram / vector queries, RRF fusion, dedup scoring
 internal/papercuts/       domain types, validation, service (business rules)
@@ -110,8 +111,14 @@ Makefile                  build, test, lint, fmt; pins golangci-lint
 - `papercuts-mcp serve` (default). Runs pending migrations unless `PAPERCUTS_AUTO_MIGRATE=false`,
   checks that the embedding config matches the DB, starts the backfill worker, and serves HTTP.
   Migrations run through goose's Postgres session locker (an advisory lock), so two processes
-  starting together don't run them concurrently.
-- `papercuts-mcp migrate [up|down|status]`. Explicit migration control.
+  starting together don't run them concurrently. `serve` exits 1 before any later startup step
+  when a migration fails, when the database is ahead of the binary (it has an applied migration
+  this binary does not embed), or when `PAPERCUTS_AUTO_MIGRATE=false` and migrations are pending
+  (the message says to run `papercuts-mcp migrate up`). It logs one info line per migration it
+  applies, or one saying none were pending.
+- `papercuts-mcp migrate [up|down|status]`. Explicit migration control: `up` applies every pending
+  migration, `down` rolls back exactly one, and `status` prints one line per embedded migration
+  with its version, name, and `applied` or `pending` state.
 - `papercuts-mcp reembed [--dims N]`. Re-embeds every papercut, for example after changing the
   model. With `--dims`, it first changes the vector column dimension (see §6.4).
 - `papercuts-mcp reindex`. Rebuilds `papercut_search` from `papercuts` and `addendums`, except the
@@ -549,6 +556,16 @@ CREATE TABLE papercut_search (
 );
 
 -- Immutability guards: triggers reject any UPDATE on papercuts and addendums.
+CREATE FUNCTION reject_record_update() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION '% is insert-only: UPDATE is not allowed', TG_TABLE_NAME
+    USING ERRCODE = 'restrict_violation';
+END
+$$;
+CREATE TRIGGER papercuts_insert_only BEFORE UPDATE ON papercuts
+  FOR EACH ROW EXECUTE FUNCTION reject_record_update();
+CREATE TRIGGER addendums_insert_only BEFORE UPDATE ON addendums
+  FOR EACH ROW EXECUTE FUNCTION reject_record_update();
 
 -- The record: "all papercuts for a repo", context filters, fuzzy titles, timelines
 CREATE INDEX papercuts_context_idx     ON papercuts USING gin (context jsonb_path_ops);
@@ -570,6 +587,12 @@ CREATE INDEX search_stale_idx          ON papercut_search (papercut_id)
 -- 0002 (Go): ALTER TABLE papercut_search ADD COLUMN embedding vector(N);
 --            CREATE INDEX search_embedding_idx ON papercut_search USING hnsw (embedding vector_cosine_ops);
 ```
+
+The block above is the shipped schema, name for name. 0001's down step drops the tables, the
+trigger function, and the enum types, and keeps the extensions. 0002's up step rejects a dimension
+outside 1 to 2000 before it changes anything; its down step is described in §6.4. Migrations are
+frozen once merged: goose records versions, not file contents, so schema changes are new
+migrations.
 
 A report creates its `papercuts`, `papercut_metadata`, and `papercut_search` rows in one
 transaction. Hard deletes are not exposed in v1. `ON DELETE CASCADE` is only for manual cleanup by
@@ -831,6 +854,9 @@ calibrated by the search integration tests (§11).
   rebinding, which the MCP spec requires for local servers. Requests without an `Origin` header
   (CLI clients) are allowed.
 - `GET /healthz` (process alive) and `GET /readyz` (DB ping succeeds and migrations are current).
+  Migrations are **current** when no embedded migration is pending and the database is not ahead
+  of the binary (it has no applied version the binary does not embed). The migration runner's
+  `Current` check answers this without applying anything or taking the migration lock.
 - Structured request logging with `log/slog`: method, tool name, duration, and error. Tool arguments
   are **not** logged.
 
@@ -1058,8 +1084,13 @@ non-zero with a clear message if any are invalid.
 - **Unit:** validation (context rules, lengths), state machine transitions, RRF fusion and context
   boost, cursor encoding, skill templating, config parsing.
 - **Store and search integration:** testcontainers-go with the fake embedder and the same pinned
-  postgres image as production: the test helper reads the image reference from
-  `deploy/docker-compose.yml`, so a Dependabot bump updates both. Covers migrations up and down, the
+  postgres image as production. The helper is `internal/testdb`: one container per test package,
+  a separate database per call, migrated with the production runner. Integration tests and the
+  helper carry the `integration` build tag and run with `make test-integration`; `make test` stays
+  unit-only and needs no Docker. Without a reachable Docker daemon the helper fails the test
+  rather than skipping it. The image reference is a constant in `internal/testdb` for now; once
+  `deploy/docker-compose.yml` exists the helper reads it from there, so a Dependabot bump updates
+  both. Covers migrations up and down, the
   immutability triggers, the metadata CHECK constraints, migration 0002 down and up again (with a
   different dimension) leaving every row stale, `reindex` producing the same projection as
   incremental writes and refusing to run while a server holds its lock, context containment
@@ -1072,10 +1103,11 @@ non-zero with a clear message if any are invalid.
 - **Container smoke test (CI):** `docker compose up` with `COMPOSE_PROFILES=` (empty, so Ollama
   and the model pull are skipped) and `EMBEDDING_ENABLED=false`, wait for `/readyz`, run one MCP
   `tools/list`.
-- **CI (GitHub Actions):** `gofmt`/`golangci-lint`, `go test ./...` (integration tests behind a
-  build tag or `-short` skip), Docker build. To keep CI cheap, draft pull requests run nothing; the
-  checks run when a PR is ready for review and on pushes to `main`. Slow suites (integration,
-  Docker build, smoke test) run on pushes to `main` only.
+- **CI (GitHub Actions):** `gofmt`/`golangci-lint` (with the `integration` tag, so the integration
+  tests are linted too), `make test`, `make test-integration`, Docker build. To keep CI cheap,
+  draft pull requests run nothing; the checks run when a PR is ready for review and on pushes to
+  `main`. The integration suite runs on pull requests; the slower Docker build and smoke test run
+  on pushes to `main` only.
 
 ---
 
@@ -1097,15 +1129,19 @@ Items 0.1, 0.2, and 0.3 landed together as one issue (#11).
   `healthcheck`, `version` wired up (stubs are fine) with exit codes.
 
 ### Epic 1 — Storage
+Items 1.1, 1.2, and 1.3 landed together as one issue (#12).
+
 - **1.1 Migration framework.** ← 0.3. AC: goose with embedded migrations and the Postgres session
-  locker; `migrate up|down|status`; auto-migrate on `serve`; `/readyz` reports pending migrations.
+  locker; `migrate up|down|status`; auto-migrate on `serve`; a `Current` check that `/readyz`
+  (4.1) calls.
 - **1.2 Initial schema.** ← 1.1. AC: the §5 migrations (0001 SQL; 0002 Go migration that adds the
   `embedding` column with the dimension passed in at registration, and whose down step drops it;
   §6.4), including the immutability triggers and
   metadata CHECK constraints; down migration; integration tests proving that updates to
   `papercuts` and `addendums` fail and that invalid metadata states are rejected.
-- **1.3 Integration test harness.** ← 1.1. AC: testcontainers helper giving each test package a
-  fresh migrated DB; documented build tag; runs in CI.
+- **1.3 Integration test harness.** ← 1.1. AC: testcontainers helper (`internal/testdb`) giving
+  each test package a fresh migrated DB; `integration` build tag and `make test-integration`; runs
+  in CI.
 - **1.4 Domain types and validation.** ← 0.1. AC: §4 types; context validation (keys, depth, size,
   value types); field length rules; table-driven tests.
 - **1.5 Store: record, metadata, and projection operations.** ← 1.2, 1.4. AC: create (all three
@@ -1200,8 +1236,8 @@ Items 0.1, 0.2, and 0.3 landed together as one issue (#11).
 
 ### Epic 4 — MCP server
 - **4.1 HTTP server and transport.** ← 0.3. AC: stateless streamable HTTP at `/mcp`; origin
-  middleware with tests; `/healthz` and `/readyz`; request logging without arguments; graceful
-  shutdown.
+  middleware with tests; `/healthz` and `/readyz` (which reports pending migrations through the
+  runner's `Current` check, §8.1); request logging without arguments; graceful shutdown.
 - **4.2 Read tools: `papercuts_search` and `papercuts_get`.** ← 3.3, 4.1. AC: §8.3 schemas and
   annotations; summaries with `workaround_truncated` and without full contexts; on `get`, the
   `addendum_limit` caps (200 with one id, 50 with several, `isError` above), the `addendum_kinds`
