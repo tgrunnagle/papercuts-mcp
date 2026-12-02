@@ -967,7 +967,7 @@ non-zero with a clear message if any are invalid.
 
 ## 10. Packaging
 
-- **Dockerfile:** a multi-stage build. The build stage (`golang:1.24.x`, pinned by digest) uses
+- **Dockerfile:** a multi-stage build. The build stage (`golang:1.27.x`, pinned by digest) uses
   `CGO_ENABLED=0` and `-trimpath -ldflags "-s -w -X main.version=…"`. The runtime stage is
   `gcr.io/distroless/static:nonroot`, pinned by digest. Sets `PAPERCUTS_HTTP_ADDR=0.0.0.0:8080` (but
   not `PAPERCUTS_PUBLISH_HOST`) and exposes 8080. Its `HEALTHCHECK` runs
