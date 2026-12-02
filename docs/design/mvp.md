@@ -98,6 +98,7 @@ internal/testdb/          integration-test helper: a fresh migrated Postgres dat
 internal/embed/           Embedder interface, OpenAI-compatible client, fake for tests
 internal/search/          FTS / trigram / vector queries, RRF fusion, dedup scoring
 internal/papercuts/       domain types, validation, service (business rules)
+internal/redact/          secret redaction (§4.4); depends on nothing else in the module
 internal/mcpserver/       tool/prompt/resource registration + handlers
 internal/skills/          embedded skill markdown + templating
 internal/httpserver/      mux, /mcp, /healthz, /readyz, origin middleware, shutdown

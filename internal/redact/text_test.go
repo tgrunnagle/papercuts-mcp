@@ -1,0 +1,225 @@
+package redact
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const (
+	auth = "[REDACTED:authorization]"
+	sec  = "[REDACTED:secret]"
+	pw   = "[REDACTED:password]"
+)
+
+type sample struct {
+	in, want string
+	mode     Mode
+	kinds    []Kind
+}
+
+var gh = "ghp_" + strings.Repeat("A1b2", 9)
+
+var assignmentSamples = []sample{
+	ml("run AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG ok", "run AWS_SECRET_ACCESS_KEY="+sec+" ok", KindSecret),
+	ml("then SECRET_KEY=abc123 make", "then SECRET_KEY="+sec+" make"),
+	ml("PGPASSWORD=hunter2 psql -h db", "PGPASSWORD="+sec),
+	sl("PGPASSWORD=hunter2 psql -h db", "PGPASSWORD="+sec+" psql -h db"),
+	sl("with GPG_PASSPHRASE=s3cr3t set", "with GPG_PASSPHRASE="+sec+" set"),
+	sl("with MYSQL_PWD=s3cr3t set", "with MYSQL_PWD="+sec+" set"),
+	sl("with SMTP_PASS=s3cr3t set", "with SMTP_PASS="+sec+" set"),
+	sl("GET /cb?access_token=abc.def&state=1 failed", "GET /cb?access_token="+sec+"&state=1 failed"),
+	sl("GET /cb?access_token=abc#frag", "GET /cb?access_token="+sec+"#frag"),
+	sl("GET /cb?x=1&access_token=abc next", "GET /cb?x=1&access_token="+sec+" next"),
+	ml(`body {"password": "hunter2", "user": "bob"}`, `body {"password": "`+sec+`", "user": "bob"}`),
+	ml("invalid token: signature mismatch", "invalid token: "+sec+" mismatch"),
+	ml("CLIENT_SECRET : abc def", "CLIENT_SECRET : "+sec),
+}
+
+var quotedSamples = []sample{
+	ml(`"password": "a;b,c&d e f"`, `"password": "`+sec+`"`),
+	ml(`"password": "has \"quotes\" inside", "x": 1`, `"password": "`+sec+`", "x": 1`),
+	ml(`log: {\"password\":\"hunter2\"} done`, `log: {\"password\":\"`+sec+`\"} done`),
+	ml(`log: \"Authorization\":\"Bearer x\", next`, `log: \"Authorization\":\"`+auth+`\", next`, KindAuthorization),
+	ml(`password="unterminated value`, `password="`+sec),
+}
+
+var pythonRubySamples = []sample{
+	ml(`{'password': 'a b'}`, `{'password': '`+sec+`'}`),
+	ml(`{'Authorization': 'Bearer x'}`, `{'Authorization': '`+auth+`'}`),
+	ml(`{"Authorization" => "Bearer x"}`, `{"Authorization" => "`+auth+`"}`),
+	ml(`'password' => 'a b'`, `'password' => '`+sec+`'`),
+	// A value closes only on the quote character that opened it.
+	ml(`{'password': 'it"s a b', 'x': 1}`, `{'password': '`+sec+`', 'x': 1}`),
+	ml(`{"password": "it's a b", "x": 1}`, `{"password": "`+sec+`", "x": 1}`),
+}
+
+var bracketSamples = []sample{
+	ml(`{"Authorization":["Bearer x"]}`, `{"Authorization":`+auth+`}`),
+	ml(`cfg "credentials": {"user": "a", "pass": "b"} end`, `cfg "credentials": `+sec+` end`),
+	ml(`"credentials": {"note": "has } and ] inside", "k": [1]} end`, `"credentials": `+sec+` end`),
+	ml(`"credentials": {"user": "a", "pass": "b"`+"\nmore text", `"credentials": `+sec),
+}
+
+var authorizationSamples = []sample{
+	ml(`headers: {"Authorization": "Bearer abc.def"}`, `headers: {"Authorization": "`+auth+`"}`),
+	ml("sent Authorization: token abc123 twice\nnext line", "sent Authorization: "+auth+"\nnext line"),
+	ml("Authorization: token abc123 more\nnext", "Authorization: "+auth+"\nnext"),
+	ml("* Connected\n> Authorization: ApiKey abc\n> Accept: */*", "* Connected\n> Authorization: "+auth+"\n> Accept: */*"),
+	sl("> Authorization: ApiKey abc", "> Authorization: "+auth),
+	ml("the bot sent Authorization: Bot x and failed", "the bot sent Authorization: "+auth+" and failed"),
+	ml("proxy Proxy-Authorization: Basic dXNlcjpwYXNz\nok", "proxy Proxy-Authorization: "+auth+"\nok"),
+	ml("Authorization: Bearer x\r\nHost: h", "Authorization: "+auth+"\r\nHost: h"),
+}
+
+var lineStartSamples = []sample{
+	ml("db:\n  password: correct horse battery\n  host: x", "db:\n  password: "+sec+"\n  host: x"),
+	ml("DB_PASSWORD=correct horse battery staple\nPORT=5432", "DB_PASSWORD="+sec+"\nPORT=5432"),
+	ml("export GITHUB_TOKEN=abc def\nls", "export GITHUB_TOKEN="+sec+"\nls"),
+	ml("- api_token: a b c", "- api_token: "+sec),
+	ml("config:\n  token: |\n    line one\n\n    line two\n  other: x", "config:\n  token: "+sec+"\n  other: x"),
+	ml("token: >-\n  folded\n  text\nnext: 1", "token: "+sec+"\nnext: 1"),
+	ml("token: |\nnext: 1", "token: "+sec+"\nnext: 1"),
+}
+
+var flagSamples = []sample{
+	ml("mysql --password hunter2 --verbose", "mysql --password "+sec+" --verbose", KindSecret),
+	ml("--password hunter2 at line start", "--password "+sec+" at line start"),
+	ml("mysql --password=hunter2 -v", "mysql --password="+sec+" -v"),
+	ml("curl -u admin:hunter2 https://x", "curl -u admin:"+pw+" https://x", KindPassword),
+	ml("curl --user admin:hunter2:more https://x", "curl --user admin:"+pw+" https://x"),
+	ml("curl -u 'admin:hunter2' https://x", "curl -u 'admin:"+pw+"' https://x"),
+	ml("dsn postgres://app:s3cr3t@db:5432/app ok", "dsn postgres://app:"+pw+"@db:5432/app ok"),
+	sl("redis://:s3cr3t@cache:6379", "redis://:"+pw+"@cache:6379"),
+}
+
+var keyFormatSamples = []sample{
+	ml("token "+gh+" leaked", "token [REDACTED:github_token] leaked", KindGitHubToken),
+	ml("gho_"+strings.Repeat("x", 36), "[REDACTED:github_token]"),
+	ml("ghs_"+strings.Repeat("x", 36), "[REDACTED:github_token]"),
+	ml("github_pat_11ABCDEFG0_"+strings.Repeat("z", 59), "[REDACTED:github_token]"),
+	ml("key AKIAIOSFODNN7EXAMPLE used", "key [REDACTED:aws_access_key] used", KindAWSAccessKey),
+	ml("ANTHROPIC sk-ant-api03-"+strings.Repeat("Ab", 20)+" set", "ANTHROPIC [REDACTED:api_key] set", KindAPIKey),
+	ml("openai sk-proj-"+strings.Repeat("9x", 20), "openai [REDACTED:api_key]"),
+	ml("slack xoxb-1234567890-abcdefghij ok", "slack [REDACTED:slack_token] ok", KindSlackToken),
+	ml("key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\nafter",
+		"key:\n[REDACTED:private_key]\nafter", KindPrivateKey),
+	ml("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n(truncated", "[REDACTED:private_key]"),
+	ml("two "+gh+" and AKIAIOSFODNN7EXAMPLE", "two [REDACTED:github_token] and [REDACTED:aws_access_key]",
+		KindAWSAccessKey, KindGitHubToken),
+}
+
+var keepFlagSamples = []sample{
+	ml("if token == expected then", "if token == expected then"),
+	sl("calls Secret::new twice", "calls Secret::new twice"),
+	ml("mysql --no-password --verbose", "mysql --no-password --verbose"),
+	ml("password: hunter2 # rotated monthly\nx: 1", "password: "+sec+" # rotated monthly\nx: 1"),
+}
+
+var quotedHeaderSamples = []sample{
+	ml(`curl -H "Authorization: Bearer x" https://api.example.com/v1`, `curl -H "Authorization: `+auth+`" https://api.example.com/v1`),
+	ml(`curl -H 'Authorization: Bearer x' https://api.example.com/v1`, `curl -H 'Authorization: `+auth+`' https://api.example.com/v1`),
+	sl(`curl -H "Authorization: Bearer x" https://api.example.com/v1`, `curl -H "Authorization: `+auth+`" https://api.example.com/v1`),
+}
+
+var proseSamples = []sample{
+	sl("GITHUB_TOKEN: not forwarded into devcontainer", "GITHUB_TOKEN: "+sec+" forwarded into devcontainer"),
+	sl("the secret: rotate it weekly", "the secret: "+sec+" it weekly"),
+}
+
+// singleLineAuthSamples hold the § 4.4 title examples; a search query uses
+// the same SingleLine mode.
+var singleLineAuthSamples = []sample{
+	sl("OAuth authorization: callback port 8080 already in use", "OAuth authorization: "+auth+" 8080 already in use"),
+	sl("authorization: token refresh fails after laptop sleep", "authorization: "+auth+" fails after laptop sleep"),
+	sl("Proxy strips Authorization: Bearer header on redirect", "Proxy strips Authorization: "+auth+" on redirect"),
+}
+
+func allSamples() [][]sample {
+	return [][]sample{
+		assignmentSamples, quotedSamples, pythonRubySamples, bracketSamples, authorizationSamples,
+		lineStartSamples, flagSamples, keyFormatSamples, keepFlagSamples, quotedHeaderSamples,
+		singleLineAuthSamples, proseSamples,
+	}
+}
+
+func check(t *testing.T, cases []sample) {
+	t.Helper()
+	for _, c := range cases {
+		got, kinds := Text(c.in, c.mode)
+		if got != c.want {
+			t.Errorf("Text(%q, %v)\n got: %q\nwant: %q", c.in, c.mode, got, c.want)
+		}
+		if c.kinds != nil && !reflect.DeepEqual(kinds, c.kinds) {
+			t.Errorf("Text(%q) kinds = %v, want %v", c.in, kinds, c.kinds)
+		}
+	}
+}
+
+func ml(in, want string, kinds ...Kind) sample {
+	return sample{in: in, want: want, mode: MultiLine, kinds: kinds}
+}
+
+func sl(in, want string, kinds ...Kind) sample {
+	return sample{in: in, want: want, mode: SingleLine, kinds: kinds}
+}
+
+func TestRedactAssignments(t *testing.T) { check(t, assignmentSamples) }
+
+func TestRedactQuotedValues(t *testing.T) { check(t, quotedSamples) }
+
+func TestRedactPythonAndRubyForms(t *testing.T) { check(t, pythonRubySamples) }
+
+func TestRedactBracketedValues(t *testing.T) { check(t, bracketSamples) }
+
+func TestRedactAuthorization(t *testing.T) { check(t, authorizationSamples) }
+
+func TestRedactLineStartForms(t *testing.T) { check(t, lineStartSamples) }
+
+func TestRedactFlagsAndUserArguments(t *testing.T) { check(t, flagSamples) }
+
+func TestRedactKnownKeyFormats(t *testing.T) { check(t, keyFormatSamples) }
+
+func TestRedactLeavesNonSensitiveNames(t *testing.T) {
+	for _, s := range []string{
+		"max_tokens=4096", "token_count: 12", "tokenizer: bpe",
+		"credential_helper=osxkeychain", "PWD=/home/x", "cache_bypass=true",
+	} {
+		for _, mode := range []Mode{SingleLine, MultiLine} {
+			if got, kinds := Text(s, mode); got != s || len(kinds) != 0 {
+				t.Errorf("Text(%q, %v) = %q, %v", s, mode, got, kinds)
+			}
+		}
+	}
+}
+
+func TestRedactKeepsFlagsAndComments(t *testing.T) { check(t, keepFlagSamples) }
+
+func TestRedactKeepsUrlAfterQuotedHeader(t *testing.T) { check(t, quotedHeaderSamples) }
+
+func TestRedactSingleLineAuthorization(t *testing.T) { check(t, singleLineAuthSamples) }
+
+func TestRedactProseLosesOneWord(t *testing.T) { check(t, proseSamples) }
+
+func TestRedactIsIdempotent(t *testing.T) {
+	for _, table := range allSamples() {
+		for _, c := range table {
+			if c.in == c.want {
+				continue
+			}
+			once, _ := Text(c.in, c.mode)
+			twice, kinds := Text(once, c.mode)
+			if twice != once || len(kinds) != 0 {
+				t.Errorf("second pass over %q\n got: %q %v\nwant: %q []", c.in, twice, kinds, once)
+			}
+		}
+	}
+}
+
+func TestRedactNoMatchReturnsInput(t *testing.T) {
+	s := "go test ./... hangs when Docker is not running: exit 1"
+	got, kinds := Text(s, MultiLine)
+	if got != s || kinds == nil || len(kinds) != 0 {
+		t.Errorf("Text(%q) = %q, %#v", s, got, kinds)
+	}
+}
