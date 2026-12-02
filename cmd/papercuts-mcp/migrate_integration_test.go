@@ -174,6 +174,19 @@ func TestServeRefusesNewerSchema(t *testing.T) {
 	}
 }
 
+func TestServeRefusesSchemaMigratedDuringStartup(t *testing.T) {
+	// The step records version 0099 as applied, standing in for a newer
+	// binary that migrates while this one waits for the migration lock, after
+	// its first newer-schema check passed.
+	useSource(t, fixtureSource(
+		"CREATE TABLE t1 (x int); INSERT INTO goose_db_version (version_id, is_applied) VALUES (99, true);"))
+	s := newStartup(t, testdb.EmptyURL(t), nil)
+	err := s.migrate(t)
+	if !errors.Is(err, errSchemaNewer) || !strings.Contains(err.Error(), "0099") {
+		t.Errorf("startup err = %v, want the schema-newer error naming 0099", err)
+	}
+}
+
 var statusLine = regexp.MustCompile(`(?m)^(\d{4})\s+(\S+)\s+(applied|pending)$`)
 
 // statuses runs migrate status and returns the state per version.
@@ -258,6 +271,20 @@ func TestMigrateStatusOnNewerSchema(t *testing.T) {
 		if !want.MatchString(stdout) {
 			t.Errorf("migrate status output %q does not match %s", stdout, want)
 		}
+	}
+}
+
+func TestMigrateDownOnNewerSchema(t *testing.T) {
+	kv := map[string]string{"PAPERCUTS_DATABASE_URL": testdb.EmptyURL(t)}
+	useSource(t, fixtureSource("CREATE TABLE t1 (x int);", "CREATE TABLE t2 (x int);"))
+	if code, _, stderr := runWith([]string{"migrate", "up"}, kv); code != 0 {
+		t.Fatalf("migrate up = %d, stderr %q", code, stderr)
+	}
+	useSource(t, fixtureSource("CREATE TABLE t1 (x int);"))
+	code, stdout, stderr := runWith([]string{"migrate", "down"}, kv)
+	want := "papercuts-mcp: migrate down: cannot roll back migration 0002: it is not in this binary; run a newer papercuts-mcp"
+	if code != 1 || !strings.Contains(stderr, want) || stdout != "" {
+		t.Errorf("migrate down = %d, stdout %q, stderr %q; want exit 1 and %q", code, stdout, stderr, want)
 	}
 }
 

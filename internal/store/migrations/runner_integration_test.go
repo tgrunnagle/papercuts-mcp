@@ -76,6 +76,25 @@ func TestDownWithNothingApplied(t *testing.T) {
 	}
 }
 
+func TestDownOnNewerSchema(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Empty(t)
+	up(t, runner(t, pool, createTables(3), migrations.Options{}))
+	older := runner(t, pool, createTables(2), migrations.Options{})
+
+	res, err := older.Down(ctx)
+	if res != nil || err == nil || !strings.Contains(err.Error(), "cannot roll back migration 0003: it is not in this binary") {
+		t.Errorf("down = %v, %v; want an error naming 0003", res, err)
+	}
+	downTo, err := older.DownTo(ctx, 0)
+	if len(downTo) != 0 || err == nil || !strings.Contains(err.Error(), "cannot roll back migration 0003") {
+		t.Errorf("down to 0 = %v, %v; want nothing rolled back and an error naming 0003", downTo, err)
+	}
+	if got := appliedVersions(t, pool); !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Errorf("applied versions = %v, want [1 2 3]", got)
+	}
+}
+
 func TestConcurrentUpAppliesOnce(t *testing.T) {
 	url := testdb.EmptyURL(t)
 	// Each step sleeps so the two runners overlap; a second application of

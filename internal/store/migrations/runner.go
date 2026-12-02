@@ -168,23 +168,39 @@ func (r *Runner) Up(ctx context.Context) ([]Result, error) {
 }
 
 // Down rolls back the most recently applied migration. It returns nil and no
-// error when nothing is applied.
+// error when nothing is applied, and an error naming the version when the
+// newest applied migration is not in the runner's set.
 func (r *Runner) Down(ctx context.Context) (*Result, error) {
 	res, err := r.provider.Down(ctx)
 	if errors.Is(err, goose.ErrNoNextVersion) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, r.wrap(err)
+		return nil, r.downError(ctx, err)
 	}
 	out := r.results([]*goose.MigrationResult{res})
 	return &out[0], nil
 }
 
-// DownTo rolls back every applied migration above version, newest first.
+// DownTo rolls back every applied migration above version, newest first. It
+// rolls back nothing when one of them is not in the runner's set.
 func (r *Runner) DownTo(ctx context.Context, version int64) ([]Result, error) {
 	res, err := r.provider.DownTo(ctx, version)
-	return r.results(completed(res, err)), r.wrap(err)
+	return r.results(completed(res, err)), r.downError(ctx, err)
+}
+
+// downError explains goose's bare "version not found": the database holds a
+// migration the runner does not embed, so it cannot be rolled back.
+func (r *Runner) downError(ctx context.Context, err error) error {
+	if !errors.Is(err, goose.ErrVersionNotFound) {
+		return r.wrap(err)
+	}
+	st, serr := r.State(ctx)
+	if serr != nil || len(st.Unknown) == 0 {
+		return err
+	}
+	return fmt.Errorf("cannot roll back migration %04d: it is not in this binary; run a newer papercuts-mcp",
+		st.Unknown[len(st.Unknown)-1])
 }
 
 // State compares the applied versions with the embedded ones. It applies no
@@ -195,18 +211,12 @@ func (r *Runner) State(ctx context.Context) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	var st State
+	st := State{Unknown: r.unknown(applied)}
 	for _, v := range r.versions {
 		if !applied[v] {
 			st.Pending = append(st.Pending, v)
 		}
 	}
-	for v := range applied {
-		if _, ok := r.names[v]; !ok {
-			st.Unknown = append(st.Unknown, v)
-		}
-	}
-	slices.Sort(st.Unknown)
 	return st, nil
 }
 
@@ -232,13 +242,23 @@ func (r *Runner) Status(ctx context.Context) ([]Status, error) {
 	for _, v := range r.versions {
 		out = append(out, Status{Version: v, Name: r.names[v], Applied: applied[v]})
 	}
-	for v := range applied {
-		if _, ok := r.names[v]; !ok {
-			out = append(out, Status{Version: v, Applied: true, Unknown: true})
-		}
+	for _, v := range r.unknown(applied) {
+		out = append(out, Status{Version: v, Applied: true, Unknown: true})
 	}
 	slices.SortFunc(out, func(a, b Status) int { return cmp.Compare(a.Version, b.Version) })
 	return out, nil
+}
+
+// unknown returns the applied versions the runner does not embed, ascending.
+func (r *Runner) unknown(applied map[int64]bool) []int64 {
+	var out []int64
+	for v := range applied {
+		if _, ok := r.names[v]; !ok {
+			out = append(out, v)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // applied returns the set of applied versions, excluding goose's version 0.

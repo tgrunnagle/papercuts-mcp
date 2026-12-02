@@ -88,13 +88,9 @@ var errSchemaNewer = errors.New("the database schema is newer than this binary")
 // it refuses a database that is ahead of the binary. serve exits 1 on any
 // error it returns.
 func migrateOnStartup(ctx context.Context, cfg *config.Config, runner *migrations.Runner, log *slog.Logger) error {
-	st, err := runner.State(ctx)
+	st, err := checkNotNewer(ctx, runner)
 	if err != nil {
-		return fmt.Errorf("check migrations: %w", err)
-	}
-	if len(st.Unknown) > 0 {
-		return fmt.Errorf("%w: it has migration version(s) %s applied, which this binary does not include; run a newer papercuts-mcp",
-			errSchemaNewer, joinVersions(st.Unknown))
+		return err
 	}
 	if !cfg.AutoMigrate {
 		if len(st.Pending) > 0 {
@@ -115,7 +111,24 @@ func migrateOnStartup(ctx context.Context, cfg *config.Config, runner *migration
 	if len(results) == 0 {
 		log.InfoContext(ctx, "no database migrations pending")
 	}
-	return nil
+	// The first check ran without the migration lock: a newer binary may
+	// have migrated past this one while Up waited for it.
+	_, err = checkNotNewer(ctx, runner)
+	return err
+}
+
+// checkNotNewer returns the migration state, or an error wrapping
+// errSchemaNewer when the database is ahead of the binary.
+func checkNotNewer(ctx context.Context, runner *migrations.Runner) (migrations.State, error) {
+	st, err := runner.State(ctx)
+	if err != nil {
+		return st, fmt.Errorf("check migrations: %w", err)
+	}
+	if len(st.Unknown) > 0 {
+		return st, fmt.Errorf("%w: it has migration version(s) %s applied, which this binary does not include; run a newer papercuts-mcp",
+			errSchemaNewer, joinVersions(st.Unknown))
+	}
+	return st, nil
 }
 
 func joinVersions(vs []int64) string {
