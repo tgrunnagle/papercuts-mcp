@@ -47,14 +47,7 @@ func (s Secret) MarshalText() ([]byte, error) { return []byte(s.String()), nil }
 func (c Config) RedactedDatabaseURL() string { return redactDatabaseURL(c.DatabaseURL.Reveal()) }
 
 // String lists every field, with secrets redacted.
-func (c Config) String() string {
-	attrs := c.attrs()
-	parts := make([]string, len(attrs))
-	for i, a := range attrs {
-		parts[i] = a.String()
-	}
-	return "{" + strings.Join(parts, " ") + "}"
-}
+func (c Config) String() string { return listAttrs(c.attrs()) }
 
 // GoString keeps %#v on the same redacted listing as String.
 func (c Config) GoString() string { return "config.Config" + c.String() }
@@ -67,10 +60,6 @@ func (c Config) attrs() []slog.Attr {
 	if c.PublishHost.IsValid() {
 		publish = c.PublishHost.String()
 	}
-	baseURL := ""
-	if c.Embedding.BaseURL != nil {
-		baseURL = c.Embedding.BaseURL.Redacted()
-	}
 	return []slog.Attr{
 		slog.String("http_addr", c.HTTPAddr),
 		slog.String("publish_host", publish),
@@ -80,23 +69,71 @@ func (c Config) attrs() []slog.Attr {
 		slog.String("log_level", c.LogLevel.String()),
 		slog.String("log_format", c.LogFormat),
 		slog.Bool("redact", c.Redact),
-		slog.Group("embedding",
-			slog.Bool("enabled", c.Embedding.Enabled),
-			slog.String("base_url", baseURL),
-			slog.String("model", c.Embedding.Model),
-			slog.Int("dimensions", c.Embedding.Dimensions),
-			slog.Bool("request_dimensions", c.Embedding.RequestDimensions),
-			slog.String("api_key", c.Embedding.APIKey.String()),
-			slog.String("document_prefix", c.Embedding.DocumentPrefix),
-			slog.String("query_prefix", c.Embedding.QueryPrefix),
-			slog.Duration("timeout", c.Embedding.Timeout),
-			slog.Duration("backfill_interval", c.Embedding.BackfillInterval),
-		),
+		{Key: "embedding", Value: c.Embedding.LogValue()},
 		slog.Float64("search_trigram_threshold", c.SearchTrigramThreshold),
 		slog.Float64("dedup_vector_threshold", c.DedupVectorThreshold),
 		slog.Float64("dedup_trigram_threshold", c.DedupTrigramThreshold),
 		slog.Int("dedup_regression_window_days", c.DedupRegressionWindowDays),
 	}
+}
+
+// String lists every field, with the API key and any base URL password
+// redacted.
+func (e Embedding) String() string { return listAttrs(e.attrs()) }
+
+// GoString keeps %#v on the same redacted listing as String.
+func (e Embedding) GoString() string { return "config.Embedding" + e.String() }
+
+// LogValue logs the embedding settings as a group, with secrets redacted.
+func (e Embedding) LogValue() slog.Value { return slog.GroupValue(e.attrs()...) }
+
+func (e Embedding) attrs() []slog.Attr {
+	return []slog.Attr{
+		slog.Bool("enabled", e.Enabled),
+		slog.String("base_url", redactURL(e.BaseURL)),
+		slog.String("model", e.Model),
+		slog.Int("dimensions", e.Dimensions),
+		slog.Bool("request_dimensions", e.RequestDimensions),
+		slog.String("api_key", e.APIKey.String()),
+		slog.String("document_prefix", e.DocumentPrefix),
+		slog.String("query_prefix", e.QueryPrefix),
+		slog.Duration("timeout", e.Timeout),
+		slog.Duration("backfill_interval", e.BackfillInterval),
+	}
+}
+
+func listAttrs(attrs []slog.Attr) string {
+	parts := make([]string, len(attrs))
+	for i, a := range attrs {
+		parts[i] = a.String()
+	}
+	return "{" + strings.Join(parts, " ") + "}"
+}
+
+// redactURL masks the userinfo password, and hides the whole URL when part
+// of a password may sit outside the userinfo.
+func redactURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	s := u.Redacted()
+	if atAfterHost(s) || strings.Contains(s, "#") {
+		return redacted
+	}
+	return s
+}
+
+// atAfterHost reports whether the URL s has an '@' after its host. An
+// unencoded '/', '?', or '#' in a password moves the '@' that ends the
+// userinfo, and the password with it, into the path, query, or fragment,
+// where url.URL.Redacted does not mask it.
+func atAfterHost(s string) bool {
+	_, rest, ok := strings.Cut(s, "://")
+	if !ok {
+		rest = s
+	}
+	i := strings.IndexAny(rest, "/?#")
+	return i >= 0 && strings.Contains(rest[i:], "@")
 }
 
 func isURLForm(s string) bool {
@@ -107,41 +144,53 @@ func isURLForm(s string) bool {
 // postgresql:// URL, or a libpq keyword/value connection string.
 func validDatabaseURL(s string) bool {
 	if isURLForm(s) {
-		u, err := url.Parse(s)
-		if err != nil {
-			return false
-		}
-		// url.Parse does not check the query, and pgx drops a pair it cannot
-		// decode, so a malformed query would lose a parameter silently.
-		_, err = url.ParseQuery(u.RawQuery)
-		return err == nil
+		_, _, ok := parseDatabaseURL(s)
+		return ok
 	}
 	pairs, ok := parseKeywordValue(s)
 	return ok && len(pairs) > 0
 }
 
+// parseDatabaseURL parses the URL form and its query. It fails closed: any
+// shape where the redactor could misplace the password fails, so callers
+// reject or fully hide it. That is a control byte, a '#', an '@' after the
+// host (see atAfterHost), or a query that does not decode (pgx drops such a
+// pair, and url.URL.Query would leave it unmasked in RawQuery).
+func parseDatabaseURL(s string) (*url.URL, url.Values, bool) {
+	if hasControl(s) || strings.Contains(s, "#") || atAfterHost(s) {
+		return nil, nil, false
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return nil, nil, false
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return nil, nil, false
+	}
+	return u, q, true
+}
+
 // secretKeys are the connection parameters that carry credentials: the user
-// password and the passphrase for the client TLS key.
+// password and the passphrase for the client TLS key. Keys are matched
+// case-insensitively: pgx would not read "PASSWORD", but its value is still
+// the operator's credential.
 var secretKeys = map[string]bool{"password": true, "sslpassword": true}
+
+func isSecretKey(k string) bool { return secretKeys[strings.ToLower(k)] }
 
 func redactDatabaseURL(s string) string {
 	if s == "" {
 		return ""
 	}
 	if isURLForm(s) {
-		u, err := url.Parse(s)
-		if err != nil {
-			return redacted
-		}
-		// u.Query drops pairs it cannot decode, which would leave a secret in
-		// RawQuery unmasked, so an undecodable query hides the whole value.
-		q, err := url.ParseQuery(u.RawQuery)
-		if err != nil {
+		u, q, ok := parseDatabaseURL(s)
+		if !ok {
 			return redacted
 		}
 		masked := false
 		for k := range q {
-			if secretKeys[k] {
+			if isSecretKey(k) {
 				q.Set(k, "xxxxx")
 				masked = true
 			}
@@ -158,7 +207,7 @@ func redactDatabaseURL(s string) string {
 	parts := make([]string, len(pairs))
 	for i, kv := range pairs {
 		v := kv[1]
-		if secretKeys[kv[0]] {
+		if isSecretKey(kv[0]) {
 			v = "xxxxx"
 		}
 		parts[i] = kv[0] + "=" + quoteKeywordValue(v)
@@ -168,8 +217,14 @@ func redactDatabaseURL(s string) string {
 
 // parseKeywordValue parses a libpq "key=value key='quoted value'" string.
 // Keys are letters, digits, and underscores; quoted values use backslash
-// escapes.
+// escapes. A control byte other than the whitespace pgx splits on fails the
+// parse.
 func parseKeywordValue(s string) ([][2]string, bool) {
+	for i := 0; i < len(s); i++ {
+		if isControl(s[i]) && !isSpace(s[i]) {
+			return nil, false
+		}
+	}
 	var pairs [][2]string
 	i := 0
 	skipSpace := func() {
@@ -235,4 +290,18 @@ func quoteKeywordValue(v string) string {
 	return "'" + r.Replace(v) + "'"
 }
 
-func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+// isSpace matches pgx's keyword/value separators.
+func isSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r'
+}
+
+func isControl(c byte) bool { return c < 0x20 || c == 0x7f }
+
+func hasControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if isControl(s[i]) {
+			return true
+		}
+	}
+	return false
+}

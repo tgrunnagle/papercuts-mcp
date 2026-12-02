@@ -113,6 +113,11 @@ func TestLoadInvalid(t *testing.T) {
 		{name: "database url unterminated quote", variable: EnvDatabaseURL, value: "host='db"},
 		{name: "database url query semicolon", variable: EnvDatabaseURL, value: "postgres://u@h/db?password=s3cr;et"},
 		{name: "database url query bad escape", variable: EnvDatabaseURL, value: "postgres://u@h/db?password=s3cr%zzet"},
+		{name: "database url hash in password", variable: EnvDatabaseURL, value: "postgres://admin:1234#abcd@db/papercuts"},
+		{name: "database url question mark in password", variable: EnvDatabaseURL, value: "postgres://admin:1234?abcd@db/papercuts"},
+		{name: "database url slash in password", variable: EnvDatabaseURL, value: "postgres://admin:ab/cd@db/papercuts"},
+		{name: "database url control byte", variable: EnvDatabaseURL, value: "postgres://u@h/db\x00"},
+		{name: "database url keyword control byte", variable: EnvDatabaseURL, value: "host=db\x00 dbname=x"},
 		{name: "http addr no port", variable: EnvHTTPAddr, value: "127.0.0.1"},
 		{name: "http addr bad port", variable: EnvHTTPAddr, value: "127.0.0.1:http"},
 		{name: "http addr port out of range", variable: EnvHTTPAddr, value: "127.0.0.1:70000"},
@@ -129,6 +134,7 @@ func TestLoadInvalid(t *testing.T) {
 		{name: "base url scheme", variable: EnvEmbeddingBaseURL, value: "ftp://ollama/v1"},
 		{name: "base url no host", variable: EnvEmbeddingBaseURL, value: "http:///v1"},
 		{name: "base url relative", variable: EnvEmbeddingBaseURL, value: "ollama:11434"},
+		{name: "base url at after host", variable: EnvEmbeddingBaseURL, value: "https://u:12?ab@api.example.com/v1"},
 		{name: "model empty", variable: EnvEmbeddingModel, value: ""},
 		{name: "dimensions not int", variable: EnvEmbeddingDimensions, value: "abc"},
 		{name: "dimensions zero", variable: EnvEmbeddingDimensions, value: "0"},
@@ -296,9 +302,17 @@ func TestConfigNeverPrintsSecrets(t *testing.T) {
 		"host=db password='" + password + " x' dbname=papercuts",
 		"postgres://papercuts@db/papercuts?sslmode=verify-full&sslpassword=" + password,
 		"host=db user=papercuts sslpassword=" + password + " dbname=papercuts",
+		"host=db\vpassword=" + password + " dbname=papercuts",
+		"host=db\fpassword=" + password + " dbname=papercuts",
+		"host=db PASSWORD=" + password + " dbname=papercuts",
+		"postgres://papercuts@db/papercuts?Password=" + password,
 	} {
 		t.Run(dbURL[:10], func(t *testing.T) {
-			c, err := Load(envOf(map[string]string{EnvDatabaseURL: dbURL, EnvEmbeddingAPIKey: apiKey}), ScopeFull)
+			c, err := Load(envOf(map[string]string{
+				EnvDatabaseURL:      dbURL,
+				EnvEmbeddingAPIKey:  apiKey,
+				EnvEmbeddingBaseURL: "https://embed:" + password + "@api.example.com/v1",
+			}), ScopeFull)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -337,10 +351,13 @@ func TestConfigNeverPrintsSecrets(t *testing.T) {
 		})
 	}
 
-	t.Run("undecodable query", func(t *testing.T) {
+	t.Run("unclean url", func(t *testing.T) {
 		for _, raw := range []string{
 			"postgres://papercuts@db/papercuts?password=" + password + ";x",
 			"postgres://papercuts@db/papercuts?password=" + password + "%zz",
+			"postgres://admin:1234#" + password + "@db/papercuts",
+			"postgres://admin:1234?" + password + "@db/papercuts",
+			"postgres://admin:" + password + "/x@db/papercuts",
 		} {
 			c := Config{DatabaseURL: NewSecret(raw)}
 			for _, out := range []string{c.RedactedDatabaseURL(), c.String()} {
@@ -358,6 +375,8 @@ func TestConfigNeverPrintsSecrets(t *testing.T) {
 			"mysql://papercuts:" + password + "@db/papercuts",
 			"postgres://papercuts@db/papercuts?password=" + password + ";x",
 			"postgres://papercuts@db/papercuts?sslpassword=" + password + "%zz",
+			"postgres://admin:1234#" + password + "@db/papercuts",
+			"postgres://admin:1234?" + password + "@db/papercuts",
 		} {
 			_, err := Load(envOf(map[string]string{EnvDatabaseURL: bad, EnvEmbeddingAPIKey: apiKey, EnvLogLevel: "loud"}), ScopeFull)
 			if err == nil {
@@ -368,4 +387,48 @@ func TestConfigNeverPrintsSecrets(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestLoadBaseURLErrorHidesPassword(t *testing.T) {
+	const password = "s3cretPassw0rd"
+	for _, bad := range []string{
+		"ftp://user:" + password + "@proxy/v1",
+		"https://user:" + password + "@",
+		"https://user:12?" + password + "@api.example.com/v1",
+		"https://user:" + password + "@host:bad port/v1",
+	} {
+		_, err := Load(envOf(map[string]string{EnvDatabaseURL: "host=db", EnvEmbeddingBaseURL: bad}), ScopeFull)
+		if err == nil {
+			t.Fatalf("Load(%q) succeeded", bad)
+		}
+		if strings.Contains(err.Error(), password) {
+			t.Errorf("error reveals a secret: %v", err)
+		}
+	}
+}
+
+func TestRedactDatabaseURL(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"", ""},
+		{"postgres://u:pw@db:5432/x?sslmode=disable", "postgres://u:xxxxx@db:5432/x?sslmode=disable"},
+		{"postgres://u@db/x?sslmode=verify-full&sslpassword=pw", "postgres://u@db/x?sslmode=verify-full&sslpassword=xxxxx"},
+		{"postgres://u@db/x?Password=pw", "postgres://u@db/x?Password=xxxxx"},
+		{"postgres://u@db/x", "postgres://u@db/x"},
+		{"host=db user=u sslpassword=pw dbname=x", "host=db user=u sslpassword=xxxxx dbname=x"},
+		{"host=db PASSWORD='p w' dbname=x", "host=db PASSWORD=xxxxx dbname=x"},
+		{"host=db\vpassword=pw", "host=db password=xxxxx"},
+		{"host='my db' dbname=x", "host='my db' dbname=x"},
+		{"postgres://u@db/x?password=pw;x", redacted},
+		{"postgres://u@db/x?password=pw%zz", redacted},
+		{"postgres://u:12#pw@db/x", redacted},
+		{"postgres://u:12?pw@db/x", redacted},
+		{"postgres://u:p/w@db/x", redacted},
+		{"postgres://u@db/x\x00", redacted},
+		{"host='db", redacted},
+		{"host=db\x00password=pw", redacted},
+	} {
+		if got := redactDatabaseURL(tc.in); got != tc.want {
+			t.Errorf("redactDatabaseURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
 }

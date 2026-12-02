@@ -61,7 +61,7 @@ type Scope struct {
 // Scopes used by the subcommands.
 var (
 	// ScopeBase is for commands that need neither the database nor the
-	// embedder: healthcheck.
+	// embedder: healthcheck and version.
 	ScopeBase = Scope{}
 	// ScopeDatabase is for commands that talk to the database but not the
 	// embedder: migrate down, migrate status, reindex.
@@ -268,7 +268,7 @@ func (p *parser) databaseURL() Secret {
 	}
 	// The value can hold a password, so no reason below quotes it.
 	if !validDatabaseURL(v) {
-		p.fail(EnvDatabaseURL, "must be a postgres:// or postgresql:// URL or a libpq keyword/value string such as \"host=db dbname=papercuts\"")
+		p.fail(EnvDatabaseURL, "must be a postgres:// or postgresql:// URL or a libpq keyword/value string such as \"host=db dbname=papercuts\"; in a URL, percent-encode any '#', '?', '/', or '@' in the user name, password, or parameters")
 	}
 	return NewSecret(v)
 }
@@ -276,11 +276,17 @@ func (p *parser) databaseURL() Secret {
 func (p *parser) httpURL(name, def string) *url.URL {
 	v := p.str(name, def)
 	u, err := url.Parse(v)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		p.fail(name, "must be an http:// or https:// URL, got %q", v)
-		return nil
+	if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && !atAfterHost(v) {
+		return u
 	}
-	return u
+	// A value with an '@' may carry a password, so the reason does not quote
+	// it, and neither does it quote err, which embeds the input.
+	if strings.Contains(v, "@") {
+		p.fail(name, "must be an http:// or https:// URL; percent-encode any '/', '?', '#', or '@' in its user name or password")
+	} else {
+		p.fail(name, "must be an http:// or https:// URL, got %q", v)
+	}
+	return nil
 }
 
 func (p *parser) dimensions() int {
