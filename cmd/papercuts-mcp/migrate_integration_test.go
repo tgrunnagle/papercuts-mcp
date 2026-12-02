@@ -107,9 +107,20 @@ func TestServeAutoMigrates(t *testing.T) {
 	}
 }
 
+// embeddedCount returns the number of migrations the commands run.
+func embeddedCount(t *testing.T) int {
+	t.Helper()
+	st, err := newStartup(t, testdb.EmptyURL(t), nil).runner.State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(st.Pending)
+}
+
 func TestServeLogsMigrations(t *testing.T) {
 	s := newStartup(t, testdb.EmptyURL(t), nil)
-	for _, want := range []int{2, 1} {
+	// One line per applied migration, then one saying none are pending.
+	for _, want := range []int{embeddedCount(t), 1} {
 		var buf bytes.Buffer
 		err := migrateOnStartup(context.Background(), s.cfg, s.runner, slog.New(slog.NewJSONHandler(&buf, nil)))
 		if err != nil {
@@ -205,7 +216,7 @@ func statuses(t *testing.T, kv map[string]string) map[string]string {
 
 func TestMigrateCommands(t *testing.T) {
 	kv := map[string]string{"PAPERCUTS_DATABASE_URL": testdb.EmptyURL(t)}
-	if got := statuses(t, kv); got["0001_init"] != "pending" || got["0002_embedding"] != "pending" || len(got) != 2 {
+	if got := statuses(t, kv); got["0001_init"] != "pending" || got["0002_embedding"] != "pending" || len(got) != embeddedCount(t) {
 		t.Errorf("status before up = %v", got)
 	}
 	code, stdout, stderr := runWith([]string{"migrate", "up"}, kv)
@@ -218,6 +229,20 @@ func TestMigrateCommands(t *testing.T) {
 	code, stdout, _ = runWith([]string{"migrate", "up"}, kv)
 	if code != 0 || stdout != "no migrations pending\n" {
 		t.Errorf("second migrate up = %d, stdout %q", code, stdout)
+	}
+}
+
+func TestMigrateUpStopsOnFailure(t *testing.T) {
+	useSource(t, fixtureSource("CREATE TABLE t1 (x int);", "THIS IS NOT SQL;"))
+	kv := map[string]string{"PAPERCUTS_DATABASE_URL": testdb.EmptyURL(t)}
+	code, stdout, stderr := runWith([]string{"migrate", "up"}, kv)
+	if code != 1 || !strings.Contains(stdout, "applied 0001_step1") || strings.Contains(stdout, "0002") ||
+		!strings.Contains(stderr, "papercuts-mcp: migrate up: migration 0002") {
+		t.Errorf("migrate up = %d, stdout %q, stderr %q; want exit 1, 0001 applied, and an error naming migration 0002",
+			code, stdout, stderr)
+	}
+	if got := statuses(t, kv); got["0001_step1"] != "applied" || got["0002_step2"] != "pending" {
+		t.Errorf("status after the failed up = %v", got)
 	}
 }
 

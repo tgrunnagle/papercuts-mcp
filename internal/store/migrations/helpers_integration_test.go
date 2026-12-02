@@ -12,11 +12,13 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/store/migrations"
+	"github.com/tgrunnagle/papercuts-mcp/internal/testdb"
 )
 
 // Postgres error codes the tests expect.
@@ -122,16 +124,31 @@ func tableExists(t *testing.T, pool *pgxpool.Pool, name string) bool {
 	return ok
 }
 
+// columnType returns the column's type, or "" when the table exists and the
+// column does not. Any other failure fails the test.
 func columnType(t *testing.T, pool *pgxpool.Pool, table, column string) string {
 	t.Helper()
 	var typ string
 	err := pool.QueryRow(context.Background(), `
 		SELECT format_type(atttypid, atttypmod) FROM pg_attribute
 		WHERE attrelid = $1::regclass AND attname = $2 AND NOT attisdropped`, table, column).Scan(&typ)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ""
 	}
+	if err != nil {
+		t.Fatalf("column type of %s.%s: %v", table, column, err)
+	}
 	return typ
+}
+
+// embeddedVersions returns the versions of the production migrations.
+func embeddedVersions(t *testing.T) []int64 {
+	t.Helper()
+	st, err := production(t, testdb.Empty(t), 0).State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.Pending
 }
 
 func exec(t *testing.T, pool *pgxpool.Pool, stmt string, args ...any) error {

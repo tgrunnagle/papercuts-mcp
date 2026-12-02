@@ -15,7 +15,8 @@ import (
 )
 
 func TestEmbeddingColumnDimension(t *testing.T) {
-	for _, dims := range []int{768, 1536} {
+	// 1 and 2000 are the bounds 0002 accepts; 2000 is pgvector's HNSW limit.
+	for _, dims := range []int{1, 768, 1536, 2000} {
 		pool := testdb.New(t, migrations.Options{EmbeddingDimensions: dims})
 		if got, want := columnType(t, pool, "papercut_search", "embedding"), fmt.Sprintf("vector(%d)", dims); got != want {
 			t.Errorf("dimension %d: embedding is %q, want %q", dims, got, want)

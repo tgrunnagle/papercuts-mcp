@@ -21,7 +21,7 @@ func TestUpIsIdempotent(t *testing.T) {
 	r := production(t, pool, 768)
 
 	first := up(t, r)
-	if got, want := versionsOf(first), []int64{1, 2}; !slices.Equal(got, want) {
+	if got, want := versionsOf(first), embeddedVersions(t); !slices.Equal(got, want) {
 		t.Fatalf("first up applied %v, want %v", got, want)
 	}
 	before := appliedVersions(t, pool)
