@@ -1,0 +1,163 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+const testDBURL = "postgres://papercuts@db:5432/papercuts"
+
+func lookupOf(kv map[string]string) env {
+	return func(k string) (string, bool) {
+		v, ok := kv[k]
+		return v, ok
+	}
+}
+
+func validEnv() map[string]string {
+	return map[string]string{"PAPERCUTS_DATABASE_URL": testDBURL}
+}
+
+func runWith(args []string, kv map[string]string) (code int, stdout, stderr string) {
+	var out, errOut bytes.Buffer
+	code = run(args, lookupOf(kv), &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func TestVersion(t *testing.T) {
+	code, stdout, stderr := runWith([]string{"version"}, nil)
+	if code != 0 || stdout != "papercuts-mcp "+version+"\n" || stderr != "" {
+		t.Errorf("version = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestDispatchDefaultsToServe(t *testing.T) {
+	for _, kv := range []map[string]string{
+		validEnv(),
+		{"PAPERCUTS_LOG_LEVEL": "loud"},
+	} {
+		code0, out0, err0 := runWith(nil, kv)
+		code1, out1, err1 := runWith([]string{"serve"}, kv)
+		if code0 != code1 || out0 != out1 || stripTimes(err0) != stripTimes(err1) {
+			t.Errorf("no args = (%d, %q, %q), serve = (%d, %q, %q)", code0, out0, err0, code1, out1, err1)
+		}
+	}
+	if code, _, stderr := runWith(nil, validEnv()); code != 1 || !strings.Contains(stderr, "serve: not implemented") {
+		t.Errorf("no args = %d, stderr %q; want the serve stub", code, stderr)
+	}
+}
+
+// stripTimes drops the JSON log lines' time field so two runs compare equal.
+func stripTimes(s string) string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) == nil {
+			delete(m, "time")
+			b, _ := json.Marshal(m)
+			line = string(b)
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+func TestDispatchUsageErrors(t *testing.T) {
+	for _, args := range [][]string{
+		{"frobnicate"},
+		{"--serve"},
+		{"migrate"},
+		{"migrate", "sideways"},
+		{"migrate", "up", "extra"},
+		{"reembed", "--dims", "0"},
+		{"reembed", "--dims", "2001"},
+		{"reembed", "--dims", "many"},
+		{"reembed", "--bogus"},
+		{"reindex", "now"},
+		{"serve", "extra"},
+		{"version", "extra"},
+	} {
+		code, stdout, stderr := runWith(args, validEnv())
+		if code != 2 {
+			t.Errorf("%q exited %d, want 2", args, code)
+		}
+		if !strings.Contains(stderr, "usage: papercuts-mcp") || stdout != "" {
+			t.Errorf("%q: stdout %q, stderr %q; want usage on stderr only", args, stdout, stderr)
+		}
+	}
+}
+
+func TestStubCommands(t *testing.T) {
+	cases := []struct {
+		args []string
+		name string
+	}{
+		{[]string{"serve"}, "serve"},
+		{[]string{"migrate", "up"}, "migrate"},
+		{[]string{"migrate", "down"}, "migrate"},
+		{[]string{"migrate", "status"}, "migrate"},
+		{[]string{"reembed"}, "reembed"},
+		{[]string{"reembed", "--dims", "1536"}, "reembed"},
+		{[]string{"reindex"}, "reindex"},
+		{[]string{"healthcheck"}, "healthcheck"},
+	}
+	for _, tc := range cases {
+		code, _, stderr := runWith(tc.args, validEnv())
+		if code != 1 {
+			t.Errorf("%q exited %d, want 1", tc.args, code)
+		}
+		if !strings.HasSuffix(stderr, tc.name+": not implemented\n") {
+			t.Errorf("%q stderr = %q, want %q", tc.args, stderr, tc.name+": not implemented")
+		}
+	}
+}
+
+func TestConfigErrorsOneLinePerVariable(t *testing.T) {
+	code, stdout, stderr := runWith([]string{"serve"}, map[string]string{"PAPERCUTS_LOG_LEVEL": "loud"})
+	if code != 1 || stdout != "" {
+		t.Fatalf("exit %d, stdout %q", code, stdout)
+	}
+	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "PAPERCUTS_DATABASE_URL") || !strings.Contains(lines[1], "PAPERCUTS_LOG_LEVEL") {
+		t.Errorf("stderr = %q; want one line each for PAPERCUTS_DATABASE_URL and PAPERCUTS_LOG_LEVEL", stderr)
+	}
+}
+
+func TestCommandScopes(t *testing.T) {
+	// migrate down/status and reindex ignore embedding config; serve,
+	// migrate up, and reembed validate it.
+	kv := validEnv()
+	kv["EMBEDDING_DIMENSIONS"] = "abc"
+	for args, wantConfigErr := range map[string]bool{
+		"migrate status": false, "migrate down": false, "reindex": false,
+		"migrate up": true, "serve": true, "reembed": true,
+	} {
+		_, _, stderr := runWith(strings.Fields(args), kv)
+		if got := strings.Contains(stderr, "EMBEDDING_DIMENSIONS"); got != wantConfigErr {
+			t.Errorf("%s: config error on EMBEDDING_DIMENSIONS = %v, want %v (stderr %q)", args, got, wantConfigErr, stderr)
+		}
+	}
+	// healthcheck and version need no database URL.
+	for _, args := range []string{"healthcheck", "version"} {
+		_, _, stderr := runWith(strings.Fields(args), nil)
+		if strings.Contains(stderr, "invalid configuration") {
+			t.Errorf("%s with an empty environment: %q", args, stderr)
+		}
+	}
+}
+
+func TestServeBindNotice(t *testing.T) {
+	kv := validEnv()
+	kv["PAPERCUTS_HTTP_ADDR"] = "0.0.0.0:8080"
+	_, _, stderr := runWith([]string{"serve"}, kv)
+	if n := strings.Count(stderr, `"level":"WARN"`); n != 1 {
+		t.Errorf("got %d warn lines, want 1: %q", n, stderr)
+	}
+
+	_, _, stderr = runWith([]string{"serve"}, validEnv())
+	if strings.Contains(stderr, `"level":"WARN"`) {
+		t.Errorf("loopback bind warned: %q", stderr)
+	}
+}
