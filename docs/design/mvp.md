@@ -90,7 +90,7 @@ flowchart LR
 ### 3.1 Repository layout
 
 ```
-cmd/papercuts-mcp/        main: subcommands serve | migrate | reembed | reindex
+cmd/papercuts-mcp/        main: subcommands serve | migrate | reembed | reindex | healthcheck | version
 internal/config/          env parsing + validation
 internal/store/           pgx pool, queries, transactions
 internal/store/migrations/ goose SQL migrations (go:embed)
@@ -101,6 +101,8 @@ internal/mcpserver/       tool/prompt/resource registration + handlers
 internal/skills/          embedded skill markdown + templating
 internal/httpserver/      mux, /mcp, /healthz, /readyz, origin middleware, shutdown
 deploy/                   Dockerfile, docker-compose.yml
+.github/                  CI workflow (ci.yml), Dependabot config
+Makefile                  build, test, lint, fmt; pins golangci-lint
 ```
 
 ### 3.2 Process and binary
@@ -115,6 +117,17 @@ deploy/                   Dockerfile, docker-compose.yml
 - `papercuts-mcp reindex`. Rebuilds `papercut_search` from `papercuts` and `addendums`, except the
   vectors, which are kept and marked stale only where the embedded text changed (§4.6). Like
   `reembed`, it refuses to run while `serve` is up.
+- `papercuts-mcp healthcheck`. GETs the local server's `/healthz`, for the Docker `HEALTHCHECK` (§10).
+- `papercuts-mcp version`. Prints `papercuts-mcp <version>`, set at link time.
+- **Exit codes.** 0 on success; 1 on a runtime or configuration failure, in every subcommand
+  (including `healthcheck`, because Docker reserves `HEALTHCHECK` status 2); 2 on a usage error
+  (unknown subcommand, argument, or flag).
+- **Configuration scope.** Each subcommand validates only the variables it needs: `version` and
+  `healthcheck` validate every variable except `PAPERCUTS_DATABASE_URL` and `EMBEDDING_*`, so a
+  malformed `PAPERCUTS_LOG_LEVEL`, for example, still fails them; `migrate down`,
+  `migrate status`, and `reindex` skip only the `EMBEDDING_*` variables (§6.4); `serve`,
+  `migrate up`, and `reembed` validate all of them. A configuration error prints one line per
+  invalid variable on stderr and exits 1.
 - Graceful shutdown on SIGINT/SIGTERM: stop accepting connections, drain in-flight requests
   (15 s timeout), stop the worker, close the pool.
 
@@ -963,6 +976,38 @@ non-zero with a clear message if any are invalid.
 | `DEDUP_REGRESSION_WINDOW_DAYS` | `90` | Integer number of days. How far back fixed papercuts are checked for regressions (§7.4). |
 | `PAPERCUTS_REDACT` | `true` | Secret redaction on write (§4.4). |
 
+**Validation rules** (enforced by `internal/config`; every violation is reported, not only the first):
+
+- **Unset versus empty.** Only an unset variable takes its default. A variable set to the empty
+  string is validated as that value: `EMBEDDING_DOCUMENT_PREFIX=` and `EMBEDDING_QUERY_PREFIX=` mean
+  no prefix, `PAPERCUTS_ALLOWED_ORIGINS=` allows no browser origin, and an empty value for any other
+  variable with a rule below is an error.
+- `PAPERCUTS_HTTP_ADDR` is `host:port` with a port from 1 to 65535; the host may be empty (`:8080`).
+- `PAPERCUTS_PUBLISH_HOST`, when set, is an IP literal. `localhost` is rejected because compose
+  rejects it in a port mapping.
+- `PAPERCUTS_DATABASE_URL` is a `postgres://` or `postgresql://` URL or a libpq keyword/value
+  string. Errors never quote it, and logs show it with the password replaced. A URL must not
+  contain a `#`, a control character, or an `@` after the host, even where pgx would accept one
+  (`?application_name=me@host`): an unencoded `/`, `?`, or `#` in a password produces the same
+  shape, so it is rejected rather than logged. Percent-encode such characters (`%40` for `@`).
+- Booleans (`PAPERCUTS_AUTO_MIGRATE`, `PAPERCUTS_REDACT`, `EMBEDDING_ENABLED`,
+  `EMBEDDING_REQUEST_DIMENSIONS`) accept exactly `true` or `false`.
+- `PAPERCUTS_LOG_LEVEL` is `debug`, `info`, `warn`, or `error`; `PAPERCUTS_LOG_FORMAT` is `json` or
+  `text`. Logs go to stderr.
+- Each comma-separated `PAPERCUTS_ALLOWED_ORIGINS` entry is `scheme://host` with an optional
+  `:port` or `:*`, so a default-port origin such as `https://tools.example` is valid. No path.
+- `EMBEDDING_BASE_URL` is an `http` or `https` URL with a host and no `@` after the host (the same
+  rule as the database URL). Errors and logs show it with the userinfo and query values replaced.
+  `EMBEDDING_MODEL` is non-empty;
+  `EMBEDDING_DIMENSIONS` is an integer from 1 to 2000.
+- `EMBEDDING_TIMEOUT` and `EMBEDDING_BACKFILL_INTERVAL` are positive Go durations (`5s`, `1m`).
+- `SEARCH_TRIGRAM_THRESHOLD`, `DEDUP_VECTOR_THRESHOLD`, and `DEDUP_TRIGRAM_THRESHOLD` are numbers in
+  (0, 1]. `DEDUP_REGRESSION_WINDOW_DAYS` is an integer of at least 1.
+- `EMBEDDING_API_KEY` and the two prefixes accept any string. The API key is never printed.
+- **Loopback binds.** A bind counts as loopback only when its host is a loopback IP literal
+  (`127.0.0.0/8`, `::1`) or `localhost`. An empty host, `0.0.0.0`, `[::]`, any other address, and
+  any other hostname are non-loopback. `serve` logs the warning (or the info line) once at startup.
+
 ---
 
 ## 10. Packaging
@@ -1028,7 +1073,9 @@ non-zero with a clear message if any are invalid.
   and the model pull are skipped) and `EMBEDDING_ENABLED=false`, wait for `/readyz`, run one MCP
   `tools/list`.
 - **CI (GitHub Actions):** `gofmt`/`golangci-lint`, `go test ./...` (integration tests behind a
-  build tag or `-short` skip), Docker build.
+  build tag or `-short` skip), Docker build. To keep CI cheap, draft pull requests run nothing; the
+  checks run when a PR is ready for review and on pushes to `main`. Slow suites (integration,
+  Docker build, smoke test) run on pushes to `main` only.
 
 ---
 
@@ -1038,8 +1085,11 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 `← needs`. Acceptance criteria (AC) are written so they can be pasted into the issues.
 
 ### Epic 0 — Project foundation
+Items 0.1, 0.2, and 0.3 landed together as one issue (#11).
+
 - **0.1 Repo layout, Makefile, lint, CI.** AC: the §3.1 directory skeleton; `make build test lint`;
-  a GitHub Actions workflow running lint, unit tests, and a Docker build on PRs.
+  a GitHub Actions workflow running lint and unit tests. The Docker build job lands with the
+  Dockerfile (6.1).
 - **0.2 Config and logging.** ← 0.1. AC: every §9 variable parsed and validated, with typed errors;
   loopback default address and a warning on non-loopback binds (an info line instead only when
   `PAPERCUTS_PUBLISH_HOST` is a loopback address); slog setup; unit tests.
@@ -1185,7 +1235,7 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 
 ### Epic 6 — Packaging and docs
 - **6.1 Dockerfile.** ← 0.3. AC: §10 image, with base images pinned by digest; non-root;
-  `HEALTHCHECK`; under 30 MB.
+  `HEALTHCHECK`; under 30 MB; a CI job that builds the image.
 - **6.2 docker-compose stack.** ← 6.1, 2.1. AC: §10 services, credentials from `.env` (password
   passed as `PGPASSWORD`, tested with a password containing `@` and `/`), and the
   `embeddings` profile; only the server's port published, on loopback; pinned image and model
