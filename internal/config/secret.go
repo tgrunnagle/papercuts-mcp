@@ -114,6 +114,10 @@ func validDatabaseURL(s string) bool {
 	return ok && len(pairs) > 0
 }
 
+// secretKeys are the connection parameters that carry credentials: the user
+// password and the passphrase for the client TLS key.
+var secretKeys = map[string]bool{"password": true, "sslpassword": true}
+
 func redactDatabaseURL(s string) string {
 	if s == "" {
 		return ""
@@ -123,8 +127,15 @@ func redactDatabaseURL(s string) string {
 		if err != nil {
 			return redacted
 		}
-		if q := u.Query(); q.Has("password") {
-			q.Set("password", "xxxxx")
+		q := u.Query()
+		masked := false
+		for k := range q {
+			if secretKeys[k] {
+				q.Set(k, "xxxxx")
+				masked = true
+			}
+		}
+		if masked {
 			u.RawQuery = q.Encode()
 		}
 		return u.Redacted()
@@ -136,7 +147,7 @@ func redactDatabaseURL(s string) string {
 	parts := make([]string, len(pairs))
 	for i, kv := range pairs {
 		v := kv[1]
-		if kv[0] == "password" {
+		if secretKeys[kv[0]] {
 			v = "xxxxx"
 		}
 		parts[i] = kv[0] + "=" + quoteKeywordValue(v)

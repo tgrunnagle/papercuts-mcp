@@ -292,6 +292,8 @@ func TestConfigNeverPrintsSecrets(t *testing.T) {
 		"postgresql://papercuts@db/papercuts?password=" + password,
 		"host=db user=papercuts password=" + password + " dbname=papercuts",
 		"host=db password='" + password + " x' dbname=papercuts",
+		"postgres://papercuts@db/papercuts?sslmode=verify-full&sslpassword=" + password,
+		"host=db user=papercuts sslpassword=" + password + " dbname=papercuts",
 	} {
 		t.Run(dbURL[:10], func(t *testing.T) {
 			c, err := Load(envOf(map[string]string{EnvDatabaseURL: dbURL, EnvEmbeddingAPIKey: apiKey}), ScopeFull)
