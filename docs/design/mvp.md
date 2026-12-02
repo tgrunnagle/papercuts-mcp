@@ -194,6 +194,12 @@ The report's `severity` is stored as the initial value in `papercut_metadata` (�
 
 Addendums are immutable, timestamped entries attached to a papercut.
 
+**Order.** A papercut's addendums are ordered by `id`, never by `created_at`. Every addendum write
+holds the papercut's metadata row lock (§4.5) from before its insert until it commits, so `id`
+order is commit order for each papercut. `created_at` is the transaction's start time; a writer
+that started earlier can insert later, and the two addendums a `reopen: true` call writes share one
+`created_at`. "Newest first" is `ORDER BY id DESC`, and "latest" means the highest `id`.
+
 | Kind | Body | Effect on `papercut_search` |
 |------|------|-----------------------------|
 | `note` | required | `search_tsv` |
@@ -456,9 +462,9 @@ same transaction as each write.
 
 | Field | Derived from |
 |-------|--------------|
-| `current_workaround` | The body of the latest `workaround` addendum, or else the report's `workaround`. |
+| `current_workaround` | The body of the `workaround` addendum with the highest `id` (§4.2), or else the report's `workaround`. |
 | `occurrence_count` | 1 (the report) plus the number of `occurrence` addendums. |
-| `last_seen_at` | The time of the report or of the latest occurrence. |
+| `last_seen_at` | The greatest `created_at` among the report and its `occurrence` addendums. A live write sets it to `GREATEST(last_seen_at, created_at)`, so it matches what `reindex` computes. |
 | `search_tsv` | Title (weight A), description (B), current workaround (C), and `note` and `workaround` addendum bodies (D). |
 | `embedding`, `embedding_model`, `embedding_version`, `embedded_version` | See §6. The embedding is **stale** when `embedded_version` differs from `embedding_version`. |
 
@@ -533,7 +539,7 @@ CREATE TABLE papercut_search (
 CREATE INDEX papercuts_context_idx     ON papercuts USING gin (context jsonb_path_ops);
 CREATE INDEX papercuts_repo_idx        ON papercuts ((context->>'repo_name'), created_at DESC);
 CREATE INDEX papercuts_title_trgm_idx  ON papercuts USING gin (title gin_trgm_ops);
-CREATE INDEX addendums_papercut_idx    ON addendums (papercut_id, created_at);
+CREATE INDEX addendums_papercut_idx    ON addendums (papercut_id, id);
 CREATE INDEX addendums_context_idx     ON addendums USING gin (context jsonb_path_ops);
 CREATE INDEX addendums_repo_idx        ON addendums ((context->>'repo_name'), papercut_id);
 -- Metadata: state filters and fix-planning views
@@ -840,7 +846,7 @@ v1 the only one is `maintenance` (§6.4).
 | Tool | Input | Output |
 |------|-------|--------|
 | `papercuts_search` | `query?`, `state?` (`active` default \| `inactive` \| `any`), `resolution?`, `context_filter?`, `context_prefer?`, `severity_min?`, `seen_since?`, `resolved_since?`, `sort?` (browse mode only), `limit?` (default 10, max 50), `cursor?` (browse mode only); combinations as in §7.3 | `results[]` of summaries, `next_cursor?`, `degraded?` |
-| `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (per papercut, newest first; default 20, max 200 with one id and 50 with several; a larger value is an `isError`), `addendum_kinds?` (any of `note`, `workaround`, `occurrence`, `state_change`; default all), `addendum_before?` (an addendum id; only with one id; returns addendums older than it) | full papercuts: report, metadata (with `duplicate_root?`), projection values, `addendums[]` (including `state_change` entries), and per papercut `addendum_counts` (total per kind, ignoring `addendum_kinds`) and `addendums_truncated` (more addendums matching `addendum_kinds` exist; page with `addendum_before` set to the oldest one returned) |
+| `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (per papercut, newest first by `id`, §4.2; default 20, max 200 with one id and 50 with several; a larger value is an `isError`), `addendum_kinds?` (any of `note`, `workaround`, `occurrence`, `state_change`; default all), `addendum_before?` (an addendum id of the requested papercut, else an `isError`; only with one id; returns addendums with `id < addendum_before`) | full papercuts: report, metadata (with `duplicate_root?`), projection values, `addendums[]` (including `state_change` entries), and per papercut `addendum_counts` (total per kind, ignoring `addendum_kinds`) and `addendums_truncated` (more addendums matching `addendum_kinds` exist; page with `addendum_before` set to the oldest one returned) |
 | `papercuts_report` | `title`, `description`, `workaround?`, `severity?`, `context?`, `confirm_new?` | `status: "created" \| "possible_duplicates"`, `papercut?`, `candidates?` (each with `match_kind`), `redacted?` |
 | `papercuts_record_occurrence` | `id`, `body?`, `context?`, `reopen?` (required to record on an inactive papercut) | updated summary |
 | `papercuts_add_addendum` | `id`, `kind: "note" \| "workaround"`, `body`, `context?` | the addendum plus the updated summary |
@@ -1145,7 +1151,8 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   annotations; summaries with `workaround_truncated` and without full contexts; on `get`, the
   `addendum_limit` caps (200 with one id, 50 with several, `isError` above), the `addendum_kinds`
   filter, `addendum_counts` ignoring that filter, and `addendums_truncated` with paging through
-  `addendum_before`; E2E tests.
+  `addendum_before`, including a page boundary between the two addendums a `reopen: true` call
+  writes; E2E tests.
 - **4.3 Write tools: `papercuts_report`, `papercuts_record_occurrence`, `papercuts_add_addendum`.**
   ← 1.6, 1.7, 3.4, 4.1. AC: §8.3; `possible_duplicates` flow, including the regression flow through
   `reopen: true`; `redacted` in responses; `isError` results for rule violations; E2E tests.
