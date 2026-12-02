@@ -5,21 +5,19 @@ package redact
 // before validation, the duplicate check, embedding, logging, and the write
 // (docs/design/mvp.md § 4.4, "Order").
 //
-// The zero Redactor is disabled.
+// The zero Redactor redacts, so a Redactor that wiring forgot to build with
+// New fails closed.
 type Redactor struct {
-	enabled bool
+	disabled bool
 }
 
 // New returns a Redactor; enabled is the PAPERCUTS_REDACT setting.
-func New(enabled bool) Redactor { return Redactor{enabled: enabled} }
-
-// Enabled reports whether redaction is on.
-func (r Redactor) Enabled() bool { return r.enabled }
+func New(enabled bool) Redactor { return Redactor{disabled: !enabled} }
 
 // Text redacts one free-text field. When disabled it returns s unchanged and
 // no kinds.
 func (r Redactor) Text(s string, mode Mode) (string, []Kind) {
-	if !r.enabled {
+	if r.disabled {
 		return s, []Kind{}
 	}
 	return Text(s, mode)
@@ -28,7 +26,7 @@ func (r Redactor) Text(s string, mode Mode) (string, []Kind) {
 // Context redacts one context object. When disabled it returns obj itself and
 // no kinds.
 func (r Redactor) Context(obj map[string]any) (map[string]any, []Kind) {
-	if !r.enabled {
+	if r.disabled {
 		return obj, []Kind{}
 	}
 	return Context(obj)

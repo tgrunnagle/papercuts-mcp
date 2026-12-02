@@ -84,6 +84,8 @@ func replaceAll(v any, ks *kindSet) any {
 	return placeholder(KindSecret)
 }
 
+// isNumber lists the same number types as papercuts.isScalar
+// (internal/papercuts/context.go); keep the two in step.
 func isNumber(v any) bool {
 	switch v.(type) {
 	case json.Number, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:

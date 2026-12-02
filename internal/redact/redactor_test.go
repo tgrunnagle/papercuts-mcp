@@ -40,9 +40,6 @@ func TestRedactorAccumulatesKinds(t *testing.T) {
 
 func TestRedactorDisabled(t *testing.T) {
 	r := New(false)
-	if r.Enabled() {
-		t.Fatal("New(false).Enabled() = true")
-	}
 	var acc KindSet
 	for _, s := range []string{"PGPASSWORD=hunter2", "Authorization: Bearer x", "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"} {
 		for _, mode := range []Mode{SingleLine, MultiLine} {
@@ -62,8 +59,14 @@ func TestRedactorDisabled(t *testing.T) {
 	if l := acc.List(); len(l) != 0 {
 		t.Errorf("disabled kinds = %v", l)
 	}
+}
+
+func TestZeroRedactorRedacts(t *testing.T) {
 	var zero Redactor
-	if s, _ := zero.Text("PGPASSWORD=x", MultiLine); s != "PGPASSWORD=x" {
-		t.Error("the zero Redactor redacts")
+	if s, k := zero.Text("PGPASSWORD=x", MultiLine); s != "PGPASSWORD=[REDACTED:secret]" || len(k) != 1 {
+		t.Errorf("zero Redactor Text = %q, %v; want it to redact", s, k)
+	}
+	if got, _ := zero.Context(map[string]any{"password": "x"}); got["password"] != "[REDACTED:secret]" {
+		t.Errorf("zero Redactor Context = %v; want it to redact", got)
 	}
 }

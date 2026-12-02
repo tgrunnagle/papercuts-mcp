@@ -59,6 +59,12 @@ var bracketSamples = []sample{
 	ml(`cfg "credentials": {"user": "a", "pass": "b"} end`, `cfg "credentials": `+sec+` end`),
 	ml(`"credentials": {"note": "has } and ] inside", "k": [1]} end`, `"credentials": `+sec+` end`),
 	ml(`"credentials": {"user": "a", "pass": "b"`+"\nmore text", `"credentials": `+sec),
+	// In escaped JSON, a string inside the brackets closes at its own escape
+	// level, so the value ends at its close bracket and the tail is kept.
+	ml(`log: {\"credentials\": {\"user\": \"a\"}, \"n\": 1} tail`, `log: {\"credentials\": `+sec+`, \"n\": 1} tail`),
+	ml(`req {\"Authorization\":[\"Bearer x\"], \"url\": \"https://h\"} done`,
+		`req {\"Authorization\":`+auth+`, \"url\": \"https://h\"} done`),
+	ml(`{\"credentials\": {\"note\": \"has } and \\\"q\\\" inside\"}} tail`, `{\"credentials\": `+sec+`} tail`),
 }
 
 var authorizationSamples = []sample{
@@ -108,6 +114,10 @@ var flagSamples = []sample{
 	ml("curl -u 'admin:hunter2' https://x", "curl -u 'admin:"+pw+"' https://x"),
 	ml("dsn postgres://app:s3cr3t@db:5432/app ok", "dsn postgres://app:"+pw+"@db:5432/app ok"),
 	sl("redis://:s3cr3t@cache:6379", "redis://:"+pw+"@cache:6379"),
+	// An unencoded @ inside the password: it runs to the last @ before the
+	// host, so no part of it is left.
+	sl("postgres://admin:p@ssw0rd@db:5432/x", "postgres://admin:"+pw+"@db:5432/x"),
+	sl("dsn postgres://admin:p@ss@w0rd@db/x and a@b", "dsn postgres://admin:"+pw+"@db/x and a@b"),
 }
 
 var keyFormatSamples = []sample{

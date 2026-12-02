@@ -2,6 +2,7 @@ package redact
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -44,7 +45,7 @@ func redactNames(s string, mode Mode, auth bool, ks *kindSet) string {
 		kind = KindAuthorization
 	}
 	var b strings.Builder
-	var noClose closeMemo
+	var quotes quoteIndex
 	last := 0
 	for i := 0; i < len(s); {
 		if n := placeholderLen(s[i:]); n > 0 {
@@ -68,7 +69,7 @@ func redactNames(s string, mode Mode, auth bool, ks *kindSet) string {
 			i = e
 			continue
 		}
-		vs, ve, ok := findValue(s, i, e, mode, auth, &noClose)
+		vs, ve, ok := findValue(s, i, e, mode, auth, &quotes)
 		if !ok {
 			i = e
 			continue
@@ -89,7 +90,7 @@ func redactNames(s string, mode Mode, auth bool, ks *kindSet) string {
 // name, separator, and value-end rules of § 4.4. It returns the span to
 // replace, or ok=false when there is no value or the value is already a
 // placeholder.
-func findValue(s string, ns, ne int, mode Mode, auth bool, noClose *closeMemo) (vs, ve int, ok bool) {
+func findValue(s string, ns, ne int, mode Mode, auth bool, quotes *quoteIndex) (vs, ve int, ok bool) {
 	// A quoted name: a quote (with any backslashes before it) right before
 	// the name, and the same quote at the same escape level right after it.
 	nameStart, after := ns, ne
@@ -182,7 +183,7 @@ func findValue(s string, ns, ne int, mode Mode, auth bool, noClose *closeMemo) (
 	// runs to that string's closing quote and what follows it is kept.
 	if !quotedName && ns > 0 && isQuote(s[ns-1]) {
 		nb := backslashesBefore(s, ns-1, 0)
-		if ce := noClose.closingQuote(s, vs, s[ns-1], nb); ce > vs {
+		if ce := quotes.closingQuote(s, vs, s[ns-1], nb); ce > vs {
 			return vs, ce, true
 		}
 	}
@@ -305,34 +306,66 @@ func closingQuote(s string, i int, q byte, nb int) int {
 	return -1
 }
 
-// closeMemo remembers, per quote character and escape level, the earliest
-// position from which closingQuote found no closing quote. A later search
-// from at or after that position must fail too, so it is skipped; without
-// this, many unclosed strings on one field would make the scan quadratic.
-type closeMemo map[closeKey]int
+// quoteIndex answers closingQuote for the inside-a-quoted-string form without
+// scanning. That form's search fails when no string closes, and failed
+// searches at many escape levels would each scan to the end of the field,
+// making the scan super-linear. The index is built once per field, on first
+// use (one quoteIndex serves one field): for each quote character, the positions preceded by an even number of
+// backslashes, and the positions preceded by exactly n backslashes.
+type quoteIndex struct {
+	built bool
+	even  map[byte][]int
+	exact map[quoteLevel][]int
+}
 
-type closeKey struct {
+type quoteLevel struct {
 	q  byte
 	nb int
 }
 
-func (m *closeMemo) closingQuote(s string, i int, q byte, nb int) int {
-	k := closeKey{q, nb}
-	if from, ok := (*m)[k]; ok && i >= from {
+func (x *quoteIndex) build(s string) {
+	x.built = true
+	x.even = map[byte][]int{}
+	x.exact = map[quoteLevel][]int{}
+	for j := 0; j < len(s); j++ {
+		if !isQuote(s[j]) {
+			continue
+		}
+		c := backslashesBefore(s, j, 0)
+		if c%2 == 0 {
+			x.even[s[j]] = append(x.even[s[j]], j)
+		}
+		if c > 0 {
+			k := quoteLevel{s[j], c}
+			x.exact[k] = append(x.exact[k], j)
+		}
+	}
+}
+
+// closingQuote returns what closingQuote(s, i, q, nb) would. The callers
+// start i right after a quote or a separator, never inside a run of
+// backslashes, so counting each run in full gives the same answer.
+func (x *quoteIndex) closingQuote(s string, i int, q byte, nb int) int {
+	if !x.built {
+		x.build(s)
+	}
+	var pos []int
+	if nb == 0 {
+		pos = x.even[q]
+	} else {
+		pos = x.exact[quoteLevel{q, nb}]
+	}
+	k := sort.SearchInts(pos, i+nb)
+	if k == len(pos) {
 		return -1
 	}
-	j := closingQuote(s, i, q, nb)
-	if j < 0 {
-		if *m == nil {
-			*m = closeMemo{}
-		}
-		(*m)[k] = i
-	}
-	return j
+	return pos[k] - nb
 }
 
 // matchBracket returns the index of the bracket that closes the one at s[i],
-// counting nesting and skipping brackets inside quoted strings, or -1.
+// counting nesting and skipping brackets inside quoted strings, or -1. A
+// string inside closes at its own escape level, so a bracketed value in
+// escaped JSON ({\"user\": \"a\"}) ends at its close bracket.
 func matchBracket(s string, i int) int {
 	depth := 0
 	for j := i; j < len(s); j++ {
@@ -345,17 +378,12 @@ func matchBracket(s string, i int) int {
 				return j
 			}
 		case '"', '\'':
-			k := j + 1
-			for k < len(s) && s[k] != c {
-				if s[k] == '\\' {
-					k++
-				}
-				k++
-			}
-			if k >= len(s) {
+			nb := backslashesBefore(s, j, i)
+			k := closingQuote(s, j+1, c, nb)
+			if k < 0 {
 				return -1
 			}
-			j = k
+			j = k + nb
 		}
 	}
 	return -1
@@ -401,7 +429,7 @@ func onlyIndentBefore(s string, i int) bool {
 	return i == 0 || s[i-1] == '\n'
 }
 
-// isBlockIndicator matches a YAML block scalar header: | or >, with an
+// blockIndicatorRE matches a YAML block scalar header: | or >, with an
 // optional chomping indicator (- or +) and indentation digit in either order.
 var blockIndicatorRE = regexp.MustCompile(`^[|>](?:[-+]?[1-9]?|[1-9][-+])$`)
 
@@ -481,8 +509,10 @@ func userPart(excluded string) string {
 
 var (
 	// scheme://user:PASSWORD@host; group 1 is the password. The user stops
-	// at / and @, which end URL userinfo.
-	urlPasswordRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://` + userPart(`/@`) + `:([^\s@/'"]+)@`)
+	// at / and @, which end URL userinfo. The password runs to the last @
+	// before the next /, whitespace, or quote, so an unencoded @ inside it
+	// (postgres://admin:p@ssw0rd@db) does not leave the rest in the clear.
+	urlPasswordRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://` + userPart(`/@`) + `:([^\s/'"]+)@`)
 	// -u user:PASSWORD or --user user:PASSWORD; the password is the part
 	// after the first colon. A quoted argument's password runs to its
 	// closing quote, spaces included; an unquoted one stops at whitespace.
