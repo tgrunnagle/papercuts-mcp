@@ -60,6 +60,22 @@ func TestDownRollsBackOne(t *testing.T) {
 	}
 }
 
+func TestDownWithNothingApplied(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Empty(t)
+	r := runner(t, pool, createTables(1), migrations.Options{})
+	for _, when := range []string{"on an empty database", "after rolling everything back"} {
+		res, err := r.Down(ctx)
+		if res != nil || err != nil {
+			t.Errorf("down %s = %v, %v; want nil, nil", when, res, err)
+		}
+		up(t, r)
+		if _, err := r.Down(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestConcurrentUpAppliesOnce(t *testing.T) {
 	url := testdb.EmptyURL(t)
 	// Each step sleeps so the two runners overlap; a second application of

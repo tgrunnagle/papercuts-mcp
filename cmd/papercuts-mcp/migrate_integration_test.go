@@ -232,4 +232,33 @@ func TestMigrateDownAndStatusNeedNoEmbeddingConfig(t *testing.T) {
 	}
 }
 
+func TestMigrateDownWithNothingApplied(t *testing.T) {
+	kv := map[string]string{"PAPERCUTS_DATABASE_URL": testdb.EmptyURL(t)}
+	code, stdout, stderr := runWith([]string{"migrate", "down"}, kv)
+	if code != 0 || stdout != "no migration to roll back\n" {
+		t.Errorf("migrate down = %d, stdout %q, stderr %q; want exit 0 and no migration to roll back", code, stdout, stderr)
+	}
+}
+
+func TestMigrateStatusOnNewerSchema(t *testing.T) {
+	kv := map[string]string{"PAPERCUTS_DATABASE_URL": testdb.EmptyURL(t)}
+	useSource(t, fixtureSource("CREATE TABLE t1 (x int);", "CREATE TABLE t2 (x int);"))
+	if code, _, stderr := runWith([]string{"migrate", "up"}, kv); code != 0 {
+		t.Fatalf("migrate up = %d, stderr %q", code, stderr)
+	}
+	useSource(t, fixtureSource("CREATE TABLE t1 (x int);"))
+	code, stdout, stderr := runWith([]string{"migrate", "status"}, kv)
+	if code != 0 {
+		t.Fatalf("migrate status = %d, stderr %q", code, stderr)
+	}
+	for _, want := range []*regexp.Regexp{
+		regexp.MustCompile(`(?m)^0001\s+step1\s+applied$`),
+		regexp.MustCompile(`(?m)^0002\s+\?\s+applied \(not in this binary\)$`),
+	} {
+		if !want.MatchString(stdout) {
+			t.Errorf("migrate status output %q does not match %s", stdout, want)
+		}
+	}
+}
+
 func ptr(s string) *string { return &s }
