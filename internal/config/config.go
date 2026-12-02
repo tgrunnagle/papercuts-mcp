@@ -279,12 +279,15 @@ func (p *parser) httpURL(name, def string) *url.URL {
 	if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && !atAfterHost(v) {
 		return u
 	}
-	// A value with an '@' may carry a password, so the reason does not quote
-	// it, and neither does it quote err, which embeds the input.
-	if strings.Contains(v, "@") {
-		p.fail(name, "must be an http:// or https:// URL; percent-encode any '/', '?', '#', or '@' in its user name or password")
-	} else {
-		p.fail(name, "must be an http:// or https:// URL, got %q", v)
+	// The value can carry credentials, so a reason quotes only its redacted
+	// form, and never err, which embeds the input.
+	switch {
+	case err != nil:
+		p.fail(name, "must be an http:// or https:// URL; the value does not parse")
+	case atAfterHost(v):
+		p.fail(name, "must not contain an '@' after the host; percent-encode any '/', '?', '#', or '@' anywhere in the URL, including its user name, password, path, and query")
+	default:
+		p.fail(name, "must be an http:// or https:// URL with a host, got %q", redactURL(u))
 	}
 	return nil
 }

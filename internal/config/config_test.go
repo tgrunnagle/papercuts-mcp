@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -391,18 +392,87 @@ func TestConfigNeverPrintsSecrets(t *testing.T) {
 
 func TestLoadBaseURLErrorHidesPassword(t *testing.T) {
 	const password = "s3cretPassw0rd"
-	for _, bad := range []string{
-		"ftp://user:" + password + "@proxy/v1",
-		"https://user:" + password + "@",
-		"https://user:12?" + password + "@api.example.com/v1",
-		"https://user:" + password + "@host:bad port/v1",
+	for _, tc := range []struct{ in, want string }{
+		{"ftp://user:" + password + "@proxy/v1", `got "ftp://xxxxx@proxy/v1"`},
+		{"https://user:" + password + "@", `got "https://xxxxx@"`},
+		{"ftp://proxy/v1?key=" + password, `got "ftp://proxy/v1?key=xxxxx"`},
+		{"ftp://host/v1", `got "ftp://host/v1"`},
+		{"https://user:12?" + password + "@api.example.com/v1", "percent-encode"},
+		{"https://api.example.com/v1/@org", "percent-encode"},
+		{"https://user:" + password + "@host:bad port/v1", "does not parse"},
 	} {
-		_, err := Load(envOf(map[string]string{EnvDatabaseURL: "host=db", EnvEmbeddingBaseURL: bad}), ScopeFull)
-		if err == nil {
-			t.Fatalf("Load(%q) succeeded", bad)
+		_, err := Load(envOf(map[string]string{EnvDatabaseURL: "host=db", EnvEmbeddingBaseURL: tc.in}), ScopeFull)
+		var errs Errors
+		if !errors.As(err, &errs) || len(errs) != 1 || errs[0].Var != EnvEmbeddingBaseURL {
+			t.Errorf("Load(%q) = %v, want one %s error", tc.in, err, EnvEmbeddingBaseURL)
+			continue
 		}
-		if strings.Contains(err.Error(), password) {
-			t.Errorf("error reveals a secret: %v", err)
+		if msg := errs[0].Error(); strings.Contains(msg, password) || !strings.Contains(msg, tc.want) {
+			t.Errorf("Load(%q) error = %q, want it to contain %q and not the password", tc.in, msg, tc.want)
+		}
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"https://u:pw@h/v1", "https://xxxxx@h/v1"},
+		{"https://sk-proj-abc123@proxy.example/v1", "https://xxxxx@proxy.example/v1"},
+		{"https://h/v1?key=sk-abc&api-version=1", "https://h/v1?api-version=xxxxx&key=xxxxx"},
+		{"http://[::1]:11434/v1", "http://[::1]:11434/v1"},
+		{"https://h/v1", "https://h/v1"},
+		{"https://u:12#pw@h/v1", redacted},
+		{"https://u:12?pw@h/v1", redacted},
+		{"https://h/v1#frag", redacted},
+		{"https://h/v1?key=a;b", redacted},
+	} {
+		u, err := url.Parse(tc.in)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", tc.in, err)
+		}
+		if got := redactURL(u); got != tc.want {
+			t.Errorf("redactURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if got := redactURL(nil); got != "" {
+		t.Errorf("redactURL(nil) = %q, want \"\"", got)
+	}
+}
+
+func TestEmbeddingFormatting(t *testing.T) {
+	c, err := Load(envOf(map[string]string{
+		EnvDatabaseURL:      "host=db",
+		EnvEmbeddingBaseURL: "https://embed:pw@api.example.com/v1",
+		EnvEmbeddingModel:   "text-embedding-3-small",
+		EnvEmbeddingAPIKey:  "sk-abc",
+	}), ScopeFull)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	e := c.Embedding
+	for _, want := range []string{"base_url=https://xxxxx@api.example.com/v1", "model=text-embedding-3-small", "api_key=[REDACTED]"} {
+		if !strings.Contains(e.String(), want) {
+			t.Errorf("String() = %q, want it to contain %q", e.String(), want)
+		}
+	}
+	if g := e.GoString(); !strings.HasPrefix(g, "config.Embedding{") {
+		t.Errorf("GoString() = %q, want the config.Embedding{ prefix", g)
+	}
+	if k := e.LogValue().Kind(); k != slog.KindGroup {
+		t.Errorf("LogValue().Kind() = %v, want group", k)
+	}
+}
+
+func TestLoadAcceptsEncodedAndUnusualURLs(t *testing.T) {
+	for _, tc := range []struct{ db, base string }{
+		{"postgres://u:pw@[::1]:5432/x", "http://[::1]:11434/v1"},
+		{"postgres://u:pw@h1:5432,h2:5432/x", "https://api.example.com/v1?api-version=1"},
+		{"postgres://db", "https://u:pw@api.example.com/v1"},
+		{"postgres://u:p%40ss%23w%3Fd@db/x", "https://api.example.com/v1/%40org"},
+		{"postgres://u@db/x?application_name=me%40host", "http://ollama:11434/v1"},
+		{"host=db\tdbname=x\nuser=u", "http://ollama:11434/v1"},
+	} {
+		if _, err := Load(envOf(map[string]string{EnvDatabaseURL: tc.db, EnvEmbeddingBaseURL: tc.base}), ScopeFull); err != nil {
+			t.Errorf("Load(%q, %q): %v", tc.db, tc.base, err)
 		}
 	}
 }
@@ -418,6 +488,12 @@ func TestRedactDatabaseURL(t *testing.T) {
 		{"host=db PASSWORD='p w' dbname=x", "host=db PASSWORD=xxxxx dbname=x"},
 		{"host=db\vpassword=pw", "host=db password=xxxxx"},
 		{"host='my db' dbname=x", "host='my db' dbname=x"},
+		{"host=db application_name='a\vb' password=pw", "host=db application_name='a\vb' password=xxxxx"},
+		{"host=db\tdbname=x\nuser=u", "host=db dbname=x user=u"},
+		{"postgres://u:pw@[::1]:5432/x", "postgres://u:xxxxx@[::1]:5432/x"},
+		{"postgres://u:pw@h1:5432,h2:5432/x", "postgres://u:xxxxx@h1:5432,h2:5432/x"},
+		{"postgres://db", "postgres://db"},
+		{"postgres://u:p%40ss@db/x", "postgres://u:xxxxx@db/x"},
 		{"postgres://u@db/x?password=pw;x", redacted},
 		{"postgres://u@db/x?password=pw%zz", redacted},
 		{"postgres://u:12#pw@db/x", redacted},

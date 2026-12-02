@@ -986,14 +986,19 @@ non-zero with a clear message if any are invalid.
 - `PAPERCUTS_PUBLISH_HOST`, when set, is an IP literal. `localhost` is rejected because compose
   rejects it in a port mapping.
 - `PAPERCUTS_DATABASE_URL` is a `postgres://` or `postgresql://` URL or a libpq keyword/value
-  string. Errors never quote it, and logs show it with the password replaced.
+  string. Errors never quote it, and logs show it with the password replaced. A URL must not
+  contain a `#`, a control character, or an `@` after the host, even where pgx would accept one
+  (`?application_name=me@host`): an unencoded `/`, `?`, or `#` in a password produces the same
+  shape, so it is rejected rather than logged. Percent-encode such characters (`%40` for `@`).
 - Booleans (`PAPERCUTS_AUTO_MIGRATE`, `PAPERCUTS_REDACT`, `EMBEDDING_ENABLED`,
   `EMBEDDING_REQUEST_DIMENSIONS`) accept exactly `true` or `false`.
 - `PAPERCUTS_LOG_LEVEL` is `debug`, `info`, `warn`, or `error`; `PAPERCUTS_LOG_FORMAT` is `json` or
   `text`. Logs go to stderr.
 - Each comma-separated `PAPERCUTS_ALLOWED_ORIGINS` entry is `scheme://host` with an optional
   `:port` or `:*`, so a default-port origin such as `https://tools.example` is valid. No path.
-- `EMBEDDING_BASE_URL` is an `http` or `https` URL with a host; `EMBEDDING_MODEL` is non-empty;
+- `EMBEDDING_BASE_URL` is an `http` or `https` URL with a host and no `@` after the host (the same
+  rule as the database URL). Errors and logs show it with the userinfo and query values replaced.
+  `EMBEDDING_MODEL` is non-empty;
   `EMBEDDING_DIMENSIONS` is an integer from 1 to 2000.
 - `EMBEDDING_TIMEOUT` and `EMBEDDING_BACKFILL_INTERVAL` are positive Go durations (`5s`, `1m`).
 - `SEARCH_TRIGRAM_THRESHOLD`, `DEDUP_VECTOR_THRESHOLD`, and `DEDUP_TRIGRAM_THRESHOLD` are numbers in

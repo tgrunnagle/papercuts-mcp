@@ -110,17 +110,34 @@ func listAttrs(attrs []slog.Attr) string {
 	return "{" + strings.Join(parts, " ") + "}"
 }
 
-// redactURL masks the userinfo password, and hides the whole URL when part
-// of a password may sit outside the userinfo.
+// redactURL masks the whole userinfo (a token can be passed as the user
+// name) and every query value (some gateways take keys there), and hides the
+// whole URL when part of a password may sit outside the userinfo or the
+// query does not decode.
 func redactURL(u *url.URL) string {
 	if u == nil {
 		return ""
 	}
-	s := u.Redacted()
-	if atAfterHost(s) || strings.Contains(s, "#") {
+	// Check the shape before rewriting: re-encoding the query would turn a
+	// stray '@' into %40 and hide it from atAfterHost.
+	if s := u.Redacted(); atAfterHost(s) || strings.Contains(s, "#") {
 		return redacted
 	}
-	return s
+	c := *u
+	if c.User != nil {
+		c.User = url.User("xxxxx")
+	}
+	if c.RawQuery != "" {
+		q, err := url.ParseQuery(c.RawQuery)
+		if err != nil {
+			return redacted
+		}
+		for k := range q {
+			q.Set(k, "xxxxx")
+		}
+		c.RawQuery = q.Encode()
+	}
+	return c.String()
 }
 
 // atAfterHost reports whether the URL s has an '@' after its host. An
@@ -283,7 +300,9 @@ func parseKeywordValue(s string) ([][2]string, bool) {
 }
 
 func quoteKeywordValue(v string) string {
-	if v != "" && !strings.ContainsAny(v, " \t\n\r'\\") {
+	if v != "" && !strings.ContainsFunc(v, func(r rune) bool {
+		return r < 0x80 && isSpace(byte(r)) || r == '\'' || r == '\\'
+	}) {
 		return v
 	}
 	r := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
