@@ -339,9 +339,11 @@ that opened it, so Python reprs such as `{'password': 'a b'}` match like JSON do
    credential after it, so an unlisted scheme (`ApiKey abc`, `Bot x`, `SSWS x`) still loses its
    credential. A mid-line value that starts with a known scheme (`Bearer`, `Basic`, `Digest`,
    `token`, `Negotiate`, `AWS4-HMAC-SHA256`) runs to the end of the line, so a header in a log line
-   loses everything after it. The other forms are unchanged, so a quoted `-H` argument keeps the
-   URL after it. A mid-line mention in prose, such as the title
-   `OAuth authorization: callback port 8080 already in use`, loses two words (`callback port`).
+   loses everything after it; in a `title` or search `query` it stops at the two words instead, so
+   the title `authorization: token refresh fails after laptop sleep` loses only `token refresh`.
+   The other forms are unchanged, so a quoted `-H` argument keeps the URL after it. A mid-line
+   mention in prose, such as the title `OAuth authorization: callback port 8080 already in use`,
+   loses two words (`callback port`).
 2. **Assignments to a sensitive name** (`GITHUB_TOKEN=…`, `?access_token=…`, `CLIENT_SECRET: …`,
    `"password": "…"`, `--password …`). Only the value is replaced. In prose, a mid-line
    `name: word` matches too, so `invalid token: signature mismatch` loses `signature`. Losing one
@@ -1094,9 +1096,12 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
   `null` delete in `context_patch`, `--no-password --verbose` keeping `--verbose`, a YAML
   ` # comment` kept, the URL after `-H "Authorization: Bearer x"` and `-H 'Authorization: Bearer x'`
   kept, the title `OAuth authorization: callback port 8080 already in use`, which loses only
-  `callback port`, and the title `GITHUB_TOKEN: not forwarded into devcontainer`, which loses only
-  `not`; also `the secret: rotate it weekly`, which loses only `rotate`. A test that one predicate
-  serves both rules; a test that the fake embedder never receives an unredacted secret, including on
+  `callback port`, the titles `authorization: token refresh fails after laptop sleep` and
+  `Proxy strips Authorization: Bearer header on redirect`, which lose only `token refresh` and
+  `Bearer header`, the same text as a search query, and the title
+  `GITHUB_TOKEN: not forwarded into devcontainer`, which loses only `not`; also
+  `the secret: rotate it weekly`, which loses only `rotate`. A test that one predicate serves both
+  rules; a test that the fake embedder never receives an unredacted secret, including on
   `possible_duplicates`; a test with a secret that pushes a field past its length limit.
 
 ### Epic 2 — Embeddings
