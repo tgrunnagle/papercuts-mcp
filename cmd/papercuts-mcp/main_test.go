@@ -7,7 +7,9 @@ import (
 	"testing"
 )
 
-const testDBURL = "postgres://papercuts@db:5432/papercuts"
+// testDBURL names a database nothing listens for (port 1 on loopback), so
+// commands that connect fail fast with a connection error.
+const testDBURL = "postgres://papercuts@127.0.0.1:1/papercuts"
 
 func lookupOf(kv map[string]string) env {
 	return func(k string) (string, bool) {
@@ -51,8 +53,8 @@ func TestDispatchDefaultsToServe(t *testing.T) {
 			t.Errorf("no args = (%d, %q, %q), serve = (%d, %q, %q)", code0, out0, err0, code1, out1, err1)
 		}
 	}
-	if code, _, stderr := runWith(nil, validEnv()); code != 1 || !strings.Contains(stderr, "serve: not implemented") {
-		t.Errorf("no args = %d, stderr %q; want the serve stub", code, stderr)
+	if code, _, stderr := runWith(nil, validEnv()); code != 1 || !strings.Contains(stderr, "serve: cannot connect to the database") {
+		t.Errorf("no args = %d, stderr %q; want serve's connection error", code, stderr)
 	}
 }
 
@@ -115,10 +117,6 @@ func TestStubCommands(t *testing.T) {
 		args []string
 		name string
 	}{
-		{[]string{"serve"}, "serve"},
-		{[]string{"migrate", "up"}, "migrate"},
-		{[]string{"migrate", "down"}, "migrate"},
-		{[]string{"migrate", "status"}, "migrate"},
 		{[]string{"reembed"}, "reembed"},
 		{[]string{"reembed", "--dims", "1"}, "reembed"},
 		{[]string{"reembed", "--dims", "1536"}, "reembed"},

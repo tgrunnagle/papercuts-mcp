@@ -12,6 +12,7 @@ import (
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/config"
 	"github.com/tgrunnagle/papercuts-mcp/internal/httpserver"
+	"github.com/tgrunnagle/papercuts-mcp/internal/store/migrations"
 )
 
 // version is set at link time with -ldflags "-X main.version=...".
@@ -55,7 +56,7 @@ func run(args []string, lookup env, stdout, stderr io.Writer) int {
 	case "serve":
 		return serve(args, lookup, stderr)
 	case "migrate":
-		return migrate(args, lookup, stderr)
+		return migrate(args, lookup, stdout, stderr)
 	case "reembed":
 		return reembed(args, lookup, stderr)
 	case "reindex":
@@ -80,19 +81,29 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if !ok {
 		return exitError
 	}
+	ctx := context.Background()
 	if n, ok := httpserver.BindNotice(cfg.HTTPAddr, cfg.PublishHost); ok {
-		log.Log(context.Background(), n.Level, n.Message, slog.String("addr", cfg.HTTPAddr))
+		log.Log(ctx, n.Level, n.Message, slog.String("addr", cfg.HTTPAddr))
+	}
+	_, runner, closeAll, err := openRunner(ctx, cfg, migrations.Options{EmbeddingDimensions: cfg.Embedding.Dimensions})
+	if err != nil {
+		return fail(stderr, "serve", err)
+	}
+	defer closeAll()
+	if err := migrateOnStartup(ctx, cfg, runner, log); err != nil {
+		return fail(stderr, "serve", err)
 	}
 	return notImplemented(stderr, "serve")
 }
 
-func migrate(args []string, lookup env, stderr io.Writer) int {
+func migrate(args []string, lookup env, stdout, stderr io.Writer) int {
 	fs := newFlagSet("migrate", stderr)
 	if code, ok := parseFlags(fs, args, 1); !ok {
 		return code
 	}
+	dir := fs.Arg(0)
 	scope := config.ScopeDatabase
-	switch dir := fs.Arg(0); dir {
+	switch dir {
 	case "up":
 		// Migration 0002 creates the vector column from EMBEDDING_DIMENSIONS.
 		scope = config.ScopeFull
@@ -100,10 +111,66 @@ func migrate(args []string, lookup env, stderr io.Writer) int {
 	default:
 		return usageError(stderr, "migrate: want up, down, or status, got %q", dir)
 	}
-	if _, _, ok := setup(scope, lookup, stderr); !ok {
+	cfg, _, ok := setup(scope, lookup, stderr)
+	if !ok {
 		return exitError
 	}
-	return notImplemented(stderr, "migrate")
+	// Only up needs the dimension; down and status register 0002 without
+	// one (docs/design/mvp.md § 6.4).
+	var opts migrations.Options
+	if dir == "up" {
+		opts.EmbeddingDimensions = cfg.Embedding.Dimensions
+	}
+	ctx := context.Background()
+	_, runner, closeAll, err := openRunner(ctx, cfg, opts)
+	if err != nil {
+		return fail(stderr, "migrate "+dir, err)
+	}
+	defer closeAll()
+	switch dir {
+	case "up":
+		results, err := runner.Up(ctx)
+		for _, r := range results {
+			_, _ = fmt.Fprintf(stdout, "applied %s\n", r)
+		}
+		if err != nil {
+			return fail(stderr, "migrate up", err)
+		}
+		if len(results) == 0 {
+			_, _ = fmt.Fprintln(stdout, "no migrations pending")
+		}
+	case "down":
+		r, err := runner.Down(ctx)
+		if err != nil {
+			return fail(stderr, "migrate down", err)
+		}
+		if r == nil {
+			_, _ = fmt.Fprintln(stdout, "no migration to roll back")
+		} else {
+			_, _ = fmt.Fprintf(stdout, "rolled back %s\n", r)
+		}
+	case "status":
+		sts, err := runner.Status(ctx)
+		if err != nil {
+			return fail(stderr, "migrate status", err)
+		}
+		for _, st := range sts {
+			_, _ = fmt.Fprintln(stdout, formatStatus(st))
+		}
+	}
+	return exitOK
+}
+
+// formatStatus prints one migrate status line: version, name, and state.
+func formatStatus(st migrations.Status) string {
+	switch {
+	case st.Unknown:
+		return fmt.Sprintf("%04d  %-20s  applied (not in this binary)", st.Version, "?")
+	case st.Applied:
+		return fmt.Sprintf("%04d  %-20s  applied", st.Version, st.Name)
+	default:
+		return fmt.Sprintf("%04d  %-20s  pending", st.Version, st.Name)
+	}
 }
 
 func reembed(args []string, lookup env, stderr io.Writer) int {
@@ -200,6 +267,12 @@ func usageError(stderr io.Writer, format string, args ...any) int {
 	_, _ = fmt.Fprintf(stderr, "papercuts-mcp: "+format+"\n\n", args...)
 	_, _ = fmt.Fprint(stderr, usage)
 	return exitUsage
+}
+
+// fail prints a runtime error for command name and returns exitError.
+func fail(stderr io.Writer, name string, err error) int {
+	_, _ = fmt.Fprintf(stderr, "papercuts-mcp: %s: %v\n", name, err)
+	return exitError
 }
 
 func notImplemented(stderr io.Writer, name string) int {
