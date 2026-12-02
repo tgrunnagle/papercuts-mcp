@@ -211,6 +211,11 @@ erDiagram
 
 The report's `severity` is stored as the initial value in `papercut_metadata` (§4.5).
 
+Lengths here and in §4.2 and §4.5 are counted in characters (Unicode code points, as Postgres
+`char_length` counts them), not bytes. A `title` or `description` that is empty or whitespace-only
+is rejected; accepted values are stored as given, untrimmed. U+0000 is rejected in every free-text
+field and in every context key and string, because Postgres `text` and `jsonb` cannot store it.
+
 ### 4.2 Addendum (insert-only)
 
 Addendums are immutable, timestamped entries attached to a papercut.
@@ -264,7 +269,14 @@ Validation:
   objects.
 - Keys match `^[A-Za-z0-9_-]{1,64}$`. Dots are not allowed, so dotted paths such as
   `github.pr_url` in docs and filters are unambiguous and always mean nesting.
-- Maximum nesting depth is 5. Maximum serialized size is 16 KB.
+- Maximum nesting depth is 5. Depth counts objects: the top-level object is depth 1, so five
+  nested objects are accepted and a sixth is rejected. Arrays add no depth, since they hold only
+  scalars.
+- Maximum serialized size is 16 KB: 16384 bytes of the compact JSON serialization.
+- A `null` value is rejected in a stored context (in a `context_patch` it deletes a key, §4.5).
+- The rules are checked in this order: object at the top level, keys, value types, depth, size.
+  An error names the rule and the dotted path to the offending key or value (for example
+  `github.pr-url!`).
 
 **Well-known keys.** These are documented in the skills and in the
 `papercuts://reference/context-keys` resource. They are conventions, not enforced:
@@ -297,6 +309,15 @@ B (through an occurrence addendum with `repo_name: B`) is found by filtering on 
 Reports and addendums can't be edited, so the service redacts likely secrets in every free-text
 field (`title`, `description`, `workaround`, addendum `body`, `resolution_note`), every string value
 in any `context`, and every search `query`. Matches are replaced with `[REDACTED:<kind>]`.
+
+**Kinds.** There are exactly eight, and because they are written into the immutable record a kind
+is never renamed: `authorization` (rule 1), `secret` (rule 2 and sensitive context keys),
+`github_token`, `aws_access_key`, `api_key` (`sk-` keys), `slack_token`, `private_key` (rule 3),
+and `password` (rule 4).
+
+**Placeholders are complete values.** A value that already is a `[REDACTED:<kind>]` placeholder is
+never extended or replaced again, so redaction is idempotent: a second pass, such as over a
+`state_change` context that copies an already redacted `resolution_note`, changes nothing.
 
 **Order.** Redaction is the **first** step of every tool call, before validation, the duplicate
 check, embedding, logging, and the write. Raw secrets never reach the embedder, the duplicate-check
@@ -1131,6 +1152,9 @@ Items 0.1, 0.2, and 0.3 landed together as one issue (#11).
 
 ### Epic 1 — Storage
 Items 1.1, 1.2, and 1.3 landed together as one issue (#12).
+Items 1.4 and 1.7 landed together as one issue (#13) as pure packages (`internal/papercuts`,
+`internal/redact`). Item 1.7's embedder test moves to item 3.4, and its service wiring to items 1.6
+(writes) and 3.3 (search queries).
 
 - **1.1 Migration framework.** ← 0.3. AC: goose with embedded migrations and the Postgres session
   locker; `migrate up|down|status`; auto-migrate on `serve`; a `Current` check that `/readyz`

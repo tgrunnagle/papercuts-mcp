@@ -44,6 +44,7 @@ func redactNames(s string, mode Mode, auth bool, ks *kindSet) string {
 		kind = KindAuthorization
 	}
 	var b strings.Builder
+	var noClose closeMemo
 	last := 0
 	for i := 0; i < len(s); {
 		if n := placeholderLen(s[i:]); n > 0 {
@@ -67,7 +68,7 @@ func redactNames(s string, mode Mode, auth bool, ks *kindSet) string {
 			i = e
 			continue
 		}
-		vs, ve, ok := findValue(s, i, e, mode, auth)
+		vs, ve, ok := findValue(s, i, e, mode, auth, &noClose)
 		if !ok {
 			i = e
 			continue
@@ -88,7 +89,7 @@ func redactNames(s string, mode Mode, auth bool, ks *kindSet) string {
 // name, separator, and value-end rules of § 4.4. It returns the span to
 // replace, or ok=false when there is no value or the value is already a
 // placeholder.
-func findValue(s string, ns, ne int, mode Mode, auth bool) (vs, ve int, ok bool) {
+func findValue(s string, ns, ne int, mode Mode, auth bool, noClose *closeMemo) (vs, ve int, ok bool) {
 	// A quoted name: a quote (with any backslashes before it) right before
 	// the name, and the same quote at the same escape level right after it.
 	nameStart, after := ns, ne
@@ -181,7 +182,7 @@ func findValue(s string, ns, ne int, mode Mode, auth bool) (vs, ve int, ok bool)
 	// runs to that string's closing quote and what follows it is kept.
 	if !quotedName && ns > 0 && isQuote(s[ns-1]) {
 		nb := backslashesBefore(s, ns-1, 0)
-		if ce := closingQuote(s, vs, s[ns-1], nb); ce > vs {
+		if ce := noClose.closingQuote(s, vs, s[ns-1], nb); ce > vs {
 			return vs, ce, true
 		}
 	}
@@ -304,6 +305,32 @@ func closingQuote(s string, i int, q byte, nb int) int {
 	return -1
 }
 
+// closeMemo remembers, per quote character and escape level, the earliest
+// position from which closingQuote found no closing quote. A later search
+// from at or after that position must fail too, so it is skipped; without
+// this, many unclosed strings on one field would make the scan quadratic.
+type closeMemo map[closeKey]int
+
+type closeKey struct {
+	q  byte
+	nb int
+}
+
+func (m *closeMemo) closingQuote(s string, i int, q byte, nb int) int {
+	k := closeKey{q, nb}
+	if from, ok := (*m)[k]; ok && i >= from {
+		return -1
+	}
+	j := closingQuote(s, i, q, nb)
+	if j < 0 {
+		if *m == nil {
+			*m = closeMemo{}
+		}
+		(*m)[k] = i
+	}
+	return j
+}
+
 // matchBracket returns the index of the bracket that closes the one at s[i],
 // counting nesting and skipping brackets inside quoted strings, or -1.
 func matchBracket(s string, i int) int {
@@ -355,18 +382,23 @@ func lineEnd(s string, i int) int {
 // header markers.
 var linePrefixes = []string{"- ", "export ", "> ", "< "}
 
+// atLineStart reports whether s[i] begins a line, after optional indentation
+// and one of linePrefixes. It looks back only as far as that prefix and the
+// indentation, so a long line with many names stays linear.
 func atLineStart(s string, i int) bool {
-	pre := s[lineStart(s, i):i]
-	pre = strings.TrimLeft(pre, " \t")
-	if pre == "" {
-		return true
-	}
 	for _, p := range linePrefixes {
-		if pre == p {
-			return true
+		if strings.HasSuffix(s[:i], p) {
+			return onlyIndentBefore(s, i-len(p))
 		}
 	}
-	return false
+	return onlyIndentBefore(s, i)
+}
+
+func onlyIndentBefore(s string, i int) bool {
+	for i > 0 && isSpace(s[i-1]) {
+		i--
+	}
+	return i == 0 || s[i-1] == '\n'
 }
 
 // isBlockIndicator matches a YAML block scalar header: | or >, with an
