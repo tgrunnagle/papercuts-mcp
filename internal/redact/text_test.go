@@ -83,6 +83,10 @@ var lineStartSamples = []sample{
 }
 
 var flagSamples = []sample{
+	// A sensitive assignment inside a -u argument: rule 2 redacts it, and
+	// rule 4 must not then split that placeholder at its colon.
+	sl("curl -u password=x https://h", "curl -u password="+sec+" https://h", KindSecret),
+	sl("curl --user=token:abc https://h", "curl --user=token:"+sec+" https://h", KindSecret),
 	ml("mysql --password hunter2 --verbose", "mysql --password "+sec+" --verbose", KindSecret),
 	ml("--password hunter2 at line start", "--password "+sec+" at line start"),
 	ml("mysql --password=hunter2 -v", "mysql --password="+sec+" -v"),
