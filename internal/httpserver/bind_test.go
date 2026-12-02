@@ -32,6 +32,9 @@ func TestBindNotice(t *testing.T) {
 		{"192.168.1.5:8080", netip.MustParseAddr("0.0.0.0"), warn},
 		{"myhost:8080", netip.MustParseAddr("0.0.0.0"), warn},
 		{"0.0.0.0:8080", netip.MustParseAddr("192.168.1.5"), warn},
+		// An address SplitHostPort rejects is not treated as loopback.
+		{"8080", unset, warn},
+		{"8080", netip.MustParseAddr("127.0.0.1"), info},
 
 		{"0.0.0.0:8080", netip.MustParseAddr("127.0.0.1"), info},
 		{"0.0.0.0:8080", netip.MustParseAddr("::1"), info},

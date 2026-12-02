@@ -8,7 +8,8 @@ import (
 )
 
 // newLogger builds the process logger from PAPERCUTS_LOG_LEVEL and
-// PAPERCUTS_LOG_FORMAT. main passes stderr as w.
+// PAPERCUTS_LOG_FORMAT, writing to w, which is the process stderr outside
+// tests.
 func newLogger(w io.Writer, cfg *config.Config) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
 	if cfg.LogFormat == config.LogFormatText {

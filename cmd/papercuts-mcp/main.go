@@ -63,14 +63,7 @@ func run(args []string, lookup env, stdout, stderr io.Writer) int {
 	case "healthcheck":
 		return simple("healthcheck", config.ScopeBase, args, lookup, stderr)
 	case "version":
-		if code, ok := parseFlags(newFlagSet("version", stderr), args, 0); !ok {
-			return code
-		}
-		if _, _, code, ok := setup(config.ScopeBase, lookup, stderr); !ok {
-			return code
-		}
-		_, _ = fmt.Fprintf(stdout, "papercuts-mcp %s\n", version)
-		return exitOK
+		return printVersion(args, lookup, stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		_, _ = fmt.Fprint(stdout, usage)
 		return exitOK
@@ -83,9 +76,9 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if code, ok := parseFlags(newFlagSet("serve", stderr), args, 0); !ok {
 		return code
 	}
-	cfg, log, code, ok := setup(config.ScopeFull, lookup, stderr)
+	cfg, log, ok := setup(config.ScopeFull, lookup, stderr)
 	if !ok {
-		return code
+		return exitError
 	}
 	if n, ok := httpserver.BindNotice(cfg.HTTPAddr, cfg.PublishHost); ok {
 		log.Log(context.Background(), n.Level, n.Message, slog.String("addr", cfg.HTTPAddr))
@@ -107,8 +100,8 @@ func migrate(args []string, lookup env, stderr io.Writer) int {
 	default:
 		return usageError(stderr, "migrate: want up, down, or status, got %q", dir)
 	}
-	if _, _, code, ok := setup(scope, lookup, stderr); !ok {
-		return code
+	if _, _, ok := setup(scope, lookup, stderr); !ok {
+		return exitError
 	}
 	return notImplemented(stderr, "migrate")
 }
@@ -122,10 +115,23 @@ func reembed(args []string, lookup env, stderr io.Writer) int {
 	if isSet(fs, "dims") && (*dims < 1 || *dims > config.MaxEmbeddingDimensions) {
 		return usageError(stderr, "reembed: --dims must be from 1 to %d, got %d", config.MaxEmbeddingDimensions, *dims)
 	}
-	if _, _, code, ok := setup(config.ScopeFull, lookup, stderr); !ok {
-		return code
+	if _, _, ok := setup(config.ScopeFull, lookup, stderr); !ok {
+		return exitError
 	}
 	return notImplemented(stderr, "reembed")
+}
+
+// printVersion validates the base configuration, like every subcommand, and
+// prints the version.
+func printVersion(args []string, lookup env, stdout, stderr io.Writer) int {
+	if code, ok := parseFlags(newFlagSet("version", stderr), args, 0); !ok {
+		return code
+	}
+	if _, _, ok := setup(config.ScopeBase, lookup, stderr); !ok {
+		return exitError
+	}
+	_, _ = fmt.Fprintf(stdout, "papercuts-mcp %s\n", version)
+	return exitOK
 }
 
 // simple runs a command that takes no arguments.
@@ -133,16 +139,16 @@ func simple(name string, scope config.Scope, args []string, lookup env, stderr i
 	if code, ok := parseFlags(newFlagSet(name, stderr), args, 0); !ok {
 		return code
 	}
-	if _, _, code, ok := setup(scope, lookup, stderr); !ok {
-		return code
+	if _, _, ok := setup(scope, lookup, stderr); !ok {
+		return exitError
 	}
 	return notImplemented(stderr, name)
 }
 
 // setup loads the configuration for scope and builds the logger. On a
 // configuration error it prints one line per invalid variable and returns
-// ok false with exit code 1.
-func setup(scope config.Scope, lookup env, stderr io.Writer) (*config.Config, *slog.Logger, int, bool) {
+// ok false; the caller exits with exitError.
+func setup(scope config.Scope, lookup env, stderr io.Writer) (cfg *config.Config, log *slog.Logger, ok bool) {
 	cfg, err := config.Load(lookup, scope)
 	if err != nil {
 		var errs config.Errors
@@ -153,9 +159,9 @@ func setup(scope config.Scope, lookup env, stderr io.Writer) (*config.Config, *s
 		} else {
 			_, _ = fmt.Fprintf(stderr, "papercuts-mcp: invalid configuration: %v\n", err)
 		}
-		return nil, nil, exitError, false
+		return nil, nil, false
 	}
-	return cfg, newLogger(stderr, cfg), exitOK, true
+	return cfg, newLogger(stderr, cfg), true
 }
 
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {

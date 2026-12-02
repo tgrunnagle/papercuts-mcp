@@ -71,6 +71,20 @@ func stripTimes(s string) string {
 	return strings.Join(out, "\n")
 }
 
+func TestHelp(t *testing.T) {
+	for _, arg := range []string{"help", "-h", "-help", "--help"} {
+		code, stdout, stderr := runWith([]string{arg}, nil)
+		if code != 0 || !strings.HasPrefix(stdout, "usage: papercuts-mcp") || stderr != "" {
+			t.Errorf("%s = %d, stdout %q, stderr %q; want exit 0 with usage on stdout", arg, code, stdout, stderr)
+		}
+	}
+	// A subcommand's -h prints its flags on stderr and exits 0.
+	code, stdout, stderr := runWith([]string{"reembed", "-h"}, nil)
+	if code != 0 || stdout != "" || !strings.Contains(stderr, "-dims") {
+		t.Errorf("reembed -h = %d, stdout %q, stderr %q; want exit 0 listing -dims", code, stdout, stderr)
+	}
+}
+
 func TestDispatchUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"frobnicate"},
@@ -106,7 +120,9 @@ func TestStubCommands(t *testing.T) {
 		{[]string{"migrate", "down"}, "migrate"},
 		{[]string{"migrate", "status"}, "migrate"},
 		{[]string{"reembed"}, "reembed"},
+		{[]string{"reembed", "--dims", "1"}, "reembed"},
 		{[]string{"reembed", "--dims", "1536"}, "reembed"},
+		{[]string{"reembed", "--dims", "2000"}, "reembed"},
 		{[]string{"reindex"}, "reindex"},
 		{[]string{"healthcheck"}, "healthcheck"},
 	}
@@ -163,8 +179,15 @@ func TestServeBindNotice(t *testing.T) {
 		t.Errorf("got %d warn lines, want 1: %q", n, stderr)
 	}
 
+	// A non-loopback bind published only on loopback logs one INFO notice.
+	kv["PAPERCUTS_PUBLISH_HOST"] = "127.0.0.1"
+	_, _, stderr = runWith([]string{"serve"}, kv)
+	if strings.Contains(stderr, `"level":"WARN"`) || strings.Count(stderr, `"level":"INFO"`) != 1 {
+		t.Errorf("want one INFO line and no WARN: %q", stderr)
+	}
+
 	_, _, stderr = runWith([]string{"serve"}, validEnv())
-	if strings.Contains(stderr, `"level":"WARN"`) {
-		t.Errorf("loopback bind warned: %q", stderr)
+	if strings.Contains(stderr, `"level":"WARN"`) || strings.Contains(stderr, `"level":"INFO"`) {
+		t.Errorf("loopback bind logged a notice: %q", stderr)
 	}
 }
