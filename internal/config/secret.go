@@ -119,8 +119,13 @@ func redactURL(u *url.URL) string {
 		return ""
 	}
 	// Check the shape before rewriting: re-encoding the query would turn a
-	// stray '@' into %40 and hide it from atAfterHost.
-	if s := u.Redacted(); atAfterHost(s) || strings.Contains(s, "#") {
+	// stray '@' into %40 and hide it from atAfterHost. An opaque URL (a
+	// scheme without "//", such as "https:user:pw@host" or "user:pw@host")
+	// and any '@' outside a parsed userinfo carry credentials Redacted does
+	// not mask.
+	s := u.Redacted()
+	if u.Opaque != "" || (u.User == nil && strings.Contains(s, "@")) ||
+		atAfterHost(s) || strings.Contains(s, "#") {
 		return redacted
 	}
 	c := *u

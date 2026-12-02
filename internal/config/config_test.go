@@ -400,6 +400,10 @@ func TestLoadBaseURLErrorHidesPassword(t *testing.T) {
 		{"https://user:12?" + password + "@api.example.com/v1", "percent-encode"},
 		{"https://api.example.com/v1/@org", "percent-encode"},
 		{"https://user:" + password + "@host:bad port/v1", "does not parse"},
+		{"https:user:" + password + "@api.example.com", `got "[REDACTED]"`},
+		{"admin:" + password + "@gateway.example.com", `got "[REDACTED]"`},
+		{password + "@gateway.example.com/v1", `got "[REDACTED]"`},
+		{"https:" + password, `got "[REDACTED]"`},
 	} {
 		_, err := Load(envOf(map[string]string{EnvDatabaseURL: "host=db", EnvEmbeddingBaseURL: tc.in}), ScopeFull)
 		var errs Errors
@@ -424,6 +428,10 @@ func TestRedactURL(t *testing.T) {
 		{"https://u:12?pw@h/v1", redacted},
 		{"https://h/v1#frag", redacted},
 		{"https://h/v1?key=a;b", redacted},
+		{"https:user:pw@host", redacted},
+		{"user:pw@host", redacted},
+		{"sk-abc@host/v1", redacted},
+		{"https:sk-abc", redacted},
 	} {
 		u, err := url.Parse(tc.in)
 		if err != nil {
