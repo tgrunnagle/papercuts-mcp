@@ -123,12 +123,17 @@ var flagSamples = []sample{
 	// host, so no part of it is left.
 	sl("postgres://admin:p@ssw0rd@db:5432/x", "postgres://admin:"+pw+"@db:5432/x"),
 	sl("dsn postgres://admin:p@ss@w0rd@db/x and a@b", "dsn postgres://admin:"+pw+"@db/x and a@b"),
-	// An @ in the query or fragment keeps the host; a password holding ? or
-	// # itself still goes whole.
-	sl("https://u:pw@host?q=me@example.com rest", "https://u:"+pw+"@host?q=me@example.com rest"),
-	sl("https://u:pw@host#frag@x rest", "https://u:"+pw+"@host#frag@x rest"),
-	sl("https://u:pw@host:5432?sslmode=require&x=a@b", "https://u:"+pw+"@host:5432?sslmode=require&x=a@b"),
+	// A password holding @ before ? or # goes whole.
+	sl("postgres://admin:p@ss#w0rd@db/x", "postgres://admin:"+pw+"@db/x"),
+	sl("postgres://admin:p@ss?w0rd@db/x", "postgres://admin:"+pw+"@db/x"),
+	sl("https://u:a@b#c@host/x", "https://u:"+pw+"@host/x"),
 	sl("https://u:p?ss#w@host/x", "https://u:"+pw+"@host/x"),
+	// An @ in the query or fragment reads the same as one in the password,
+	// so the host and query up to it go too: over-redacted, never leaked.
+	sl("https://u:pw@host?q=me@example.com rest", "https://u:"+pw+"@example.com rest"),
+	sl("https://u:pw@host#frag@x rest", "https://u:"+pw+"@x rest"),
+	sl("https://u:pw@host:5432?sslmode=require&x=a@b", "https://u:"+pw+"@b"),
+	sl("https://u:pw@host/p?q=me@example.com", "https://u:"+pw+"@host/p?q=me@example.com"),
 }
 
 var keyFormatSamples = []sample{

@@ -517,15 +517,15 @@ func userPart(excluded string) string {
 }
 
 var (
-	// scheme://user:PASSWORD@host; the password is group 1 or 2. The user
-	// stops at / and @, which end URL userinfo. The password runs to the last
-	// @ before the next /, ?, #, whitespace, or quote, so an unencoded @
-	// inside it (postgres://admin:p@ssw0rd@db) leaves nothing in the clear,
-	// and an @ in the query (host?q=me@example.com) keeps the host. Only a
-	// password holding ? or # itself falls back to the last @ before /,
-	// whitespace, or a quote, which may take the host too but never leaks.
+	// scheme://user:PASSWORD@host; the password is group 1. The user stops
+	// at / and @, which end URL userinfo. The password runs to the last @
+	// before the next /, whitespace, or quote, so an unencoded @ inside it
+	// (postgres://admin:p@ss#w0rd@db) leaves nothing in the clear. An @ in
+	// a query or fragment before the next / (host?q=me@example.com) cannot
+	// be told apart from one in the password, so it takes the host and
+	// query up to that @ too: that over-redacts, but never leaks.
 	urlPasswordRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://` + userPart(`/@`) +
-		`:(?:([^\s/?#'"]+)@|([^\s/'"]+)@)`)
+		`:([^\s/'"]+)@`)
 	// -u user:PASSWORD or --user user:PASSWORD; the password is the part
 	// after the first colon. A quoted argument's password runs to its
 	// closing quote, spaces included; an unquoted one stops at whitespace.
