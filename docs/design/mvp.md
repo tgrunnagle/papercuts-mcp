@@ -104,7 +104,10 @@ internal/skills/          embedded skill markdown + templating
 internal/httpserver/      mux, /mcp, /healthz, /readyz, origin middleware, shutdown
 deploy/                   Dockerfile, docker-compose.yml
 .github/                  CI workflow (ci.yml), Dependabot config
-Makefile                  build, test, lint, fmt; pins golangci-lint
+scripts/                  shell scripts the Taskfile runs through Git Bash or bash (check-prereqs.sh)
+Taskfile.yml              setup, build, test, test:integration, lint, fmt, verify; pins golangci-lint
+AGENTS.md                 targets, prerequisites, and the verification a change owes
+CLAUDE.md                 imports AGENTS.md for Claude Code
 ```
 
 ### 3.2 Process and binary
@@ -973,7 +976,7 @@ before it starts work, so the skill runs two and merges them:
 
 1. **Repo browse.** When the repo is known: browse mode with
    `context_filter: {"repo_name": …}`, `sort=occurrences`, `limit=5`. This surfaces the repo's
-   most-hit gotchas (for example, "the Makefile needs Docker running"), which the task's wording
+   most-hit gotchas (for example, "the integration tests need Docker running"), which the task's wording
    wouldn't match. Skipped when there is no repo, since an unfiltered browse is mostly noise.
 2. **Task query.** When the agent has a task description: query mode with the task, a few key
    terms from it (tools, commands, paths), and `context_prefer: {"repo_name": …}`, default limit.
@@ -1116,7 +1119,7 @@ non-zero with a clear message if any are invalid.
 - **Store and search integration:** testcontainers-go with the fake embedder and the same pinned
   postgres image as production. The helper is `internal/testdb`: one container per test package,
   a separate database per call, migrated with the production runner. Integration tests and the
-  helper carry the `integration` build tag and run with `make test-integration`; `make test` stays
+  helper carry the `integration` build tag and run with `task test:integration`; `task test` stays
   unit-only and needs no Docker. Without a reachable Docker daemon the helper fails the test
   rather than skipping it. The image reference is a constant in `internal/testdb` for now; once
   `deploy/docker-compose.yml` exists the helper reads it from there, so a Dependabot bump updates
@@ -1134,7 +1137,7 @@ non-zero with a clear message if any are invalid.
   and the model pull are skipped) and `EMBEDDING_ENABLED=false`, wait for `/readyz`, run one MCP
   `tools/list`.
 - **CI (GitHub Actions):** `gofmt`/`golangci-lint` (with the `integration` tag, so the integration
-  tests are linted too), `make test`, `make test-integration`, Docker build. To keep CI cheap,
+  tests are linted too), `task test`, `task test:integration`, Docker build. To keep CI cheap,
   draft pull requests run nothing; the checks run when a PR is ready for review and on pushes to
   `main`. The integration suite runs on pull requests; the slower Docker build and smoke test run
   on pushes to `main` only.
@@ -1149,7 +1152,7 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 ### Epic 0 — Project foundation
 Items 0.1, 0.2, and 0.3 landed together as one issue (#11).
 
-- **0.1 Repo layout, Makefile, lint, CI.** AC: the §3.1 directory skeleton; `make build test lint`;
+- **0.1 Repo layout, Taskfile, lint, CI.** AC: the §3.1 directory skeleton; `task build test lint`;
   a GitHub Actions workflow running lint and unit tests. The Docker build job lands with the
   Dockerfile (6.1).
 - **0.2 Config and logging.** ← 0.1. AC: every §9 variable parsed and validated, with typed errors;
@@ -1173,7 +1176,7 @@ Items 1.4 and 1.7 landed together as one issue (#13) as pure packages (`internal
   metadata CHECK constraints; down migration; integration tests proving that updates to
   `papercuts` and `addendums` fail and that invalid metadata states are rejected.
 - **1.3 Integration test harness.** ← 1.1. AC: testcontainers helper (`internal/testdb`) giving
-  each test package a fresh migrated DB; `integration` build tag and `make test-integration`; runs
+  each test package a fresh migrated DB; `integration` build tag and `task test:integration`; runs
   in CI.
 - **1.4 Domain types and validation.** ← 0.1. AC: §4 types; context validation (keys, depth, size,
   value types); field length rules; table-driven tests.

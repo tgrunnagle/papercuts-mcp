@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Every job installs this Task version and runs the same Taskfile.yml
+  # targets a developer runs locally.
+  TASK_VERSION: 3.55.0
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -30,11 +35,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          # The Makefile holds the golangci-lint pin.
+          # Taskfile.yml holds the golangci-lint pin.
           cache-dependency-path: |
             go.sum
-            Makefile
-      - run: make lint
+            Taskfile.yml
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+      - run: task lint
 
   test:
     if: github.event_name == 'push' || !github.event.pull_request.draft
@@ -47,7 +55,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: make build test
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+      - run: task build test
 
   integration:
     if: github.event_name == 'push' || !github.event.pull_request.draft
@@ -60,6 +71,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
       # testcontainers-go starts the pinned postgres image on the runner's
       # Docker daemon; without one the suite fails rather than skips.
-      - run: make test-integration
+      - run: task test:integration

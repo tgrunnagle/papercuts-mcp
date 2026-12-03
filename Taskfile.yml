@@ -1,0 +1,97 @@
+# Build, test, and lint targets: run `task --list` to see them, and see
+# AGENTS.md for prerequisites and the verification a change owes.
+#
+# Task runs each command through its built-in POSIX shell interpreter, so the
+# same targets work on macOS, Linux, and Windows. Keep commands to one-liners;
+# anything longer goes in scripts/*.sh and runs through {{.BASH}}.
+version: '3'
+
+vars:
+  # golangci-lint is pinned here and nowhere else: CI runs `task lint`.
+  # It is built from source with the toolchain go.mod selects, because a
+  # golangci-lint built with an older Go refuses to lint a newer module.
+  # It is installed under bin/tools in a directory named for both versions,
+  # so a change to either builds a fresh one, and `task lint` runs that binary
+  # rather than `go run pkg@version`, which needs the module proxy every time.
+  GOLANGCI_LINT_VERSION: v2.15.0
+  GOVERSION:
+    sh: go env GOVERSION 2>/dev/null || true
+  GOLANGCI_LINT_DIR: '{{.ROOT_DIR}}/bin/tools/golangci-lint-{{.GOLANGCI_LINT_VERSION}}-{{.GOVERSION}}'
+  GOLANGCI_LINT: '{{.GOLANGCI_LINT_DIR}}/golangci-lint{{exeExt}}'
+
+  BINARY: bin/papercuts-mcp{{exeExt}}
+
+  # The bash that runs scripts/*.sh. On Windows a bare `bash` usually resolves
+  # to the WSL launcher in System32, which would run the script against WSL's
+  # tools, so use the bash.exe of the Git for Windows install that provides
+  # `git` (git --exec-path is <git root>/mingw64/libexec/git-core).
+  GIT_EXEC_PATH:
+    sh: git --exec-path 2>/dev/null || true
+  BASH: '{{if eq OS "windows"}}{{if .GIT_EXEC_PATH}}{{.GIT_EXEC_PATH | dir | dir | dir}}/bin/bash.exe{{end}}{{else}}bash{{end}}'
+
+tasks:
+  default:
+    cmds:
+      - task --list
+    silent: true
+
+  setup:
+    desc: Check prerequisites, download Go modules, and pre-build the pinned golangci-lint
+    preconditions:
+      - sh: '{{if eq OS "windows"}}test -f "{{.BASH}}"{{else}}command -v bash{{end}}'
+        msg: '{{if eq OS "windows"}}Git for Windows is required to run scripts: install it from https://git-scm.com/download/win and make sure `git` is on PATH.{{else}}bash is required to run scripts.{{end}}'
+    cmds:
+      - '"{{.BASH}}" scripts/check-prereqs.sh'
+      - go mod download
+      - task: golangci-lint
+
+  build:
+    desc: Build bin/papercuts-mcp, stamped with the git describe version
+    vars:
+      VERSION:
+        sh: git describe --tags --always --dirty 2>/dev/null || echo dev
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go build -trimpath -ldflags "-X main.version={{.VERSION}}" -o {{.BINARY}} ./cmd/papercuts-mcp
+
+  test:
+    desc: Run the unit tests (no Docker needed)
+    cmds:
+      - go test ./...
+
+  # Integration tests (the integration build tag) need a reachable Docker
+  # daemon and fail without one. -count=1 bypasses the test cache, so every run
+  # starts the container; the timeout fits inside CI's 20-minute job.
+  test:integration:
+    desc: Run the unit and integration tests (needs a reachable Docker daemon)
+    cmds:
+      - go test -count=1 -timeout 15m -tags integration ./...
+
+  lint:
+    desc: Run the pinned golangci-lint, including the gofmt check
+    deps: [golangci-lint]
+    cmds:
+      - '"{{.GOLANGCI_LINT}}" run ./...'
+
+  golangci-lint:
+    internal: true
+    status:
+      - test -f "{{.GOLANGCI_LINT}}"
+    env:
+      GOTOOLCHAIN: '{{.GOVERSION}}'
+      GOBIN: '{{.GOLANGCI_LINT_DIR}}'
+    cmds:
+      - go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}}
+
+  fmt:
+    desc: Format every Go file with gofmt
+    cmds:
+      - gofmt -w .
+
+  verify:
+    desc: Run every verification tier (lint, test, test:integration), stopping at the first failure
+    cmds:
+      - task: lint
+      - task: test
+      - task: test:integration
