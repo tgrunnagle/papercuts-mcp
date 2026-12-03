@@ -2,7 +2,7 @@
 
 // Package testdb gives integration tests a fresh Postgres database with
 // pgvector and pg_trgm (docs/design/mvp.md § 11). It is compiled only with the
-// integration build tag: run the suite with make test-integration.
+// integration build tag: run the suite with task test:integration.
 //
 // One container is started per test package, on first use, and each call
 // creates its own database in it, so tests do not see each other's rows.
