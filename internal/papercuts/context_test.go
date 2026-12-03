@@ -37,17 +37,11 @@ func TestContextMustBeObject(t *testing.T) {
 	if err := ValidateContext(map[string]any(nil)); err != nil {
 		t.Errorf("omitted context: %v", err)
 	}
-	if err := ValidateContextJSON(nil); err != nil {
-		t.Errorf("omitted raw context: %v", err)
-	}
 	if err := ValidateContext(decode(t, `{}`)); err != nil {
 		t.Errorf("{}: %v", err)
 	}
 	for _, s := range []string{`[]`, `"x"`, `1`, `true`, `null`} {
 		wantContextError(t, decode(t, s), RuleObject, "")
-		if err := ValidateContextJSON(json.RawMessage(s)); err == nil {
-			t.Errorf("raw %s accepted", s)
-		}
 	}
 }
 
@@ -130,6 +124,17 @@ func TestContextSize(t *testing.T) {
 	if err := ValidateContext(m); err != nil {
 		t.Errorf("16384 bytes of '<': %v", err)
 	}
+	// The limit is in bytes, not characters: "é" is two bytes, and a newline
+	// is two (\n) once serialized. Both values have fewer than 16384
+	// characters.
+	room := 16384 - len(`{"k":""}`)
+	for _, unit := range []string{"é", "\n"} {
+		at := map[string]any{"k": strings.Repeat(unit, room/2)}
+		if err := ValidateContext(at); err != nil {
+			t.Errorf("16384 bytes of %q: %v", unit, err)
+		}
+		wantContextError(t, map[string]any{"k": strings.Repeat(unit, room/2) + "x"}, RuleSize, "")
+	}
 }
 
 func TestContextWellKnownKeysValid(t *testing.T) {
@@ -150,9 +155,6 @@ func TestContextWellKnownKeysValid(t *testing.T) {
 	}`
 	if err := ValidateContext(decode(t, ctx)); err != nil {
 		t.Errorf("well-known keys: %v", err)
-	}
-	if err := ValidateContextJSON(json.RawMessage(ctx)); err != nil {
-		t.Errorf("well-known keys (raw): %v", err)
 	}
 }
 
@@ -185,4 +187,9 @@ func TestContextErrorNamesPath(t *testing.T) {
 	// Rules run in order over the whole value: a bad key anywhere is reported
 	// before a bad value type anywhere.
 	wantContextError(t, decode(t, `{"a":null,"z":{"bad key":1}}`), RuleKeyPattern, "z.bad key")
+	// Value types come before depth, and depth before size.
+	wantContextError(t, decode(t, `{"a":{"b":{"c":{"d":{"e":{"f":null}}}}}}`), RuleValueType, "a.b.c.d.e.f")
+	big := strings.Repeat("x", 16384)
+	wantContextError(t, map[string]any{"a": map[string]any{"b": map[string]any{"c": map[string]any{
+		"d": map[string]any{"e": map[string]any{"f": big}}}}}}, RuleDepth, "a.b.c.d.e")
 }

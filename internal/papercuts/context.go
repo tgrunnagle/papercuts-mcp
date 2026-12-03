@@ -64,22 +64,6 @@ func ValidateContext(v any) error {
 	return nil
 }
 
-// ValidateContextJSON decodes raw and validates it with ValidateContext. Empty
-// raw input (after trimming whitespace) stands for an omitted context and is
-// accepted; "null" is rejected.
-func ValidateContextJSON(raw json.RawMessage) error {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return &ValidationError{Field: "context", Rule: RuleObject, Detail: "it is not valid JSON"}
-	}
-	return ValidateContext(v)
-}
-
 // sortedKeys gives a deterministic walk, so the same input always reports
 // the same first error.
 func sortedKeys(m map[string]any) []string {
