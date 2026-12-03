@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
@@ -52,6 +53,23 @@ func openPool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
 		return nil, connectError(cfg.RedactedDatabaseURL(), err, secrets...)
 	}
 	return pool, nil
+}
+
+// openConn opens a dedicated connection, outside any pool, for a command
+// that holds a session advisory lock (docs/design/mvp.md § 6.4). Its error
+// names the connection failure and never contains the password.
+func openConn(ctx context.Context, cfg *config.Config) (*pgx.Conn, error) {
+	ccfg, err := pgx.ParseConfig(cfg.DatabaseURL.Reveal())
+	if err != nil {
+		return nil, &dbError{msg: fmt.Sprintf("cannot parse %s (%s)", config.EnvDatabaseURL, cfg.RedactedDatabaseURL())}
+	}
+	cctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(cctx, ccfg)
+	if err != nil {
+		return nil, connectError(cfg.RedactedDatabaseURL(), err, ccfg.Password, cfg.DatabaseURL.Reveal())
+	}
+	return conn, nil
 }
 
 // connectError formats a connection failure for the database at redactedURL,
