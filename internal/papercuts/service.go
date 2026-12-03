@@ -140,7 +140,8 @@ func (s *Service) AddAddendum(ctx context.Context, in AddendumInput) (AddendumRe
 	body := s.text(&ks, in.Body, redact.MultiLine)
 	actx := s.context(&ks, in.Context)
 	if _, err := ParseAddendumKind(string(in.Kind)); err != nil {
-		return AddendumResult{}, err
+		// List only the kinds this call accepts, not every kind.
+		return AddendumResult{}, enumError("kind", string(in.Kind), AgentWritableKinds)
 	}
 	if !in.Kind.AgentWritable() {
 		return AddendumResult{}, &ValidationError{

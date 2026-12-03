@@ -36,8 +36,8 @@ func TestAddAddendumRejectsServerKinds(t *testing.T) {
 			t.Errorf("kind %q: error = %v (%T), want a kind *ValidationError", kind, err, err)
 			continue
 		}
-		if !strings.Contains(err.Error(), "allowed values: note, workaround") {
-			t.Errorf("kind %q: message %q does not list the allowed kinds", kind, err)
+		if !strings.Contains(err.Error(), "allowed values: note, workaround;") {
+			t.Errorf("kind %q: message %q does not list exactly the allowed kinds", kind, err)
 		}
 	}
 }
