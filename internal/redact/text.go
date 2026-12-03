@@ -290,35 +290,39 @@ func quoteAt(s string, i int) (nb int, q byte, ok bool) {
 }
 
 // closingQuote finds where a string opened by q with nb backslashes closes,
-// scanning from i. Unescaped strings (nb 0) close on a q preceded by an even
-// number of backslashes; escaped strings close on q preceded by exactly nb.
-// It returns the index where the closing sequence begins, or -1.
+// scanning from i, by the rule in closes. It returns the index where the
+// closing sequence (nb backslashes and q) begins, or -1.
 func closingQuote(s string, i int, q byte, nb int) int {
 	for j := i; j < len(s); j++ {
-		if s[j] != q {
-			continue
-		}
-		c := backslashesBefore(s, j, i)
-		if nb == 0 && c%2 == 0 {
-			return j
-		}
-		if nb > 0 && c == nb {
+		if s[j] == q && closes(backslashesBefore(s, j, i), nb) {
 			return j - nb
 		}
 	}
 	return -1
 }
 
+// closes reports whether a quote preceded by c backslashes closes a string
+// opened at escape level nb (nb backslashes before its opening quote). Each
+// escaping doubles a backslash and adds one before a quote, so inside a
+// string at level nb a literal backslash is 2(nb+1) backslashes and the
+// closing quote is nb more: an escaped string ending in a backslash
+// (\"C:\\\\\", c = 5 at nb 1) still closes. For nb 0 this is an even count.
+func closes(c, nb int) bool {
+	return c >= nb && (c-nb)%(2*(nb+1)) == 0
+}
+
 // quoteIndex answers closingQuote for the inside-a-quoted-string form without
 // scanning. That form's search fails when no string closes, and failed
 // searches at many escape levels would each scan to the end of the field,
-// making the scan super-linear. The index is built once per field, on first
-// use (one quoteIndex serves one field): for each quote character, the positions preceded by an even number of
-// backslashes, and the positions preceded by exactly n backslashes.
+// making the scan super-linear.
+//
+// One quoteIndex serves one field, built on first use. For each quote
+// character and escape level it lists the positions of the quotes that close
+// a string at that level. A quote after c backslashes closes at most c+1
+// levels, so the index is linear in the field.
 type quoteIndex struct {
 	built bool
-	even  map[byte][]int
-	exact map[quoteLevel][]int
+	at    map[quoteLevel][]int
 }
 
 type quoteLevel struct {
@@ -328,19 +332,17 @@ type quoteLevel struct {
 
 func (x *quoteIndex) build(s string) {
 	x.built = true
-	x.even = map[byte][]int{}
-	x.exact = map[quoteLevel][]int{}
+	x.at = map[quoteLevel][]int{}
 	for j := 0; j < len(s); j++ {
 		if !isQuote(s[j]) {
 			continue
 		}
 		c := backslashesBefore(s, j, 0)
-		if c%2 == 0 {
-			x.even[s[j]] = append(x.even[s[j]], j)
-		}
-		if c > 0 {
-			k := quoteLevel{s[j], c}
-			x.exact[k] = append(x.exact[k], j)
+		for nb := 0; nb <= c; nb++ {
+			if closes(c, nb) {
+				k := quoteLevel{s[j], nb}
+				x.at[k] = append(x.at[k], j)
+			}
 		}
 	}
 }
@@ -352,12 +354,7 @@ func (x *quoteIndex) closingQuote(s string, i int, q byte, nb int) int {
 	if !x.built {
 		x.build(s)
 	}
-	var pos []int
-	if nb == 0 {
-		pos = x.even[q]
-	} else {
-		pos = x.exact[quoteLevel{q, nb}]
-	}
+	pos := x.at[quoteLevel{q, nb}]
 	k := sort.SearchInts(pos, i+nb)
 	if k == len(pos) {
 		return -1
@@ -520,11 +517,15 @@ func userPart(excluded string) string {
 }
 
 var (
-	// scheme://user:PASSWORD@host; group 1 is the password. The user stops
-	// at / and @, which end URL userinfo. The password runs to the last @
-	// before the next /, whitespace, or quote, so an unencoded @ inside it
-	// (postgres://admin:p@ssw0rd@db) does not leave the rest in the clear.
-	urlPasswordRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://` + userPart(`/@`) + `:([^\s/'"]+)@`)
+	// scheme://user:PASSWORD@host; the password is group 1 or 2. The user
+	// stops at / and @, which end URL userinfo. The password runs to the last
+	// @ before the next /, ?, #, whitespace, or quote, so an unencoded @
+	// inside it (postgres://admin:p@ssw0rd@db) leaves nothing in the clear,
+	// and an @ in the query (host?q=me@example.com) keeps the host. Only a
+	// password holding ? or # itself falls back to the last @ before /,
+	// whitespace, or a quote, which may take the host too but never leaks.
+	urlPasswordRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://` + userPart(`/@`) +
+		`:(?:([^\s/?#'"]+)@|([^\s/'"]+)@)`)
 	// -u user:PASSWORD or --user user:PASSWORD; the password is the part
 	// after the first colon. A quoted argument's password runs to its
 	// closing quote, spaces included; an unquoted one stops at whitespace.

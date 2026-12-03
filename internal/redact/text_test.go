@@ -42,6 +42,7 @@ var quotedSamples = []sample{
 	ml(`log: {\"password\":\"hunter2\"} done`, `log: {\"password\":\"`+sec+`\"} done`),
 	ml(`log: \"Authorization\":\"Bearer x\", next`, `log: \"Authorization\":\"`+auth+`\", next`, KindAuthorization),
 	ml(`password="unterminated value`, `password="`+sec),
+	ml(`{\"password\": \"C:\\\\\", \"note\": \"tail\"}`, `{\"password\": \"`+sec+`\", \"note\": \"tail\"}`),
 }
 
 var pythonRubySamples = []sample{
@@ -65,6 +66,10 @@ var bracketSamples = []sample{
 	ml(`req {\"Authorization\":[\"Bearer x\"], \"url\": \"https://h\"} done`,
 		`req {\"Authorization\":`+auth+`, \"url\": \"https://h\"} done`),
 	ml(`{\"credentials\": {\"note\": \"has } and \\\"q\\\" inside\"}} tail`, `{\"credentials\": `+sec+`} tail`),
+	// An escaped string ending in a backslash (C:\\ escaped once is C:\\\\,
+	// closed by \") still closes, so a later ] inside a string does not end
+	// the value early.
+	ml(`{\"credentials\": {\"home\": \"C:\\\\\", \"hint\": \"x]\", \"pass\": \"hunter2\"}}`, `{\"credentials\": `+sec+`}`),
 }
 
 var authorizationSamples = []sample{
@@ -118,6 +123,12 @@ var flagSamples = []sample{
 	// host, so no part of it is left.
 	sl("postgres://admin:p@ssw0rd@db:5432/x", "postgres://admin:"+pw+"@db:5432/x"),
 	sl("dsn postgres://admin:p@ss@w0rd@db/x and a@b", "dsn postgres://admin:"+pw+"@db/x and a@b"),
+	// An @ in the query or fragment keeps the host; a password holding ? or
+	// # itself still goes whole.
+	sl("https://u:pw@host?q=me@example.com rest", "https://u:"+pw+"@host?q=me@example.com rest"),
+	sl("https://u:pw@host#frag@x rest", "https://u:"+pw+"@host#frag@x rest"),
+	sl("https://u:pw@host:5432?sslmode=require&x=a@b", "https://u:"+pw+"@host:5432?sslmode=require&x=a@b"),
+	sl("https://u:p?ss#w@host/x", "https://u:"+pw+"@host/x"),
 }
 
 var keyFormatSamples = []sample{
