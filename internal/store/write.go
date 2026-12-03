@@ -11,17 +11,10 @@ import (
 	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
 )
 
-// NewAddendum is an addendum to append. The store writes it as given; the
-// caller has already validated and redacted it and applied the state rules.
-type NewAddendum struct {
-	PapercutID int64
-	Kind       papercuts.AddendumKind
-	// Body is required for note and workaround, optional for occurrence, and
-	// nil for state_change; the schema's CHECK enforces the first.
-	Body *string
-	// Context is the addendum's context; nil is stored as an empty object.
-	Context map[string]any
-}
+// NewAddendum is an addendum to append (papercuts.NewAddendum). The store
+// writes it as given; the caller has already validated and redacted it and
+// applied the state rules.
+type NewAddendum = papercuts.NewAddendum
 
 // LockMetadata locks the metadata rows of ids with SELECT … FOR UPDATE, in
 // ascending id order, and returns their current values in that order. Ids

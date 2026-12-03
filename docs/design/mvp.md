@@ -255,8 +255,11 @@ Rules (the service enforces them):
 
 - `occurrence` and `workaround` on an **inactive** papercut return an error. For an occurrence, the
   agent passes `reopen: true` to `papercuts_record_occurrence`, which reactivates the papercut and
-  records the occurrence in one transaction (this is the regression flow in §7.4). For a
-  workaround, the agent reactivates the papercut first with `papercuts_update`.
+  records the occurrence in one transaction (this is the regression flow in §7.4). That call
+  writes the `state_change` addendum first and the `occurrence` second, so the occurrence has the
+  higher `id` and lands on an active papercut. `reopen: true` on a papercut that is already active
+  is a plain occurrence: it appends no `state_change`, so an agent acting on a stale view doesn't
+  fail. For a workaround, the agent reactivates the papercut first with `papercuts_update`.
 - `note` is allowed on inactive papercuts, so agents can add post-mortem detail.
 
 ### 4.3 Context
@@ -1199,7 +1202,14 @@ Items 1.4 and 1.7 landed together as one issue (#13) as pure packages (`internal
   `resolved_at` maintained (reset when `resolution` changes); unit tests for the transition table,
   including `duplicate` → `wont_fix` on an inactive papercut, `duplicate_of` passed alone on a
   `fixed` papercut (an `isError`), and a repeated
-  `active: true` + `context_patch` call.
+  `active: true` + `context_patch` call. Landed (#15) as the `Service` in `internal/papercuts`,
+  which also took the service `Create` (the three rows in one write transaction, severity
+  defaulting to `medium`, and one pre-insert step inside that transaction, after the serve lock,
+  for the duplicate check of 3.4 to plug into) and item 1.7's redaction wiring for writes:
+  `Create`, `AddAddendum`, `RecordOccurrence`, and `Update` redact first, validate the redacted
+  values, and return the `redacted` kinds. The service declares the store interface it needs;
+  `internal/store` implements it and imports `internal/papercuts` for its types, never the
+  reverse. Excluding `state_change` contexts from context filters is left to the search item (3.1).
 - **1.7 Secret redaction.** ← 1.4. AC: the §4.4 value and key-name patterns, applied centrally in
   the service as the first step of every tool call (including search queries); `redacted` kinds
   returned; `PAPERCUTS_REDACT` toggle; table-driven tests with positive and negative samples for
