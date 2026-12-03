@@ -30,6 +30,11 @@ const (
 	RuleDepth Rule = "depth"
 	// RuleSize: a context serializes to more than MaxContextBytes.
 	RuleSize Rule = "size"
+	// RuleNull: an update field is an explicit null. Null is only meaningful
+	// inside context_patch, where it deletes a key.
+	RuleNull Rule = "null"
+	// RuleNoField: an update sets no field.
+	RuleNoField Rule = "no_field"
 )
 
 // ValidationError reports one invalid input. Its message is written for an
@@ -79,6 +84,10 @@ func (e *ValidationError) Error() string {
 		b.WriteString("nests objects too deeply")
 	case RuleSize:
 		b.WriteString("is too large")
+	case RuleNull:
+		b.WriteString("must not be null; omit the field to leave it unchanged (null is only meaningful inside context_patch, where it deletes a key)")
+	case RuleNoField:
+		b.WriteString("sets no field; pass at least one of severity, active, resolution, resolution_note, duplicate_of, or context_patch")
 	default:
 		b.WriteString("is invalid")
 	}
@@ -95,6 +104,34 @@ func (e *ValidationError) Error() string {
 		b.WriteString(e.Detail)
 	}
 	return b.String()
+}
+
+// StateError reports a call that is well formed but breaks a state rule
+// (docs/design/mvp.md § 4.2, § 4.5), such as a workaround on an inactive
+// papercut. Its message says what to do instead. The call wrote nothing.
+type StateError struct {
+	// ID is the papercut the call named.
+	ID int64
+	// Message is the actionable message the agent sees.
+	Message string
+}
+
+func (e *StateError) Error() string { return e.Message }
+
+// NotFoundError reports an id that names no papercut. The call wrote nothing.
+type NotFoundError struct {
+	// Field is the input that held the id: "id" or "duplicate_of".
+	Field string
+	// ID is the missing papercut's id.
+	ID int64
+}
+
+func (e *NotFoundError) Error() string {
+	msg := "papercut " + strconv.FormatInt(e.ID, 10) + " not found"
+	if e.Field != "" && e.Field != "id" {
+		msg = e.Field + ": " + msg
+	}
+	return msg + "; check the id (papercuts_search finds papercuts)"
 }
 
 // printablePath quotes a path that holds a non-printable character, such as
