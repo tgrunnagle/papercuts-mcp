@@ -396,6 +396,11 @@ that opened it, so Python reprs such as `{'password': 'a b'}` match like JSON do
 4. **Passwords in connection strings and user arguments:** `scheme://user:PASSWORD@host`, and the
    part after the first `:` in the argument to `-u` or `--user` (`curl -u admin:hunter2`).
 
+One exception to the order: PEM private-key blocks (rule 3) are replaced first, whole, as
+`private_key`. Otherwise rule 2 would replace only the first line or word of a block assigned to a
+sensitive name (`SSH_PRIVATE_KEY=-----BEGIN …` in an `env` dump), removing the BEGIN marker rule 3
+needs and leaving the key body in the clear.
+
 **Key names** (context only). When a context key is a sensitive name, its string and number
 values, or every string and number under it, are replaced with `[REDACTED:<kind>]`, whatever they
 look like (a number becomes that string). Booleans and `null` are left alone: they can't hold a

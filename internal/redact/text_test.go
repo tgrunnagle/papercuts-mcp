@@ -132,6 +132,14 @@ var keyFormatSamples = []sample{
 	ml("key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\nafter",
 		"key:\n[REDACTED:private_key]\nafter", KindPrivateKey),
 	ml("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n(truncated", "[REDACTED:private_key]"),
+	// A PEM block assigned to a sensitive name is replaced whole, before rule
+	// 2 can cut it after the first line (line start) or word (mid-line).
+	ml("SSH_PRIVATE_KEY=-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNz\nQUJD\n-----END OPENSSH PRIVATE KEY-----\nnext",
+		"SSH_PRIVATE_KEY=[REDACTED:private_key]\nnext", KindPrivateKey),
+	sl("env SSH_PRIVATE_KEY=-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNz QUJD -----END OPENSSH PRIVATE KEY----- PATH=/bin",
+		"env SSH_PRIVATE_KEY=[REDACTED:private_key] PATH=/bin", KindPrivateKey),
+	ml(`{"private_key": "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----", "k": 1}`,
+		`{"private_key": "[REDACTED:private_key]", "k": 1}`, KindPrivateKey),
 	ml("two "+gh+" and AKIAIOSFODNN7EXAMPLE", "two [REDACTED:github_token] and [REDACTED:aws_access_key]",
 		KindAWSAccessKey, KindGitHubToken),
 }

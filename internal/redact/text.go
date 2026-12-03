@@ -21,16 +21,19 @@ const (
 // Text redacts likely secrets in s, applying the four value patterns of
 // docs/design/mvp.md § 4.4 in order: authorization values, assignments to a
 // sensitive name, well-known key formats, then passwords in connection
-// strings and user arguments. It returns the redacted text and the kinds
+// strings and user arguments. PEM private-key blocks are the one exception:
+// they are replaced first, whole, so a block assigned to a sensitive name is
+// not cut after its first line. It returns the redacted text and the kinds
 // replaced, deduplicated and sorted.
 //
 // A [REDACTED:<kind>] placeholder is a complete value that no rule extends
 // past, so redacting the output again changes nothing.
 func Text(s string, mode Mode) (string, []Kind) {
 	var ks kindSet
+	s = redactFormats(s, pemFormats, &ks)
 	s = redactNames(s, mode, true, &ks)
 	s = redactNames(s, mode, false, &ks)
-	s = redactKeyFormats(s, &ks)
+	s = redactFormats(s, keyFormats, &ks)
 	s = redactUserPasswords(s, &ks)
 	return s, ks.list()
 }
@@ -473,22 +476,31 @@ func blockScalarEnd(s string, ls, le int) int {
 
 // --- Rule 3: well-known key formats ----------------------------------------
 
-var keyFormats = []struct {
+type keyFormat struct {
 	kind Kind
 	re   *regexp.Regexp
-}{
-	// A PEM block first, so nothing inside it is matched piecemeal. An
-	// unterminated block runs to the end of the field.
+}
+
+// pemFormats run before every other rule (§ 4.4's one exception to the rule
+// order). Rules 1 and 2 would otherwise replace only the first line or word
+// of a PEM block assigned to a sensitive name (SSH_PRIVATE_KEY=-----BEGIN
+// ...), removing the BEGIN marker these patterns need and leaving the key
+// body in the clear. An unterminated block runs to the end of the field.
+var pemFormats = []keyFormat{
 	{KindPrivateKey, regexp.MustCompile(`-----BEGIN[A-Z0-9 ]* PRIVATE KEY-----(?s:.*?)-----END[A-Z0-9 ]* PRIVATE KEY-----`)},
 	{KindPrivateKey, regexp.MustCompile(`-----BEGIN[A-Z0-9 ]* PRIVATE KEY-----(?s:.*)`)},
+}
+
+// keyFormats are the rest of rule 3, run in its place in the order.
+var keyFormats = []keyFormat{
 	{KindGitHubToken, regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`)},
 	{KindAWSAccessKey, regexp.MustCompile(`\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b`)},
 	{KindAPIKey, regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)},
 	{KindSlackToken, regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`)},
 }
 
-func redactKeyFormats(s string, ks *kindSet) string {
-	for _, f := range keyFormats {
+func redactFormats(s string, formats []keyFormat, ks *kindSet) string {
+	for _, f := range formats {
 		s = f.re.ReplaceAllStringFunc(s, func(string) string {
 			ks.add(f.kind)
 			return placeholder(f.kind)
