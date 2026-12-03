@@ -121,7 +121,6 @@ func TestStubCommands(t *testing.T) {
 		{[]string{"reembed", "--dims", "1"}, "reembed"},
 		{[]string{"reembed", "--dims", "1536"}, "reembed"},
 		{[]string{"reembed", "--dims", "2000"}, "reembed"},
-		{[]string{"reindex"}, "reindex"},
 		{[]string{"healthcheck"}, "healthcheck"},
 	}
 	for _, tc := range cases {

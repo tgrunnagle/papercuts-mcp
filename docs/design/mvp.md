@@ -1180,7 +1180,13 @@ Items 1.4 and 1.7 landed together as one issue (#13) as pure packages (`internal
   don't lose updates), metadata update; `reindex` rebuilds the projection from the record under
   the exclusive serve lock, keeping vectors and bumping `embedding_version` only where the
   workaround changed (§4.6); queries
-  for all papercuts by `repo_name` use the §5 indexes (checked with `EXPLAIN` in a test).
+  for all papercuts by `repo_name` use the §5 indexes (checked with `EXPLAIN` in a test). Landed
+  (#14) together with work planned for 2.2 and 2.3, because `reindex` needs the serve key and its
+  tests need writes that respect it: the advisory-lock keys (serve, duplicate check, backfill) as
+  constants in `internal/store`; the write-transaction helper, which begins every write at READ
+  COMMITTED and takes the serve key shared as its first statement (§6.4, "Closing the gap"); the
+  store's maintenance error, returned without waiting while `reindex` or `reembed` holds the key;
+  and `embedding_version` bumped by workaround addendums.
 - **1.6 Service layer state rules.** ← 1.5. AC: the §4.2 and §4.5 rules, enforced with actionable
   errors; `papercuts_update` semantics (omitted vs. null, no-op calls, edits to an inactive
   papercut, reactivation removal before the merge); the metadata row locked `FOR UPDATE` by every
@@ -1225,7 +1231,7 @@ Items 1.4 and 1.7 landed together as one issue (#13) as pure packages (`internal
   prefixes; optional `dimensions` request field; timeout handling; HTTP client tests against a stub
   server; dimension mismatch in the response raises an error.
 - **2.2 Embedding lifecycle.** ← 1.5, 2.1. AC: synchronous embed on report with fallback to stale;
-  `embedding_version` bumped by workaround addendums; a single backfill worker
+  `embedding_version` bumped by workaround addendums (landed with 1.5); a single backfill worker
   (`pg_try_advisory_xact_lock` in a transaction that does nothing else) with batching, backoff,
   version-conditional write-backs, each in its own short transaction that takes the shared serve
   lock first, and graceful stop; tests with fake and failing
@@ -1235,7 +1241,8 @@ Items 1.4 and 1.7 landed together as one issue (#13) as pure packages (`internal
   startup dimension check; rows from another model marked stale and excluded from vector search;
   the serve lock on a dedicated connection, with health checks and re-acquire-or-exit (§6.4), and
   a test that kills that connection and checks `serve` re-acquires the lock; the per-write shared
-  transaction lock as each write's first statement, with a test that writes are refused with
+  transaction lock as each write's first statement and the store's maintenance error (both landed
+  with 1.5, tested at the store), with a test that tool writes are refused with
   `code: "maintenance"` while `reindex` holds the lock; `reembed --dims` in one transaction,
   refused while `serve` holds its lock, and resumable by rerunning the same command without
   discarding finished vectors; an integration test that changes the dimension on a populated table

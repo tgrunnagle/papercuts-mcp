@@ -22,7 +22,7 @@ func closedPort(t *testing.T) int {
 	return port
 }
 
-func TestMigrateUnreachableDatabaseError(t *testing.T) {
+func TestUnreachableDatabaseError(t *testing.T) {
 	const password = "hunter2-s3cret"
 	urls := map[string]string{
 		"url":           fmt.Sprintf("postgres://papercuts:%s@127.0.0.1:%d/papercuts", password, closedPort(t)),
@@ -30,16 +30,16 @@ func TestMigrateUnreachableDatabaseError(t *testing.T) {
 		"query":         fmt.Sprintf("postgres://papercuts@127.0.0.1:%d/papercuts?password=%s", closedPort(t), password),
 	}
 	for form, dbURL := range urls {
-		for _, dir := range []string{"up", "down", "status"} {
-			code, stdout, stderr := runWith([]string{"migrate", dir}, map[string]string{"PAPERCUTS_DATABASE_URL": dbURL})
+		for _, cmd := range []string{"migrate up", "migrate down", "migrate status", "reindex"} {
+			code, stdout, stderr := runWith(strings.Fields(cmd), map[string]string{"PAPERCUTS_DATABASE_URL": dbURL})
 			if code != 1 {
-				t.Errorf("%s, migrate %s: exit %d, want 1", form, dir, code)
+				t.Errorf("%s, %s: exit %d, want 1", form, cmd, code)
 			}
-			if !strings.Contains(stderr, "migrate "+dir+": cannot connect to the database") || !strings.Contains(stderr, "127.0.0.1") {
-				t.Errorf("%s, migrate %s: stderr %q; want a connection failure naming the host", form, dir, stderr)
+			if !strings.Contains(stderr, cmd+": cannot connect to the database") || !strings.Contains(stderr, "127.0.0.1") {
+				t.Errorf("%s, %s: stderr %q; want a connection failure naming the host", form, cmd, stderr)
 			}
 			if strings.Contains(stderr+stdout, password) {
-				t.Errorf("%s, migrate %s: output reveals the password: %q", form, dir, stderr)
+				t.Errorf("%s, %s: output reveals the password: %q", form, cmd, stderr)
 			}
 		}
 	}

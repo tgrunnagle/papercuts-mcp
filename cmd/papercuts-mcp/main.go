@@ -12,6 +12,7 @@ import (
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/config"
 	"github.com/tgrunnagle/papercuts-mcp/internal/httpserver"
+	"github.com/tgrunnagle/papercuts-mcp/internal/store"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store/migrations"
 )
 
@@ -60,7 +61,7 @@ func run(args []string, lookup env, stdout, stderr io.Writer) int {
 	case "reembed":
 		return reembed(args, lookup, stderr)
 	case "reindex":
-		return simple("reindex", config.ScopeDatabase, args, lookup, stderr)
+		return reindex(args, lookup, stderr)
 	case "healthcheck":
 		return simple("healthcheck", config.ScopeBase, args, lookup, stderr)
 	case "version":
@@ -186,6 +187,32 @@ func reembed(args []string, lookup env, stderr io.Writer) int {
 		return exitError
 	}
 	return notImplemented(stderr, "reembed")
+}
+
+// reindex rebuilds the search projection (docs/design/mvp.md § 4.6) on a
+// dedicated connection that holds the serve key exclusively until it exits.
+// It logs one summary line.
+func reindex(args []string, lookup env, stderr io.Writer) int {
+	if code, ok := parseFlags(newFlagSet("reindex", stderr), args, 0); !ok {
+		return code
+	}
+	cfg, log, ok := setup(config.ScopeDatabase, lookup, stderr)
+	if !ok {
+		return exitError
+	}
+	ctx := context.Background()
+	conn, err := openConn(ctx, cfg)
+	if err != nil {
+		return fail(stderr, "reindex", err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	res, err := store.Reindex(ctx, conn)
+	if err != nil {
+		return fail(stderr, "reindex", err)
+	}
+	log.InfoContext(ctx, "reindex finished",
+		slog.Int64("updated", res.Updated), slog.Int64("inserted", res.Inserted), slog.Int64("marked_stale", res.MarkedStale))
+	return exitOK
 }
 
 // printVersion validates the base configuration, like every subcommand, and
