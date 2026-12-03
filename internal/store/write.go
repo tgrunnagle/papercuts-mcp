@@ -55,13 +55,17 @@ func (s *Store) LockMetadata(ctx context.Context, tx pgx.Tx, ids ...int64) ([]pa
 // (docs/design/mvp.md § 4.2, § 4.6):
 //
 //   - note: search_tsv is recomputed.
-//   - workaround: current_workaround becomes the body, search_tsv is
-//     recomputed, and embedding_version increases by 1, so the row is stale.
+//   - workaround: current_workaround becomes the body of the papercut's
+//     highest-id workaround addendum (this one, when the caller holds the
+//     metadata lock), search_tsv is recomputed, and embedding_version
+//     increases by 1, so the row is stale.
 //   - occurrence: occurrence_count increases by 1 and last_seen_at becomes
 //     GREATEST(last_seen_at, the addendum's created_at).
 //   - state_change: the projection is unchanged.
 //
-// tx must come from WriteTx. It returns ErrNotFound when the papercut does
+// tx must come from WriteTx, and the caller should hold the papercut's
+// metadata row lock (LockMetadata) so addendum ids follow commit order
+// (docs/design/mvp.md § 4.2). It returns ErrNotFound when the papercut does
 // not exist, and an error when its projection row is missing; either way
 // the caller's transaction must not commit.
 func (s *Store) AppendAddendum(ctx context.Context, tx pgx.Tx, na NewAddendum) (papercuts.Addendum, error) {
@@ -96,14 +100,20 @@ func (s *Store) AppendAddendum(ctx context.Context, tx pgx.Tx, na NewAddendum) (
 			WHERE s.papercut_id = $1`
 		args = []any{a.PapercutID}
 	case papercuts.AddendumWorkaround:
-		// SET expressions see the old row, so search_tsv is built from the
-		// new body directly.
+		// current_workaround is the body of the highest-id workaround, as
+		// reindex derives it, rather than this addendum's body: ids are
+		// assigned before the projection lock, so without the caller's
+		// metadata lock a lower id could commit last. SET expressions see the
+		// old row, so search_tsv is built from w.body.
 		update = `UPDATE papercut_search s
-			SET current_workaround = $2::text,
+			SET current_workaround = w.body,
 			    embedding_version = s.embedding_version + 1,
-			    search_tsv = (SELECT ` + searchTSVSQL("$2::text") + ` FROM papercuts p WHERE p.id = s.papercut_id)
+			    search_tsv = (SELECT ` + searchTSVSQL("w.body") + ` FROM papercuts p WHERE p.id = s.papercut_id)
+			FROM (SELECT a.body FROM addendums a
+			      WHERE a.papercut_id = $1 AND a.kind = 'workaround'
+			      ORDER BY a.id DESC LIMIT 1) w
 			WHERE s.papercut_id = $1`
-		args = []any{a.PapercutID, a.Body}
+		args = []any{a.PapercutID}
 	case papercuts.AddendumOccurrence:
 		update = `UPDATE papercut_search
 			SET occurrence_count = occurrence_count + 1,

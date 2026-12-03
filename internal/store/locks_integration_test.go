@@ -122,3 +122,37 @@ func TestReadsDuringMaintenance(t *testing.T) {
 		t.Errorf("get under maintenance: %d found, missing %v, err %v", len(found), missing, err)
 	}
 }
+
+func TestWriteTxReleasesLocksOnPanic(t *testing.T) {
+	s, pool := newStore(t)
+	id := create(t, s, "panicking writer", nil).Papercut.ID
+
+	func() {
+		defer func() { _ = recover() }()
+		_ = s.WriteTx(ctx, func(tx pgx.Tx) error {
+			if _, err := s.LockMetadata(ctx, tx, id); err != nil {
+				return err
+			}
+			panic("handler bug")
+		})
+	}()
+
+	// The panicked transaction's row and serve locks must be gone: a later
+	// write to the same papercut, and reindex, both go through.
+	done := make(chan error, 1)
+	go func() {
+		done <- s.WriteTx(ctx, func(tx pgx.Tx) error {
+			_, err := s.LockMetadata(ctx, tx, id)
+			return err
+		})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a write blocked on the panicked transaction's row lock")
+	}
+	reindex(t, pool)
+}

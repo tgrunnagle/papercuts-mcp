@@ -30,17 +30,14 @@ func New(pool *pgxpool.Pool) *Store {
 //
 // When fn returns an error the transaction is rolled back and the error is
 // returned unchanged.
-func (s *Store) WriteTx(ctx context.Context, fn func(pgx.Tx) error) (err error) {
+func (s *Store) WriteTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			// Rollback's own error adds nothing to the one being returned.
-			_ = tx.Rollback(context.WithoutCancel(ctx))
-		}
-	}()
+	// Unconditional, so a panic in fn also ends the transaction and frees its
+	// locks; after a commit, Rollback is a no-op.
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var granted bool
 	if err := tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock_shared($1)", ServeLockKey).Scan(&granted); err != nil {
 		return err
