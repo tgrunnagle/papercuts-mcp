@@ -34,8 +34,7 @@ func (e *dbError) Error() string { return e.msg }
 func openPool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
 	pcfg, err := pgxpool.ParseConfig(cfg.DatabaseURL.Reveal())
 	if err != nil {
-		// pgx's parse errors can quote the connection string.
-		return nil, &dbError{msg: fmt.Sprintf("cannot parse %s (%s)", config.EnvDatabaseURL, cfg.RedactedDatabaseURL())}
+		return nil, parseError(cfg)
 	}
 	// The password can also come from PGPASSWORD or a passfile; this is the
 	// one pgx resolved.
@@ -61,7 +60,7 @@ func openPool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
 func openConn(ctx context.Context, cfg *config.Config) (*pgx.Conn, error) {
 	ccfg, err := pgx.ParseConfig(cfg.DatabaseURL.Reveal())
 	if err != nil {
-		return nil, &dbError{msg: fmt.Sprintf("cannot parse %s (%s)", config.EnvDatabaseURL, cfg.RedactedDatabaseURL())}
+		return nil, parseError(cfg)
 	}
 	cctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
@@ -70,6 +69,13 @@ func openConn(ctx context.Context, cfg *config.Config) (*pgx.Conn, error) {
 		return nil, connectError(cfg.RedactedDatabaseURL(), err, ccfg.Password, cfg.DatabaseURL.Reveal())
 	}
 	return conn, nil
+}
+
+// parseError reports that the configured database URL does not parse. It
+// names the URL in redacted form only, because pgx's parse errors can quote
+// the connection string.
+func parseError(cfg *config.Config) error {
+	return &dbError{msg: fmt.Sprintf("cannot parse %s (%s)", config.EnvDatabaseURL, cfg.RedactedDatabaseURL())}
 }
 
 // connectError formats a connection failure for the database at redactedURL,

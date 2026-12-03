@@ -98,6 +98,21 @@ func TestCreateIsAtomic(t *testing.T) {
 			t.Errorf("%s has %d rows after a failed metadata insert, want 0", table, n)
 		}
 	}
+
+	// A failure on the last insert, the projection row, rolls back both
+	// earlier ones.
+	exec(t, pool, `CREATE FUNCTION fail_insert() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN RAISE EXCEPTION 'projection insert refused'; END $$`)
+	exec(t, pool, `CREATE TRIGGER fail_insert BEFORE INSERT ON papercut_search
+		FOR EACH ROW EXECUTE FUNCTION fail_insert()`)
+	if _, err := s.Create(ctx, store.NewPapercut{Title: "t", Description: "d", Severity: papercuts.SeverityLow}); err == nil {
+		t.Fatal("create with a failing projection insert succeeded")
+	}
+	for _, table := range []string{"papercuts", "papercut_metadata", "papercut_search"} {
+		if n := count(t, pool, "SELECT count(*) FROM "+table); n != 0 {
+			t.Errorf("%s has %d rows after a failed projection insert, want 0", table, n)
+		}
+	}
 }
 
 func TestGetAddendumOrder(t *testing.T) {
@@ -168,6 +183,21 @@ func TestGetReportsMissingIDs(t *testing.T) {
 		if _, _, err := s.Get(ctx, ids); err == nil {
 			t.Errorf("get with %d ids succeeded", len(ids))
 		}
+	}
+}
+
+func TestGetWithoutMetadataRow(t *testing.T) {
+	s, pool := newStore(t)
+	ok := create(t, s, "intact", nil).Papercut.ID
+	id := create(t, s, "metadata deleted by hand", nil).Papercut.ID
+	appendAddendum(t, s, id, papercuts.AddendumNote, new("a note"))
+	exec(t, pool, "DELETE FROM papercut_metadata WHERE papercut_id = $1", id)
+
+	// The intact papercut makes Get read addendums, which include the
+	// orphaned papercut's note.
+	_, _, err := s.Get(ctx, []int64{ok, id})
+	if err == nil || !strings.Contains(err.Error(), "no metadata row") {
+		t.Errorf("get of a papercut with addendums and no metadata row: %v, want a no metadata row error", err)
 	}
 }
 

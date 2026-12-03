@@ -171,7 +171,11 @@ func getTx(ctx context.Context, tx pgx.Tx, ids []int64) ([]Record, []int64, erro
 				rows.Close()
 				return nil, nil, err
 			}
-			r := byID[a.PapercutID]
+			r, ok := byID[a.PapercutID]
+			if !ok {
+				rows.Close()
+				return nil, nil, fmt.Errorf("papercut %d has no metadata row", a.PapercutID)
+			}
 			r.Addendums = append(r.Addendums, a)
 		}
 		if err := rows.Err(); err != nil {

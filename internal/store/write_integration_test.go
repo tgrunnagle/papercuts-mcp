@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
@@ -261,5 +262,42 @@ func TestUpdateMetadata(t *testing.T) {
 	})
 	if !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("update of a missing papercut: %v, want ErrNotFound", err)
+	}
+}
+
+// TestLockMetadataReversedOrder overlaps write transactions that lock the
+// same two metadata rows, naming them in opposite orders. LockMetadata locks
+// in id order, so none of them deadlocks.
+func TestLockMetadataReversedOrder(t *testing.T) {
+	s, _ := newStore(t)
+	a := create(t, s, "first", nil).Papercut.ID
+	b := create(t, s, "second", nil).Papercut.ID
+
+	const pairs = 10
+	errs := make(chan error, 2*pairs)
+	var wg sync.WaitGroup
+	for range pairs {
+		for _, ids := range [][]int64{{a, b}, {b, a}} {
+			wg.Go(func() {
+				errs <- s.WriteTx(ctx, func(tx pgx.Tx) error {
+					if _, err := s.LockMetadata(ctx, tx, ids...); err != nil {
+						return err
+					}
+					// Hold both locks long enough for the transactions to
+					// overlap.
+					_, err := tx.Exec(ctx, "SELECT pg_sleep(0.01)")
+					return err
+				})
+			})
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "40P01" {
+			t.Errorf("deadlock: %v", err)
+		} else if err != nil {
+			t.Error(err)
+		}
 	}
 }

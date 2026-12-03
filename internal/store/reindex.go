@@ -43,8 +43,8 @@ var derivedSQL = `
 	) d`
 
 // Reindex rebuilds papercut_search from papercuts and addendums, except the
-// vectors (docs/design/mvp.md § 4.6). It must run on a dedicated connection
-// opened with pgx.Connect, outside any pool.
+// vectors (docs/design/mvp.md § 4.6). It must run on a dedicated *pgx.Conn,
+// outside any pool.
 //
 // It first takes the serve key exclusively as a session lock, without
 // waiting; when that is refused it returns ErrServerRunning and changes

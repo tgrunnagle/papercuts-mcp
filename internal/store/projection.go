@@ -12,7 +12,12 @@ import "strings"
 // reindex build search_tsv from this one expression, so an incremental write
 // and a rebuild produce the same value.
 func searchTSVSQL(cw string) string {
-	return strings.NewReplacer("{cw}", cw).Replace(`(
+	return strings.ReplaceAll(searchTSVTemplate, "{cw}", cw)
+}
+
+// searchTSVTemplate is searchTSVSQL's expression with {cw} in place of the
+// current workaround.
+const searchTSVTemplate = `(
   setweight(to_tsvector('simple', p.title), 'A') ||
   setweight(to_tsvector('simple', p.description), 'B') ||
   setweight(to_tsvector('simple', coalesce({cw}, '')), 'C') ||
@@ -21,5 +26,4 @@ func searchTSVSQL(cw string) string {
     FROM addendums a
     WHERE a.papercut_id = p.id AND a.kind IN ('note', 'workaround')
   ), '')), 'D')
-)`)
-}
+)`
