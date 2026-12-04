@@ -45,19 +45,22 @@ type Report struct {
 
 // PreInsertStep runs inside Create's write transaction, after the shared
 // serve lock and before the inserts, with the redacted and validated report.
-// A non-nil stop ends Create without inserting anything: Create returns it
-// as CreateResult.Stopped. A nil stop lets the insert run, and commit, in the
-// same transaction. An error rolls the transaction back and is returned
-// unchanged. The duplicate check on report (#20) is such a step.
-type PreInsertStep func(ctx context.Context, tx pgx.Tx, np NewPapercut) (stop any, err error)
+// stop true ends Create without inserting anything: Create returns result
+// as CreateResult.StopResult. stop false lets the insert run, and commit, in
+// the same transaction, and result is ignored. An error rolls the transaction
+// back and is returned unchanged. The duplicate check on report (#20) is
+// such a step.
+type PreInsertStep func(ctx context.Context, tx pgx.Tx, np NewPapercut) (stop bool, result any, err error)
 
 // CreateResult is the outcome of Create.
 type CreateResult struct {
-	// Record is the stored papercut; it is zero when Stopped is set.
+	// Record is the stored papercut; it is zero when Stopped is true.
 	Record Record
-	// Stopped is the pre-insert step's stop result, or nil when the
-	// papercut was created.
-	Stopped any
+	// Stopped is true when the pre-insert step stopped the create, which
+	// then wrote nothing.
+	Stopped bool
+	// StopResult is the result the pre-insert step stopped with, or nil.
+	StopResult any
 	// Redacted lists the redaction kinds replaced in the inputs, or is nil
 	// when nothing was replaced.
 	Redacted []redact.Kind
@@ -94,12 +97,12 @@ func (s *Service) Create(ctx context.Context, r Report, step PreInsertStep) (Cre
 	res := CreateResult{Redacted: kinds(&ks)}
 	err = s.store.WriteTx(ctx, func(tx pgx.Tx) error {
 		if step != nil {
-			stop, err := step(ctx, tx, np)
+			stop, result, err := step(ctx, tx, np)
 			if err != nil {
 				return err
 			}
-			if stop != nil {
-				res.Stopped = stop
+			if stop {
+				res.Stopped, res.StopResult = true, result
 				return errStopped
 			}
 		}

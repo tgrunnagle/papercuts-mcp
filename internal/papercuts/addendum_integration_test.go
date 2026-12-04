@@ -230,15 +230,15 @@ func TestCreatePreInsertStep(t *testing.T) {
 	report := papercuts.Report{Title: "a " + ghToken, Description: "d", Severity: papercuts.SeverityHigh}
 
 	var seen papercuts.NewPapercut
-	stop := func(_ context.Context, _ pgx.Tx, np papercuts.NewPapercut) (any, error) {
+	stop := func(_ context.Context, _ pgx.Tx, np papercuts.NewPapercut) (bool, any, error) {
 		seen = np
-		return "possible duplicates", nil
+		return true, "possible duplicates", nil
 	}
 	res, err := e.svc.Create(ctx, report, stop)
 	if err != nil {
 		t.Fatalf("stopped create: %v", err)
 	}
-	if res.Stopped != "possible duplicates" || res.Record.Papercut.ID != 0 {
+	if !res.Stopped || res.StopResult != "possible duplicates" || res.Record.Papercut.ID != 0 {
 		t.Errorf("result = %+v", res)
 	}
 	if strings.Contains(seen.Title, ghToken) || seen.Severity != papercuts.SeverityHigh {
@@ -251,12 +251,15 @@ func TestCreatePreInsertStep(t *testing.T) {
 		t.Errorf("%d papercuts written by a stopped create", n)
 	}
 
+	// The step passes with a typed nil result, which must not stop the
+	// create: only stop decides.
 	var stepTx string
-	pass := func(ctx context.Context, tx pgx.Tx, _ papercuts.NewPapercut) (any, error) {
-		return nil, tx.QueryRow(ctx, "SELECT pg_current_xact_id()::xid::text").Scan(&stepTx)
+	pass := func(ctx context.Context, tx pgx.Tx, _ papercuts.NewPapercut) (bool, any, error) {
+		var none *papercuts.Record
+		return false, none, tx.QueryRow(ctx, "SELECT pg_current_xact_id()::xid::text").Scan(&stepTx)
 	}
 	res, err = e.svc.Create(ctx, report, pass)
-	if err != nil || res.Stopped != nil {
+	if err != nil || res.Stopped || res.StopResult != nil {
 		t.Fatalf("passing step: %v %+v", err, res)
 	}
 	id := res.Record.Papercut.ID
@@ -275,7 +278,7 @@ func TestCreatePreInsertStep(t *testing.T) {
 	}
 
 	boom := errors.New("step failed")
-	_, err = e.svc.Create(ctx, report, func(context.Context, pgx.Tx, papercuts.NewPapercut) (any, error) { return nil, boom })
+	_, err = e.svc.Create(ctx, report, func(context.Context, pgx.Tx, papercuts.NewPapercut) (bool, any, error) { return false, nil, boom })
 	if !errors.Is(err, boom) {
 		t.Errorf("failing step: %v", err)
 	}
