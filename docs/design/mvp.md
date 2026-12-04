@@ -1112,12 +1112,16 @@ non-zero with a clear message if any are invalid.
   uses the project `papercuts`. No service sets `container_name`, and `papercuts` sets no `image:`,
   so every network, volume, container, and image name derives from the project, and the
   per-checkout instances of `task deploy` (project `papercuts-<instance name>`, see `AGENTS.md`)
-  run beside it without colliding.
+  run beside it without colliding. The `ollama` and `ollama-pull` services, the `embeddings`
+  profile, and `.env` (with its documented local-only default password) arrive with #26; the
+  bullets below describe them as planned.
   - `postgres`: `pgvector/pgvector:<pgvector 0.8.x>-pg17`, pinned (iterative scans need 0.8; §7.1).
     Named volume, `pg_isready -h 127.0.0.1` healthcheck (over TCP: on an empty volume the entrypoint
-    first runs a temporary socket-only server, which a socket probe would report as ready). `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`
-    come from `.env`, with a documented local-only default password. **No host port is
-    published.** The postgres image applies `POSTGRES_PASSWORD` only when it initializes an empty
+    first runs a temporary socket-only server, which a socket probe would report as ready).
+    `POSTGRES_USER` and `POSTGRES_DB` default to `papercuts`. `POSTGRES_PASSWORD` has no default:
+    compose fails naming it when it is unset, and the deploy targets pass a fixed local-only value.
+    Once #26 adds `.env`, all three come from it, with a documented local-only default password.
+    **No host port is published.** The postgres image applies `POSTGRES_PASSWORD` only when it initializes an empty
     volume, so the README says to set it in `.env` before the first `up`, and gives the steps to
     change it later (`ALTER USER … PASSWORD …` inside the container, then update `.env`; or remove
     the volume, losing the data).
@@ -1175,7 +1179,7 @@ non-zero with a clear message if any are invalid.
   They differ from the in-process MCP tests above, which serve the handler on `httptest`.
   `task test:e2e` removes any leftover `<instance name>-e2e` instance, deploys a fresh one with
   embeddings off, runs the suite with `PAPERCUTS_E2E_URL` set to its URL, prints the server logs if
-  a test fails, and removes the instance (`KEEP=1` keeps it). Without `PAPERCUTS_E2E_URL` every
+  a test fails, and removes the instance (`task test:e2e KEEP=1` keeps it). Without `PAPERCUTS_E2E_URL` every
   test fails rather than skips. `task verify` runs the tier after `task test:integration`.
 - **Container smoke test (CI):** `docker compose up` with `COMPOSE_PROFILES=` (empty, so Ollama
   and the model pull are skipped) and `EMBEDDING_ENABLED=false`, wait for `/readyz`, run one MCP

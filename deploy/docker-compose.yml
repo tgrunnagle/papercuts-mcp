@@ -3,7 +3,7 @@
 #
 # `docker compose up` uses the project name below. The Taskfile's deploy
 # targets pass `-p papercuts-<instance name>` instead, so each checkout gets
-# its own containers, network, volume, and image (AGENTS.md, "Instances").
+# its own containers, network, volume, and image (AGENTS.md, "Deployments").
 # No service sets container_name, which would collide across projects.
 name: papercuts
 

@@ -51,7 +51,7 @@ pinned tools.
 | `task build` | Builds `bin/papercuts-mcp` (`.exe` on Windows), stamped with `git describe` | Go |
 | `task test` | Runs the unit tests | Go |
 | `task test:integration` | Runs the unit and integration tests (build tag `integration`) against a Postgres container | Go, a reachable Docker daemon; fails without one |
-| `task test:e2e` | Deploys a fresh `<instance name>-e2e` instance, runs the e2e tests (build tag `e2e`, under `test/e2e/`) against it, and removes it; `KEEP=1` keeps it | Go, a reachable Docker daemon, curl; fails without Docker |
+| `task test:e2e` | Deploys a fresh `<instance name>-e2e` instance, runs the e2e tests (build tag `e2e`, under `test/e2e/`) against it, and removes it; `KEEP=1` keeps it (`task test:e2e KEEP=1` works in every shell) | Go, a reachable Docker daemon, curl; fails without Docker |
 | `task lint` | Runs golangci-lint, including the gofmt check, over the integration- and e2e-tagged code too | Go |
 | `task fmt` | Formats every Go file with gofmt | Go |
 | `task deploy` | Builds the image and starts (or replaces) this checkout's instance, waits for `/readyz`, and prints its URL | a reachable Docker daemon, curl |
@@ -74,9 +74,13 @@ the server and run the e2e tests without colliding with the others.
   a free one Docker picks, published on `127.0.0.1` only.
 - **Instance name**: `PAPERCUTS_INSTANCE` when set, which must match `^[a-z0-9][a-z0-9-]{0,39}$`.
   Otherwise the checkout directory's base name, lowercased, with every character outside
-  `a-z0-9-` replaced by `-`, cut to 40 characters. Worktrees have distinct directory names, so
-  each gets its own instance, and a checkout always gets the same one. Two separate clones with the
-  same directory name share an instance unless one of them sets `PAPERCUTS_INSTANCE`.
+  `a-z0-9-` replaced by `-`, cut to 40 characters. A checkout always gets the same name, and
+  worktrees in this repository's layout get distinct ones. Two checkouts whose directory names
+  normalize to the same name (two clones named alike, `Foo_Bar` and `foo-bar`, or two long names
+  that share their first 40 characters) share an instance unless one of them sets
+  `PAPERCUTS_INSTANCE`. `task test:e2e` appends `-e2e`, and `PAPERCUTS_INSTANCE` accepts such a
+  name too, so `PAPERCUTS_INSTANCE=<instance name>-e2e task deploy:down` removes a kept e2e
+  instance.
 
 `task deploy` prints the instance name and the server URL, for example `http://127.0.0.1:55012`;
 the MCP endpoint is that URL plus `/mcp`. To find the URL again, run `task deploy` again (it

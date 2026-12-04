@@ -3,8 +3,8 @@
 #
 #   docker build -f deploy/Dockerfile .
 #
-# Both base images are pinned by digest. The
-# HEALTHCHECK arrives with the healthcheck subcommand (#26).
+# Both base images are pinned by digest. The HEALTHCHECK arrives with the
+# healthcheck subcommand (#26).
 
 FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
 WORKDIR /src
