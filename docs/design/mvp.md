@@ -650,7 +650,7 @@ type Embedder interface {
 ```
 
 Implementations:
-- `openai.Client`: `POST {EMBEDDING_BASE_URL}/embeddings` with `{model, input}` and an optional
+- `embed.Client`: `POST {EMBEDDING_BASE_URL}/embeddings` with `{model, input}` and an optional
   `Authorization: Bearer {EMBEDDING_API_KEY}` header. It supports the optional
   `EMBEDDING_DOCUMENT_PREFIX` / `EMBEDDING_QUERY_PREFIX` settings, which models such as
   `nomic-embed-text` need (`search_document: ` / `search_query: `). With

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -444,5 +445,55 @@ func TestClientResponseTooLarge(t *testing.T) {
 	})
 	if _, err := NewClient(defaultConfig(t, s.URL)).EmbedQuery(ctx, "x"); err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Errorf("error = %v, want the size cap", err)
+	}
+}
+
+// TestClientDoesNotFollowRedirects: a redirect is an error, and the target
+// receives neither the texts nor the key.
+func TestClientDoesNotFollowRedirects(t *testing.T) {
+	target := newStub(t, 768)
+	s := newStub(t, 768)
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusFound} {
+		s.setHandler(func(w http.ResponseWriter, _ *http.Request, _ []string) {
+			w.Header().Set("Location", target.URL+"/v1/embeddings")
+			w.WriteHeader(status)
+		})
+		cfg := defaultConfig(t, s.URL+"/v1")
+		cfg.APIKey = config.NewSecret("sk-redirect-key")
+		_, err := NewClient(cfg).EmbedDocuments(ctx, []string{"a", "b"})
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) {
+			t.Errorf("status %d: error %v; want one naming the status", status, err)
+		}
+	}
+	if n := len(target.reqs()); n != 0 {
+		t.Errorf("the redirect target got %d requests, want 0", n)
+	}
+}
+
+// TestClientOrderRejectsBadResponses covers the response checks in order,
+// including NaN and infinite components, which a JSON body cannot carry.
+func TestClientOrderRejectsBadResponses(t *testing.T) {
+	c := &Client{dims: 2}
+	vec := []float32{0.6, 0.8}
+	tests := []struct {
+		name string
+		data []datum
+	}{
+		{"an index on some vectors only", []datum{{Index: new(0), Embedding: vec}, {Embedding: vec}}},
+		{"a repeated index", []datum{{Index: new(0), Embedding: vec}, {Index: new(0), Embedding: vec}}},
+		{"an index past the end", []datum{{Index: new(0), Embedding: vec}, {Index: new(2), Embedding: vec}}},
+		{"a negative index", []datum{{Index: new(-1), Embedding: vec}, {Index: new(1), Embedding: vec}}},
+		{"a short second vector", []datum{{Index: new(0), Embedding: vec}, {Index: new(1), Embedding: []float32{1}}}},
+		{"a NaN component", []datum{{Embedding: vec}, {Embedding: []float32{float32(math.NaN()), 0}}}},
+		{"an infinite component", []datum{{Embedding: []float32{float32(math.Inf(-1)), 0}}, {Embedding: vec}}},
+	}
+	for _, tt := range tests {
+		if out, err := c.order(response{Data: tt.data}, 2); err == nil {
+			t.Errorf("%s: order = %v, want an error", tt.name, out)
+		}
+	}
+	out, err := c.order(response{Data: []datum{{Index: new(1), Embedding: []float32{1, 0}}, {Index: new(0), Embedding: vec}}}, 2)
+	if err != nil || !reflect.DeepEqual(out, [][]float32{vec, {1, 0}}) {
+		t.Errorf("a valid reversed response: order = %v, %v", out, err)
 	}
 }

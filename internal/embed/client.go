@@ -52,7 +52,12 @@ var _ Embedder = (*Client)(nil)
 // NewClient returns a client for cfg, whatever cfg.Enabled says.
 func NewClient(cfg config.Embedding) *Client {
 	return &Client{
-		http:           &http.Client{},
+		// An embeddings POST has no reason to redirect, and following one
+		// would resend the papercut texts, and possibly the key, elsewhere: a
+		// 3xx is returned as is and reported as an HTTP status error.
+		http: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
 		endpoint:       endpoint(cfg.BaseURL),
 		model:          cfg.Model,
 		dims:           cfg.Dimensions,
@@ -118,10 +123,12 @@ type request struct {
 }
 
 type response struct {
-	Data []struct {
-		Index     *int      `json:"index"`
-		Embedding []float32 `json:"embedding"`
-	} `json:"data"`
+	Data []datum `json:"data"`
+}
+
+type datum struct {
+	Index     *int      `json:"index"`
+	Embedding []float32 `json:"embedding"`
 }
 
 // embed sends input and returns one vector per input, in input order. A
