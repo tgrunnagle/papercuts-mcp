@@ -36,8 +36,8 @@ for local deployment.
   likely duplicates and steers the agent to record an **occurrence** on the existing papercut.
 - **Hybrid search.** Full-text, trigram (fuzzy title), and semantic vector search, combined with
   Reciprocal Rank Fusion, with filters on context.
-- **Built-in skills.** The server exposes usage guidance as MCP **Skills-extension** skills
-  (backed by resources) and as MCP **prompts**.
+- **Built-in skills.** The server exposes usage guidance as static `skill://` **resources**, laid
+  out for the MCP Skills extension, and as MCP **prompts** (§8.4).
 - **Basic secret redaction on write.** Reports and addendums can't be edited, so a leaked token
   would otherwise be permanent.
 - One-command local deployment: `docker compose up`.
@@ -64,7 +64,7 @@ for local deployment.
 | D6 | **`active` boolean plus a structured resolution, in metadata** | Simple to query. A resolution (`fixed` \| `obsolete` \| `duplicate` \| `wont_fix` \| `invalid`) and a reason are required to deactivate. `invalid` closes noise without skewing fix metrics the way `wont_fix` would. |
 | D7 | **Soft-block duplicate check on report** | If a new report closely matches an active papercut, or a recently fixed one (a possible regression), the server **does not create it**. It returns the candidates, and the agent either records an occurrence or retries with `confirm_new: true`. In practice agents don't go back and clean up duplicates after creating them, so the check happens before creation. |
 | D8 | **One OpenAI-compatible `/v1/embeddings` client** | Works with Ollama (the compose default, fully local), OpenAI, vLLM, LM Studio, and others. If the embedder is unavailable, search falls back to full-text plus trigram. |
-| D9 | **Skills authored once as embedded markdown** | Each skill is served through the MCP Skills extension (SEP-2640: `skills/list`, `skills/get`, static `skill://<name>/SKILL.md` resources with frontmatter), so clients such as Claude Code surface them as real skills. The same content is also served as an MCP prompt, where arguments are templated in. The server's `instructions` point agents to both. |
+| D9 | **Skills authored once as embedded markdown** | Each skill is served as a static `skill://<name>/SKILL.md` resource with frontmatter, laid out as the MCP Skills extension (SEP-2640) maps skills to resources, and as an MCP prompt, where arguments are templated in. v1 does not declare the extension or serve `skills/list` and `skills/get`: no released go-sdk supports it natively and Claude Code 2.1.337 does not call it (§8.4, Outcome C). It is added, without changing content or URIs, once a client uses it. The server's `instructions` point agents to both. |
 | D10 | **Integer IDs** | Short IDs (`42`) cost agents fewer tokens and are harder to mistype than UUIDs. Exposing them is fine while there is no auth or multi-tenancy (revisit in v2). |
 | D11 | **`simple` full-text configuration** | Papercut text is mostly commands, flags, and paths, which English stemming mangles. Trigram and vector search cover fuzzy and semantic matching. |
 
@@ -1058,20 +1058,153 @@ return `redacted?` (§4.4).
 ### 8.4 Skills
 
 The markdown lives in `internal/skills/<name>/SKILL.md` (`go:embed`). Each file has `name` and
-`description` frontmatter. Each skill is served two ways:
+`description` frontmatter. In v1 each skill is served two ways:
 
-- **MCP Skills extension (SEP-2640).** The server implements `skills/list` and `skills/get`, and
-  exposes each skill as a **static** resource at `skill://<name>/SKILL.md`, readable through
-  `resources/read`. Clients that support the extension (Claude Code, as `papercuts:<name>`) show
-  these as real skills. Skill manifests carry content digests, so this text is never templated.
+- **Static resource.** Each skill is a plain resource at `skill://<name>/SKILL.md`
+  (`mimeType: text/markdown`, `name` and `description` copied from the frontmatter), readable
+  through `resources/read`. The URI and resource metadata follow the Skills extension's resource
+  mapping (SEP-2640), so adding the extension later changes neither. The text is never templated:
+  the extension's manifests carry a digest of these exact bytes.
 - **MCP prompts.** The same text, rendered with `text/template` so optional arguments (e.g. a
-  pre-filled `context_prefer`) are substituted in. This is for clients without the Skills extension
-  and for slash-command use.
+  pre-filled `context_prefer`) are substituted in. Claude Code offers each prompt as the slash
+  command `/mcp__<server>__<prompt>`, for example `/mcp__papercuts__papercuts-check`.
 
-Before implementation, confirm that the official Go SDK supports the Skills extension and the
-protocol revision that defines it (work item 5.0 in §12). If it doesn't, implement `skills/list` and
-`skills/get` as custom methods, or ship prompts and plain resources first and add the extension
-when the SDK catches up.
+v1 does **not** declare the Skills extension or serve `skills/list` and `skills/get` (Outcome C
+below). The finding behind that follows.
+
+#### Skills extension finding (work item 5.0)
+
+Checked on 2026-12-04 (#24) with a throwaway probe server on stateless streamable HTTP that served
+one skill, `probe-skill`, as a `skill://` resource, a prompt, and (in one mode) the extension.
+
+**SDK.** The examined version is go-sdk **v1.9.0** (tag commit `a6e937f`), the version `go.mod`
+pins. It does **not** support `skills/list` or `skills/get` natively: its `mcp` package has a
+generic `ServerCapabilities.Extensions` map with `AddExtension`
+([`mcp/protocol.go`](https://github.com/modelcontextprotocol/go-sdk/blob/v1.9.0/mcp/protocol.go))
+and no skills API. Native support, the package `extensions/skills`
+([go-sdk#1238](https://github.com/modelcontextprotocol/go-sdk/pull/1238)), merged to `main` as
+`48c1dd0` on 2026-11-27. That is after `a6e937f`, the commit v1.9.0 tags (the same commit as
+v1.9.0-pre.1, 2026-11-17), even though the v1.9.0 release was published on 2026-11-30. So it is in
+no release yet.
+
+v1.9.0 does let a server add the extension by hand (Outcome B): `mcp.AddReceivingCustomMethod`
+registers handlers for `skills/list` and `skills/get`
+([`mcp/server.go`](https://github.com/modelcontextprotocol/go-sdk/blob/v1.9.0/mcp/server.go)),
+and `ServerCapabilities.AddExtension`, passed in `ServerOptions.Capabilities`, advertises the
+capability. Setting `ServerOptions.Capabilities` drops the SDK's default `logging` capability.
+The probe did this with `StreamableHTTPHandler` in stateless mode:
+
+| Protocol revision | Handshake | Extension advertised | `skills/list`, `skills/get` |
+|---|---|---|---|
+| 2026-07-28 | `server/discover` | yes, `{"io.modelcontextprotocol/skills": {}}` | answered |
+| 2025-11-25 | `initialize` | yes, `{"io.modelcontextprotocol/skills": {}}` | answered |
+
+The extension holds in stateless mode: neither method needs a session. Without the extension, the
+handshake advertises only `prompts` and `resources`, and v1.9.0 refuses `skills/list` before any
+handler runs: on 2026-07-28 with JSON-RPC error `-32601` (method not found) and HTTP 404, and on
+2025-11-25 with HTTP 400 and a plain-text body.
+
+**Client.** Verified against **Claude Code 2.1.337**. Its handshake declares only the
+`io.modelcontextprotocol/tasks` extension, and with the probe advertising the skills extension it
+called `server/discover`, `prompts/list`, `resources/list`, and `subscriptions/listen`, but never
+`skills/list` or `skills/get`. It listed no skill from the server either way. It did list
+`skill://probe-skill/SKILL.md` as a resource and read it through `resources/read`, and it ran the
+prompt as `/mcp__probe__probe-skill`. SEP-2640 itself records Claude Code support as an internal
+prototype that is not yet public.
+
+**Outcome: C (fallback)**, on go-sdk v1.9.0 and verified against Claude Code 2.1.337. v1 ships
+skills as prompts and plain `skill://` resources only.
+
+- **Not A (native):** v1.9.0 has no skills API. Using `extensions/skills` would mean pinning an
+  unreleased go-sdk commit, not a release.
+- **Not B (custom methods):** B works on the server side, as shown above, but no client this
+  design targets calls the methods. Claude Code 2.1.337 never sends `skills/list`. Custom handlers
+  would be code no client exercises, and the SDK's own package will replace them once it ships.
+- **What would change it:** for A, a go-sdk release that contains `extensions/skills`, and a bump
+  in `go.mod`. B needs no SDK change, because `AddReceivingCustomMethod` and `AddExtension` exist
+  in v1.9.0. What blocks it is the client. Revisit when a Claude Code release calls `skills/list`,
+  or when a go-sdk release ships `extensions/skills`, and recheck the shapes below against both.
+
+**Wire shapes** (for when the extension is added). From SEP-2640, status Final, at commit
+[`2eb3a8e`][sep-2640]. The extension is on the Extensions Track and is not tied to a protocol
+revision. The digests below are real: they are the probe's `SKILL.md`, 212 bytes.
+
+- [Capability][sep-2640-capability], in the `server/discover` or `initialize` result. The value
+  is a settings object. `{}` means no optional features, and the only setting, `directoryRead`
+  (default `false`), commits the server to `resources/directory/read`. Declaring the extension
+  commits the server to `skills/list` and `skills/get` and requires the `resources` capability.
+
+  ```json
+  {"capabilities": {"extensions": {"io.modelcontextprotocol/skills": {}}, "resources": {}}}
+  ```
+
+- [`skills/list`][sep-2640-list] takes an optional `cursor` and returns every skill as an entry.
+  `frontmatter` is the `SKILL.md` YAML frontmatter rendered verbatim as JSON. The last segment of
+  the skill path in `uri`, the one before `/SKILL.md`, equals `frontmatter.name`. `resources` lists
+  every file of the skill, `SKILL.md` included, exactly once (or is the string `"dynamic"`). `nextCursor` pages as in the base list
+  methods. On 2026-07-28 the result also carries `ttlMs` and `cacheScope` (SEP-2549), as
+  `tools/list` does.
+
+  ```json
+  {"jsonrpc": "2.0", "id": 4, "method": "skills/list", "params": {}}
+  ```
+
+  ```json
+  {"jsonrpc": "2.0", "id": 4, "result": {
+    "resultType": "complete",
+    "skills": [{
+      "uri": "skill://probe-skill/SKILL.md",
+      "frontmatter": {"name": "probe-skill", "description": "Probe skill for the papercuts SEP-2640 spike. Use when asked to say the probe phrase."},
+      "resources": [{
+        "uri": "skill://probe-skill/SKILL.md",
+        "digest": "sha256:4bd2e7b8a3397c6956ffccaf0bd02a96118aa111fce13d3366afdac22dfa7be0",
+        "size": 212
+      }]
+    }]
+  }}
+  ```
+
+- [`skills/get`][sep-2640-get] is keyed by `uri`, the URI of the skill's `SKILL.md` (not its
+  name). It returns one entry of the same shape, with no cursor. A URI that is not a skill the
+  server serves gets error `-32602`.
+
+  ```json
+  {"jsonrpc": "2.0", "id": 5, "method": "skills/get", "params": {"uri": "skill://probe-skill/SKILL.md"}}
+  ```
+
+  ```json
+  {"jsonrpc": "2.0", "id": 5, "result": {
+    "resultType": "complete",
+    "skill": {
+      "uri": "skill://probe-skill/SKILL.md",
+      "frontmatter": {"name": "probe-skill", "description": "Probe skill for the papercuts SEP-2640 spike. Use when asked to say the probe phrase."},
+      "resources": [{
+        "uri": "skill://probe-skill/SKILL.md",
+        "digest": "sha256:4bd2e7b8a3397c6956ffccaf0bd02a96118aa111fce13d3366afdac22dfa7be0",
+        "size": 212
+      }]
+    }
+  }}
+  ```
+
+  ```json
+  {"jsonrpc": "2.0", "id": 6, "error": {"code": -32602, "message": "unknown skill"}}
+  ```
+
+- [Digest][sep-2640-digest]: SHA-256 over the file's raw bytes, exactly the bytes `resources/read`
+  returns, written as `sha256:` plus 64 lowercase hex characters. `size` is the byte length of the
+  same bytes. A host that reads different bytes treats the skill as failing verification, which is
+  why skill resources are never templated.
+
+  ```json
+  {"uri": "skill://probe-skill/SKILL.md", "digest": "sha256:4bd2e7b8a3397c6956ffccaf0bd02a96118aa111fce13d3366afdac22dfa7be0", "size": 212}
+  ```
+
+[sep-2640]: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/2eb3a8e345aaee53461a3c5c5f6900659d3ecb27/seps/2640-skills-extension.md
+[sep-2640-capability]: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/2eb3a8e345aaee53461a3c5c5f6900659d3ecb27/seps/2640-skills-extension.md#capability-declaration
+[sep-2640-list]: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/2eb3a8e345aaee53461a3c5c5f6900659d3ecb27/seps/2640-skills-extension.md#enumeration-via-skillslist
+[sep-2640-get]: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/2eb3a8e345aaee53461a3c5c5f6900659d3ecb27/seps/2640-skills-extension.md#retrieval-via-skillsget
+[sep-2640-digest]: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/2eb3a8e345aaee53461a3c5c5f6900659d3ecb27/seps/2640-skills-extension.md#integrity-and-verification
 
 | Skill | Prompt name (args) | Skill resource | Purpose |
 |-------|--------------------|----------------|---------|
@@ -1443,19 +1576,19 @@ Items 4.1 and 4.5 landed together as one issue (#21).
 - **4.5 Server instructions.** Shipped with 4.1 (#21).
 
 ### Epic 5 — Skills
-- **5.0 Spike: Skills extension support in the Go SDK.** ← none. AC: a short write-up of whether
-  the official go-sdk supports SEP-2640 (`skills/list`, `skills/get`) and its protocol revision,
-  and which §8.4 fallback to use if not. Verified against Claude Code.
+- **5.0 Spike: Skills extension support in the Go SDK.** Done (#24). The finding is in §8.4:
+  go-sdk v1.9.0 has no native support, and v1 takes Outcome C (prompts and plain `skill://`
+  resources), verified against Claude Code 2.1.337.
 - **5.1 Author skill content.** ← 4.2–4.4 (the tool names must be final). AC: the four `SKILL.md`
   files with frontmatter, including the §8.4 filing bar and never-log list, the §8.4 two-step
   task-start check, and the context-keys reference; each reviewed by running a real agent session
   against a local server.
 - **5.2 Expose skills as prompts.** ← 5.1. AC: prompts with optional arguments, rendered with
   templates; E2E `prompts/list` and `prompts/get`.
-- **5.3 Expose skills through the Skills extension and resources.** ← 5.0, 5.1. AC: `skills/list`
-  and `skills/get` (or the 5.0 fallback); static `skill://<name>/SKILL.md` resources and the
-  context-keys resource readable through `resources/read`; E2E tests; the skills appear in
-  Claude Code.
+- **5.3 Expose skills as resources.** ← 5.0, 5.1. AC: static `skill://<name>/SKILL.md` resources
+  (Outcome C in §8.4: no `skills/list`, `skills/get`, or extension capability in v1) and the
+  context-keys resource readable through `resources/read`; E2E tests; the resources and prompts
+  appear in Claude Code.
 
 ### Epic 6 — Packaging and docs
 - **6.1 Dockerfile.** ← 0.3. AC: §10 image, with base images pinned by digest; non-root;
@@ -1533,6 +1666,7 @@ worker runs inside `serve`.
 | Flag reports that match `wont_fix` / `invalid` / `obsolete` papercuts? | No (§7.4). | Only active and recently fixed papercuts are dedup-checked. Closed papercuts are found with `state=inactive`. |
 | Make retried writes safe? | Not in v1 (§13). | Deferred to v2. |
 | Keep a history of state changes when metadata is editable? | Yes, as server-written `state_change` addendums (§4.2, §4.5). | Without it, reactivating a papercut erases how it was fixed, and v2's `regressed` stage would have no data. Other metadata edits stay history-free until v2. |
+| Serve skills through the Skills extension (SEP-2640) in v1? | No: prompts and plain `skill://` resources only (§8.4, Outcome C). | go-sdk v1.9.0 has no native support. Custom `skills/list` and `skills/get` handlers work, but Claude Code 2.1.337 never calls them. |
 | What can `duplicate_of` point to? | Any other papercut that isn't itself a duplicate, active or not (§4.5). | A late-found duplicate of a fixed or `wont_fix` papercut can still be linked. Cycles can't form; chains are followed to the root. |
 
 ---
