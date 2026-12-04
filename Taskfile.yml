@@ -38,7 +38,8 @@ tasks:
   setup:
     desc: Check prerequisites, download Go modules, and pre-build the pinned golangci-lint
     preconditions:
-      - sh: '{{if eq OS "windows"}}test -f "{{.BASH}}"{{else}}command -v bash{{end}}'
+      - &bash-precondition
+        sh: '{{if eq OS "windows"}}test -f "{{.BASH}}"{{else}}command -v bash{{end}}'
         msg: '{{if eq OS "windows"}}Git for Windows is required to run scripts: install it from https://git-scm.com/download/win and make sure `git` is on PATH.{{else}}bash is required to run scripts.{{end}}'
     cmds:
       - '"{{.BASH}}" scripts/check-prereqs.sh'
@@ -88,6 +89,27 @@ tasks:
     desc: Format every Go file with gofmt
     cmds:
       - gofmt -w .
+
+  # Deployments. Each checkout gets its own instance, the compose project
+  # papercuts-<instance name>, with an ephemeral loopback port; see AGENTS.md
+  # and scripts/deploy.sh. PAPERCUTS_INSTANCE overrides the instance name.
+  deploy:
+    desc: Build the image and (re)start this checkout's instance, then print its URL (needs Docker)
+    preconditions: [*bash-precondition]
+    cmds:
+      - '"{{.BASH}}" scripts/deploy.sh up'
+
+  deploy:down:
+    desc: Remove this checkout's instance, with its volume and image
+    preconditions: [*bash-precondition]
+    cmds:
+      - '"{{.BASH}}" scripts/deploy.sh down'
+
+  deploy:list:
+    desc: List the instances on this host, running and stopped, from every checkout
+    preconditions: [*bash-precondition]
+    cmds:
+      - '"{{.BASH}}" scripts/deploy.sh list'
 
   verify:
     desc: Run every verification tier (lint, test, test:integration), stopping at the first failure
