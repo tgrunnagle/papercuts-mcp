@@ -58,6 +58,23 @@ func mustLists(t *testing.T, pool *pgxpool.Pool, threshold float64) *Lists {
 	return l
 }
 
+// singleConnPool returns a pool of one connection on e's database, so a
+// query after a list call runs on the connection the list used.
+func (e env) singleConnPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(e.pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = 1
+	p, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	return p
+}
+
 // report is a NewPapercut with defaults: a description of the title, medium
 // severity, and no context or vector.
 func report(title string) store.NewPapercut {
@@ -168,6 +185,15 @@ func (e env) fullText(t *testing.T, q string, f Filter) []int64 {
 	ids, err := e.lists.FullText(ctx, q, f)
 	if err != nil {
 		t.Fatalf("full-text %q: %v", q, err)
+	}
+	return ids
+}
+
+func (e env) trigram(t *testing.T, q string, f Filter) []int64 {
+	t.Helper()
+	ids, err := e.lists.Trigram(ctx, q, f)
+	if err != nil {
+		t.Fatalf("trigram %q: %v", q, err)
 	}
 	return ids
 }

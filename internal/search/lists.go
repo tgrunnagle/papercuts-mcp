@@ -61,6 +61,40 @@ func (l *Lists) FullText(ctx context.Context, query string, f Filter) ([]int64, 
 	return ids, nil
 }
 
+// Trigram returns the ids of the papercuts whose title has a part that is
+// word-similar to query, ranked by word_similarity (docs/design/mvp.md § 7.1
+// item 2). It runs in its own transaction, which first sets
+// pg_trgm.word_similarity_threshold to the configured threshold with
+// set_config(…, true): SET LOCAL takes no bind parameters, and set_config
+// with is_local has the same transaction scope, so the setting never stays
+// on a pooled connection.
+func (l *Lists) Trigram(ctx context.Context, query string, f Filter) ([]int64, error) {
+	var a args
+	q := a.add(query) + "::text"
+	where, err := f.where(&a)
+	if err != nil {
+		return nil, err
+	}
+	sql := `SELECT p.id
+		FROM ` + fromClause + `
+		WHERE ` + q + ` <% p.title AND ` + where + `
+		ORDER BY word_similarity(` + q + `, p.title) DESC, p.id DESC` + limitClause
+	var ids []int64
+	err = pgx.BeginTxFunc(ctx, l.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT set_config('pg_trgm.word_similarity_threshold', $1, true)",
+			l.trigramThreshold); err != nil {
+			return err
+		}
+		var err error
+		ids, err = collectIDs(tx.Query(ctx, sql, a...))
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("search trigram list: %w", err)
+	}
+	return ids, nil
+}
+
 func collectIDs(rows pgx.Rows, err error) ([]int64, error) {
 	if err != nil {
 		return nil, err

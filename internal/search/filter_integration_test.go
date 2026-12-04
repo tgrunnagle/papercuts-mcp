@@ -22,14 +22,15 @@ func TestFilterState(t *testing.T) {
 	assertSet(t, "any", e.fullText(t, "widget", anyState), active, inactive)
 }
 
-// AC1.2: resolution and severity_min, through the full-text list. Every
-// other filter field is run too.
+// AC1.2: resolution and severity_min, through the full-text and trigram
+// lists. Every other filter field is run too.
 func TestFilterResolutionAndSeverity(t *testing.T) {
 	e := newEnv(t)
 	c := e.seedFilterCorpus(t)
 	for _, tc := range filterCases {
 		t.Run(tc.name, func(t *testing.T) {
 			assertSet(t, "full-text", e.fullText(t, "gadget", tc.f), tc.want(c)...)
+			assertSet(t, "trigram", e.trigram(t, "gadget", tc.f), tc.want(c)...)
 		})
 	}
 }
@@ -127,9 +128,11 @@ func TestFilterValuesAreBound(t *testing.T) {
 	} {
 		f := Filter{State: StateAny, ContextFilter: cf}
 		assertSet(t, "full-text with "+mustJSON(t, cf), e.fullText(t, "widget", f))
+		assertSet(t, "trigram with "+mustJSON(t, cf), e.trigram(t, "widget", f))
 	}
 	for _, q := range []string{hostile, `"` + hostile, `'); DROP TABLE papercuts; --`} {
 		assertSet(t, "full-text query "+q, e.fullText(t, q, anyState))
+		assertSet(t, "trigram query "+q, e.trigram(t, q, anyState))
 	}
 	badRes, badSev := papercuts.Resolution(hostile), papercuts.Severity(hostile)
 	for name, f := range map[string]Filter{
