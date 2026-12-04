@@ -49,6 +49,7 @@ type running struct {
 	once      sync.Once
 	exitCode  chan int
 	stderr    *syncBuffer
+	dbURL     string
 }
 
 // finish lets the slow tool return.
@@ -60,6 +61,12 @@ func (r *running) finish() { r.once.Do(func() { close(r.release) }) }
 // serve's signal, listen, listening, and MCP server seams for the rest of
 // the test.
 func startServe(t *testing.T, drain time.Duration) *running {
+	t.Helper()
+	return startServeEnv(t, drain, nil)
+}
+
+// startServeEnv is startServe with extra environment variables.
+func startServeEnv(t *testing.T, drain time.Duration, extra map[string]string) *running {
 	t.Helper()
 	r := &running{
 		entered:   make(chan struct{}, 1),
@@ -109,9 +116,13 @@ func startServe(t *testing.T, drain time.Duration) *running {
 		return s
 	}
 
+	r.dbURL = testdb.EmptyURL(t)
 	kv := map[string]string{
-		"PAPERCUTS_DATABASE_URL": testdb.EmptyURL(t),
+		"PAPERCUTS_DATABASE_URL": r.dbURL,
 		"PAPERCUTS_HTTP_ADDR":    ln.Addr().String(),
+	}
+	for k, v := range extra {
+		kv[k] = v
 	}
 	go func() { r.exitCode <- run([]string{"serve"}, lookupOf(kv), io.Discard, r.stderr) }()
 	select {

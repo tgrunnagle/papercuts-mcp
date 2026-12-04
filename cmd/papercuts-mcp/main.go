@@ -18,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/config"
+	"github.com/tgrunnagle/papercuts-mcp/internal/embed"
 	"github.com/tgrunnagle/papercuts-mcp/internal/httpserver"
 	"github.com/tgrunnagle/papercuts-mcp/internal/mcpserver"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store"
@@ -101,12 +102,14 @@ var (
 	listen = net.Listen
 	// listening is told the address serve listens on.
 	listening = func(net.Addr) {}
+	// newEmbedder builds the embedder from the EMBEDDING_* configuration.
+	newEmbedder = embed.New
 )
 
 // serve runs the server. Startup and shutdown are plain ordered calls: open
-// the pool, migrate, listen, serve until a signal; then drain and close the
-// pool. New steps are added to these sequences as plain calls; there is no
-// hook registry.
+// the pool, migrate, listen, start the backfill worker, serve until a
+// signal; then drain, stop the worker, and close the pool. New steps are
+// added to these sequences as plain calls; there is no hook registry.
 func serve(args []string, lookup env, stderr io.Writer) int {
 	if code, ok := parseFlags(newFlagSet("serve", stderr), args, 0); !ok {
 		return code
@@ -155,6 +158,7 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	// Restore the default signal behavior once the first signal arrives, so
 	// a second one kills the process during the drain and the pool close.
 	context.AfterFunc(sigCtx, stop)
+	stopWorker := startBackfill(ctx, cfg, pool, log)
 	log.InfoContext(ctx, "serving MCP over streamable HTTP", slog.String("addr", ln.Addr().String()))
 	listening(ln.Addr())
 	err = httpserver.Serve(sigCtx, ln, h, shutdownTimeout)
@@ -167,12 +171,37 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	default:
 		log.ErrorContext(ctx, "HTTP server failed")
 	}
+	stopWorker()
 	// The pool closes last, after every step that may still use it.
 	closePool(ctx, closeAll, drained, log)
 	if err != nil {
 		return fail(stderr, "serve", err)
 	}
 	return exitOK
+}
+
+// startBackfill starts the embedding backfill worker (docs/design/mvp.md
+// § 6.3) and returns the function that stops it, which waits at most
+// embed.StopTimeout. With EMBEDDING_ENABLED=false there is no worker and the
+// returned function does nothing.
+func startBackfill(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log *slog.Logger) (stop func()) {
+	if !cfg.Embedding.Enabled {
+		return func() {}
+	}
+	w := embed.NewBackfill(store.New(pool), newEmbedder(cfg.Embedding), embed.BackfillOptions{
+		Interval: cfg.Embedding.BackfillInterval,
+		Logger:   log,
+	})
+	stopFn := w.Start(ctx)
+	log.InfoContext(ctx, "embedding backfill worker started", slog.Duration("interval", cfg.Embedding.BackfillInterval))
+	return func() {
+		if err := stopFn(); err != nil {
+			log.WarnContext(ctx, "embedding backfill worker did not stop in time; continuing shutdown",
+				slog.Duration("timeout", embed.StopTimeout))
+			return
+		}
+		log.InfoContext(ctx, "embedding backfill worker stopped")
+	}
 }
 
 // closePool closes the pool. After an incomplete drain, an abandoned request

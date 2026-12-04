@@ -657,7 +657,8 @@ Implementations:
   `EMBEDDING_REQUEST_DIMENSIONS=true` it also sends `dimensions: EMBEDDING_DIMENSIONS`, which
   OpenAI `text-embedding-3-*` models use to shorten their vectors (e.g. `text-embedding-3-large`
   at 1536).
-- `noop`: used when `EMBEDDING_ENABLED=false`. Vector search is skipped.
+- `noop`: used when `EMBEDDING_ENABLED=false`. Vector search is skipped. Its embed calls return
+  the `embed.ErrDisabled` sentinel, so callers can tell a disabled embedder from a failing one.
 - `fake`: deterministic hash-based vectors for tests.
 
 **Data sent to the embedder.** The embedder receives the text of every papercut (title,
@@ -667,17 +668,28 @@ example), it goes to that provider. The README and §9 say so.
 
 ### 6.2 What gets embedded
 
-The embedded text is `title + "\n\n" + description + "\n\nWorkaround: " + current_workaround`. A
-`workaround` addendum increments `embedding_version`, which marks the embedding stale.
+The embedded text is `title + "\n\n" + description + "\n\nWorkaround: " + current_workaround`. The
+`"\n\nWorkaround: "` suffix is omitted when the papercut has no workaround. A `workaround` addendum
+increments `embedding_version`, which marks the embedding stale.
 
 ### 6.3 Lifecycle
 
+- **Timeouts.** `EMBEDDING_TIMEOUT` (default 5 s) bounds the embed on report and every query
+  embed: every call with one text. A call with more than one text (a backfill or `reembed` batch)
+  uses a fixed 60 s instead, so a slow batch on a local model is not counted as a failure. The
+  client does not retry; the backfill worker's backoff does.
 - **On report:** the new text is embedded synchronously, with a timeout
-  (`EMBEDDING_TIMEOUT`, default 5 s). That vector is used for the duplicate check and stored with
+  (`EMBEDDING_TIMEOUT`, default 5 s), after redaction and before the create transaction opens. That vector is used for the duplicate check and stored with
   the row (`embedded_version = embedding_version = 1`). If embedding fails, the row is stored
   without a vector, so it is stale, and the duplicate check runs without the vector signal.
 - **Backfill worker:** every `EMBEDDING_BACKFILL_INTERVAL` (default 30 s), embeds stale rows in
-  batches of 32, with exponential backoff while the embedder is failing.
+  batches of 32, with exponential backoff while the embedder is failing: the wait doubles from the
+  interval up to 5 minutes and returns to the interval after the first cycle that does not fail.
+  - When a batch fails, its rows are retried one at a time in the same cycle, so a row the
+    embedder always rejects (for example, text over the model's context window) does not block
+    the rows behind it. A row that fails alone stays stale and is retried on later cycles. Each
+    cycle walks the stale rows once in id order, so the embedder is offered each row at most twice
+    per cycle and a cycle always ends.
   - Only one worker runs at a time across all `serve` processes. For each cycle the worker acquires
     a connection and opens a transaction on it that does **nothing but** call
     `pg_try_advisory_xact_lock`; a process that doesn't get the lock skips the cycle. That
@@ -692,6 +704,10 @@ The embedded text is `title + "\n\n" + description + "\n\nWorkaround: " + curren
     at once, so occurrence and addendum writes never wait on embedder calls. If a `workaround`
     addendum committed in the meantime, the update matches nothing and the row stays stale for the
     next cycle.
+  - `serve` starts the worker after its startup checks and before it accepts requests, and stops
+    it after the request drain and before the pool closes. Stopping cancels the embedder call in
+    flight and commits the cycle lock's transaction, and is bounded at 5 s. With
+    `EMBEDDING_ENABLED=false` no worker runs.
 - **Query time:** if embedding the query fails, the vector list is dropped from fusion. The response
   includes `"degraded": ["vector"]` so agents know.
 
@@ -1266,10 +1282,13 @@ Items 1.4 and 1.7 landed together as one issue (#13) as pure packages (`internal
   `possible_duplicates`; a test with a secret that pushes a field past its length limit.
 
 ### Epic 2 — Embeddings
+Items 2.1 and 2.2 landed together as one issue (#16), after items 1.6 and 4.1: the embed on report
+needs the service `Create` and its redaction (1.6), and the worker needs a running `serve` (4.1).
+The `embedding_version` bump on workaround addendums was delivered with 1.5 (#14).
 - **2.1 Embedder interface, OpenAI-compatible client, fake, and noop.** ← 0.2. AC: §6.1; doc/query
   prefixes; optional `dimensions` request field; timeout handling; HTTP client tests against a stub
   server; dimension mismatch in the response raises an error.
-- **2.2 Embedding lifecycle.** ← 1.5, 2.1. AC: synchronous embed on report with fallback to stale;
+- **2.2 Embedding lifecycle.** ← 1.5, 1.6, 2.1, 4.1. AC: synchronous embed on report with fallback to stale;
   `embedding_version` bumped by workaround addendums (landed with 1.5); a single backfill worker
   (`pg_try_advisory_xact_lock` in a transaction that does nothing else) with batching, backoff,
   version-conditional write-backs, each in its own short transaction that takes the shared serve
@@ -1361,7 +1380,8 @@ Items 4.1 and 4.5 landed together as one issue (#21).
   config, a workflow example.
 - **6.4 Container smoke test in CI.** ← 6.2. AC: §11 smoke test job.
 
-Suggested order: Epic 0 → 1 → (2 ∥ 4.1) → 3 → 4 → 5 → 6. Epics 2 and 4.1 can run in parallel.
+Suggested order: Epic 0 → 1 → 4.1 → 2 → 3 → 4 → 5 → 6. Epic 2 follows 4.1, because the backfill
+worker runs inside `serve`.
 
 ---
 
