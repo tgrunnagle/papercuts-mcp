@@ -150,26 +150,24 @@ type NotFoundError struct {
 }
 
 func (e *NotFoundError) Error() string {
-	var msg string
-	switch len(e.IDs) {
-	case 0:
-		msg = "papercut " + strconv.FormatInt(e.ID, 10) + " not found"
-	case 1:
-		msg = "papercut " + strconv.FormatInt(e.IDs[0], 10) + " not found"
-	default:
-		ids := make([]string, len(e.IDs))
-		for i, id := range e.IDs {
-			ids[i] = strconv.FormatInt(id, 10)
+	ids := e.IDs
+	if len(ids) == 0 {
+		ids = []int64{e.ID}
+	}
+	var msg, check string
+	if len(ids) == 1 {
+		msg, check = "papercut "+strconv.FormatInt(ids[0], 10)+" not found", "check the id"
+	} else {
+		strs := make([]string, len(ids))
+		for i, id := range ids {
+			strs[i] = strconv.FormatInt(id, 10)
 		}
-		msg = "papercuts " + strings.Join(ids, ", ") + " not found"
+		msg, check = "papercuts "+strings.Join(strs, ", ")+" not found", "check the ids"
 	}
 	if e.Field != "" && e.Field != "id" {
 		msg = e.Field + ": " + msg
 	}
-	if len(e.IDs) > 1 {
-		return msg + "; check the ids (papercuts_search finds papercuts)"
-	}
-	return msg + "; check the id (papercuts_search finds papercuts)"
+	return msg + "; " + check + " (papercuts_search finds papercuts)"
 }
 
 // printablePath quotes a path that holds a non-printable character, such as

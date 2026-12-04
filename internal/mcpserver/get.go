@@ -24,7 +24,7 @@ const getDescription = "Get full papercuts by id: the original report with its c
 // getIn is the papercuts_get input (docs/design/mvp.md § 8.3).
 type getIn struct {
 	IDs            []int64  `json:"ids" jsonschema:"The papercut ids to get, 1 to 20."`
-	AddendumLimit  *int     `json:"addendum_limit,omitempty" jsonschema:"The most addendums to return per papercut, newest first: default 20, at most 200 with one id and 50 with several."`
+	AddendumLimit  *int     `json:"addendum_limit,omitempty" jsonschema:"The most addendums to return per papercut, newest first: default 20; 0 to 200 with one id and 0 to 50 with several. 0 returns no addendums, only addendum_counts and addendums_truncated."`
 	AddendumKinds  []string `json:"addendum_kinds,omitempty" jsonschema:"Return only addendums of these kinds (default: every kind). addendum_counts still counts every kind."`
 	AddendumBefore *int64   `json:"addendum_before,omitempty" jsonschema:"Return only addendums older than this addendum id: the id of the oldest addendum a previous call returned. Only with one id, and it must be an addendum of that papercut."`
 }

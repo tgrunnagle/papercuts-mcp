@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -68,8 +69,25 @@ func TestToolErrorMessages(t *testing.T) {
 	if goErr != nil || !res.IsError || strings.Contains(text(res), "relation") || !strings.Contains(text(res), SearchToolName) {
 		t.Errorf("internal error: result %q, err %v; want a generic isError naming the tool", text(res), goErr)
 	}
-	if !strings.Contains(logs.String(), "relation") {
-		t.Errorf("internal error was not logged: %q", logs.String())
+	if !strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), "relation") {
+		t.Errorf("internal error was not logged at ERROR: %q", logs.String())
+	}
+
+	// A cancelled call still gets the generic message, but nothing on the
+	// server failed, so it is logged at DEBUG rather than ERROR.
+	for _, cancel := range []error{
+		fmt.Errorf("search: %w", context.Canceled),
+		fmt.Errorf("get: %w", context.DeadlineExceeded),
+	} {
+		logs.Reset()
+		log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		res, _, goErr := toolError[searchOut](ctx, log, SearchToolName, cancel)
+		if goErr != nil || !res.IsError || !strings.Contains(text(res), SearchToolName) {
+			t.Errorf("%v: result %q, err %v; want a generic isError naming the tool", cancel, text(res), goErr)
+		}
+		if !strings.Contains(logs.String(), "level=DEBUG") || strings.Contains(logs.String(), "level=ERROR") {
+			t.Errorf("%v: logged %q, want DEBUG only", cancel, logs.String())
+		}
 	}
 }
 

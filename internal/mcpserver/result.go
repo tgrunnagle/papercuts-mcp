@@ -23,7 +23,8 @@ func result[Out any](out Out) (*mcp.CallToolResult, Out, error) {
 // service's message, which tells the agent what to change (§ 8.3), with no
 // structuredContent. Any other error, such as a database failure, is logged
 // and becomes an isError result with a generic message, so no internal
-// detail reaches the client.
+// detail reaches the client. A cancelled or timed-out call is logged at
+// Debug instead of Error, since nothing on the server failed.
 func toolError[Out any](ctx context.Context, log *slog.Logger, tool string, err error) (*mcp.CallToolResult, Out, error) {
 	var zero Out
 	var (
@@ -33,7 +34,11 @@ func toolError[Out any](ctx context.Context, log *slog.Logger, tool string, err 
 	)
 	msg := err.Error()
 	if !errors.As(err, &ve) && !errors.As(err, &se) && !errors.As(err, &ne) {
-		log.ErrorContext(ctx, "tool call failed", slog.String("tool", tool), slog.String("error", msg))
+		level := slog.LevelError
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			level = slog.LevelDebug
+		}
+		log.Log(ctx, level, "tool call failed", slog.String("tool", tool), slog.String("error", msg))
 		msg = tool + " failed with an internal error; retry the call, and if it keeps failing report it to the server operator"
 	}
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: msg}}}, zero, nil
