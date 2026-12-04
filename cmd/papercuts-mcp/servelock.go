@@ -161,7 +161,7 @@ func (l *serveLock) release(ctx context.Context) {
 	defer cancel()
 	// Closing the connection frees the lock too; the explicit unlock makes
 	// the release not depend on when the server notices the close.
-	_, _ = l.conn.Exec(rctx, "SELECT pg_advisory_unlock_shared($1)", store.ServeLockKey)
+	store.UnlockServeLockShared(rctx, l.conn)
 	_ = l.conn.Close(rctx)
 	l.log.InfoContext(ctx, "serve lock released")
 }

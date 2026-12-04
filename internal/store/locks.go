@@ -45,6 +45,20 @@ func TryServeLockExclusive(ctx context.Context, conn *pgx.Conn) (ok bool, err er
 	return tryLock(ctx, conn, "SELECT pg_try_advisory_lock($1)")
 }
 
+// UnlockServeLockShared frees the serve key that TryServeLockShared took on
+// conn. On a lost connection the server has freed it already, so a failure
+// is ignored.
+func UnlockServeLockShared(ctx context.Context, conn *pgx.Conn) {
+	_, _ = conn.Exec(ctx, "SELECT pg_advisory_unlock_shared($1)", ServeLockKey)
+}
+
+// UnlockServeLockExclusive frees the serve key that TryServeLockExclusive
+// took on conn. On a lost connection the server has freed it already, so a
+// failure is ignored.
+func UnlockServeLockExclusive(ctx context.Context, conn *pgx.Conn) {
+	_, _ = conn.Exec(ctx, "SELECT pg_advisory_unlock($1)", ServeLockKey)
+}
+
 func tryLock(ctx context.Context, conn *pgx.Conn, sql string) (bool, error) {
 	var granted bool
 	if err := conn.QueryRow(ctx, sql, ServeLockKey).Scan(&granted); err != nil {

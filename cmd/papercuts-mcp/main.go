@@ -129,9 +129,8 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, "serve", err)
 	}
-	// Until the server runs, a failed startup step closes the pool, and then
-	// releases the serve lock, here; once it runs, closePool closes the pool
-	// after the drain and the lock is released after that.
+	// Each startup step extends startupCleanup with what it must undo; it is
+	// cleared once the server runs.
 	startupCleanup := closeAll
 	defer func() {
 		if startupCleanup != nil {

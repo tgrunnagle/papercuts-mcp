@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,10 +11,6 @@ import (
 	"github.com/tgrunnagle/papercuts-mcp/internal/embed"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store"
 )
-
-// errServerRunning is returned by reembed when it cannot take the serve key
-// exclusively.
-var errServerRunning = errors.New("a papercuts-mcp server is running; stop it first (or wait for the reembed or reindex that holds the serve lock)")
 
 // countTimeout bounds the stale count reembed reports after it was
 // interrupted.
@@ -27,8 +22,8 @@ const countTimeout = 5 * time.Second
 // unless it already is. Plain reembed embeds the stale rows and the rows from
 // another model; --all marks every row stale first. It runs backfill passes
 // until no row is stale, or until they stop making progress
-// (reembedPasses), and exits 1 when rows are still stale. A rerun resumes. SIGINT or SIGTERM stops it, and
-// the lock is released either way.
+// (reembedPasses), and exits 1 when rows are still stale. A rerun resumes.
+// SIGINT or SIGTERM stops it, and the lock is released either way.
 func reembed(args []string, lookup env, stderr io.Writer) int {
 	fs := newFlagSet("reembed", stderr)
 	dims := fs.Int("dims", 0, fmt.Sprintf("change the vector column to `N` dimensions (1 to %d, and equal to %s) before re-embedding", config.MaxEmbeddingDimensions, config.EnvEmbeddingDimensions))
@@ -76,12 +71,9 @@ func runReembed(ctx context.Context, cfg *config.Config, log *slog.Logger, newDi
 		return err
 	}
 	if !ok {
-		return errServerRunning
+		return store.ErrServerRunning
 	}
-	defer func() {
-		// On a lost connection the server has released the lock already.
-		_, _ = conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", store.ServeLockKey)
-	}()
+	defer store.UnlockServeLockExclusive(context.WithoutCancel(ctx), conn)
 
 	col, err := store.EmbeddingDimensions(ctx, conn)
 	if err != nil {
