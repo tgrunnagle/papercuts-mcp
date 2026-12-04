@@ -29,7 +29,7 @@ func dbServer(t *testing.T, pool *pgxpool.Pool) string {
 		t.Fatal(err)
 	}
 	h, err := NewHandler(Options{
-		MCP:            mcpserver.New("test"),
+		MCP:            mcpserver.New("test", mcpserver.Options{}),
 		AllowedOrigins: defaultOrigins,
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Ping:           pool.Ping,

@@ -1027,7 +1027,7 @@ v1 the only one is `maintenance` (§6.4).
 | Tool | Input | Output |
 |------|-------|--------|
 | `papercuts_search` | `query?` (at most 1000 characters after redaction and trimming), `state?` (`active` default \| `inactive` \| `any`), `resolution?`, `context_filter?`, `context_prefer?`, `severity_min?`, `seen_since?`, `resolved_since?`, `sort?` (browse mode only), `limit?` (default 10, max 50), `cursor?` (browse mode only); combinations as in §7.3 | `results[]` of summaries, `next_cursor?`, `degraded?` |
-| `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (per papercut, newest first by `id`, §4.2; default 20, max 200 with one id and 50 with several; a larger value is an `isError`), `addendum_kinds?` (any of `note`, `workaround`, `occurrence`, `state_change`; default all), `addendum_before?` (an addendum id of the requested papercut, else an `isError`; only with one id; returns addendums with `id < addendum_before`) | full papercuts: report, metadata (with `duplicate_root?`), projection values, `addendums[]` (including `state_change` entries), and per papercut `addendum_counts` (total per kind, ignoring `addendum_kinds`) and `addendums_truncated` (more addendums matching `addendum_kinds` exist; page with `addendum_before` set to the oldest one returned) |
+| `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (per papercut, newest first by `id`, §4.2; default 20, max 200 with one id and 50 with several; a larger value is an `isError`), `addendum_kinds?` (any of `note`, `workaround`, `occurrence`, `state_change`; default all), `addendum_before?` (an addendum id of the requested papercut, else an `isError`; only with one id; returns addendums with `id < addendum_before`) | full papercuts: report, metadata (with `duplicate_root?`), projection values, `addendums[]` (including `state_change` entries), and per papercut `addendum_counts` (total per kind, ignoring `addendum_kinds`) and `addendums_truncated` (more addendums matching `addendum_kinds` exist; page with `addendum_before` set to the oldest one returned); `not_found?` lists requested ids that do not exist, and only a call in which none exist is an `isError` naming them |
 | `papercuts_report` | `title`, `description`, `workaround?`, `severity?`, `context?`, `confirm_new?` | `status: "created" \| "possible_duplicates"`, `papercut?`, `candidates?` (each with `match_kind`), `redacted?` |
 | `papercuts_record_occurrence` | `id`, `body?`, `context?`, `reopen?` (required to record on an inactive papercut) | updated summary |
 | `papercuts_add_addendum` | `id`, `kind: "note" \| "workaround"`, `body`, `context?` | the addendum plus the updated summary |
@@ -1565,7 +1565,9 @@ Items 4.1 and 4.5 landed together as one issue (#21).
   `addendum_limit` caps (200 with one id, 50 with several, `isError` above), the `addendum_kinds`
   filter, `addendum_counts` ignoring that filter, and `addendums_truncated` with paging through
   `addendum_before`, including a page boundary between the two addendums a `reopen: true` call
-  writes; E2E tests.
+  writes; E2E tests. It owns the paged addendum store read (per-papercut limit, kind filter,
+  `addendum_before` bound, per-kind counts) and the one summary encoder in `internal/mcpserver`
+  that cuts `current_workaround` and sets `workaround_truncated`, which 4.3 and 4.4 reuse.
 - **4.3 Write tools: `papercuts_report`, `papercuts_record_occurrence`, `papercuts_add_addendum`.**
   ← 1.6, 1.7, 3.4, 4.1. AC: §8.3; `possible_duplicates` flow, including the regression flow through
   `reopen: true`; `redacted` in responses; `isError` results for rule violations; E2E tests.

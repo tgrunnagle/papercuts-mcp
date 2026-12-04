@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -23,7 +24,11 @@ type Record = papercuts.Record
 var _ papercuts.Store = (*Store)(nil)
 
 // MaxGetIDs is the most ids one Get accepts.
-const MaxGetIDs = 20
+const MaxGetIDs = papercuts.MaxGetIDs
+
+// GetQuery selects the papercuts and the page of addendums Get reads
+// (papercuts.GetQuery).
+type GetQuery = papercuts.GetQuery
 
 // Create stores a report: its papercuts, papercut_metadata, and
 // papercut_search rows, in one write transaction. The projection row has
@@ -100,20 +105,34 @@ func (s *Store) InsertPapercut(ctx context.Context, tx pgx.Tx, np NewPapercut) (
 
 // Get reads 1 to MaxGetIDs papercuts by id. It returns the papercuts found,
 // in the order their ids were first requested, and the requested ids that do
-// not exist; a missing id is not an error. Each record has all of its
-// addendums, newest first.
+// not exist; a missing id is not an error.
+//
+// Each record has the page of its addendums q selects, newest first by id
+// (docs/design/mvp.md § 4.2): at most q.AddendumLimit of the kinds in
+// q.AddendumKinds (every kind when it is empty), older than
+// q.AddendumBefore when that is set. AddendumsTruncated says whether more
+// such addendums exist, and AddendumCounts holds the total per kind,
+// whatever the page. q.AddendumBefore needs exactly one id, and must name an
+// addendum of that papercut when it exists, or Get returns
+// papercuts.ErrAddendumNotOwned.
 //
 // Get takes no lock, so it succeeds while maintenance holds the serve key.
 // It reads in one REPEATABLE READ, read-only transaction, so a record and its
 // addendums come from the same snapshot.
-func (s *Store) Get(ctx context.Context, ids []int64) (found []Record, missing []int64, err error) {
-	if len(ids) < 1 || len(ids) > MaxGetIDs {
-		return nil, nil, fmt.Errorf("get: want 1 to %d ids, got %d", MaxGetIDs, len(ids))
+func (s *Store) Get(ctx context.Context, q GetQuery) (found []Record, missing []int64, err error) {
+	if len(q.IDs) < 1 || len(q.IDs) > MaxGetIDs {
+		return nil, nil, fmt.Errorf("get: want 1 to %d ids, got %d", MaxGetIDs, len(q.IDs))
+	}
+	if q.AddendumLimit < 0 {
+		return nil, nil, fmt.Errorf("get: addendum limit must not be negative, got %d", q.AddendumLimit)
+	}
+	if q.AddendumBefore != nil && len(q.IDs) != 1 {
+		return nil, nil, fmt.Errorf("get: addendum_before needs exactly one id, got %d", len(q.IDs))
 	}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
 		func(tx pgx.Tx) error {
 			var err error
-			found, missing, err = getTx(ctx, tx, ids)
+			found, missing, err = getTx(ctx, tx, q)
 			return err
 		})
 	if err != nil {
@@ -122,7 +141,8 @@ func (s *Store) Get(ctx context.Context, ids []int64) (found []Record, missing [
 	return found, missing, nil
 }
 
-func getTx(ctx context.Context, tx pgx.Tx, ids []int64) ([]Record, []int64, error) {
+func getTx(ctx context.Context, tx pgx.Tx, q GetQuery) ([]Record, []int64, error) {
+	ids := q.IDs
 	rows, err := tx.Query(ctx, `
 		SELECT p.id, p.title, p.description, p.workaround, p.context, p.created_at,
 		       `+metadataColumnsOf("m")+`,
@@ -152,6 +172,10 @@ func getTx(ctx context.Context, tx pgx.Tx, ids []int64) ([]Record, []int64, erro
 			return nil, nil, fmt.Errorf("papercut %d has no search projection row; run papercuts-mcp reindex", pc.ID)
 		}
 		md.Severity, md.Resolution = papercuts.Severity(sev), toResolution(res)
+		r.AddendumCounts = map[papercuts.AddendumKind]int{}
+		for _, k := range papercuts.AddendumKinds {
+			r.AddendumCounts[k] = 0
+		}
 		byID[pc.ID] = &r
 	}
 	if err := rows.Err(); err != nil {
@@ -159,28 +183,15 @@ func getTx(ctx context.Context, tx pgx.Tx, ids []int64) ([]Record, []int64, erro
 	}
 
 	if len(byID) > 0 {
-		rows, err = tx.Query(ctx, `
-			SELECT `+addendumColumns+`
-			FROM addendums
-			WHERE papercut_id = ANY($1)
-			ORDER BY papercut_id, id DESC`, ids)
-		if err != nil {
-			return nil, nil, err
-		}
-		for rows.Next() {
-			a, err := scanAddendum(rows)
-			if err != nil {
-				rows.Close()
+		if q.AddendumBefore != nil {
+			if err := checkAddendumOwner(ctx, tx, *q.AddendumBefore, ids[0]); err != nil {
 				return nil, nil, err
 			}
-			r, ok := byID[a.PapercutID]
-			if !ok {
-				rows.Close()
-				return nil, nil, fmt.Errorf("papercut %d has no metadata row", a.PapercutID)
-			}
-			r.Addendums = append(r.Addendums, a)
 		}
-		if err := rows.Err(); err != nil {
+		if err := readAddendums(ctx, tx, q, byID); err != nil {
+			return nil, nil, err
+		}
+		if err := countAddendums(ctx, tx, ids, byID); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -213,6 +224,86 @@ func getTx(ctx context.Context, tx pgx.Tx, ids []int64) ([]Record, []int64, erro
 		}
 	}
 	return found, missing, nil
+}
+
+// checkAddendumOwner returns papercuts.ErrAddendumNotOwned unless addendum
+// id belongs to papercut owner.
+func checkAddendumOwner(ctx context.Context, tx pgx.Tx, id, owner int64) error {
+	var got int64
+	err := tx.QueryRow(ctx, `SELECT papercut_id FROM addendums WHERE id = $1`, id).Scan(&got)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && got != owner) {
+		return papercuts.ErrAddendumNotOwned
+	}
+	return err
+}
+
+// readAddendums reads each papercut's page of addendums: at most
+// q.AddendumLimit per papercut, newest first by id, of q.AddendumKinds, below
+// q.AddendumBefore. It reads one more row per papercut than the limit to
+// learn whether the page is truncated; with a limit of 0 that row is the
+// only one read.
+func readAddendums(ctx context.Context, tx pgx.Tx, q GetQuery, byID map[int64]*Record) error {
+	var kinds []string
+	for _, k := range q.AddendumKinds {
+		kinds = append(kinds, string(k))
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT `+addendumColumns+`
+		FROM (
+		  SELECT a.*, row_number() OVER (PARTITION BY a.papercut_id ORDER BY a.id DESC) AS rn
+		  FROM addendums a
+		  WHERE a.papercut_id = ANY($1)
+		    AND ($2::text[] IS NULL OR a.kind::text = ANY($2::text[]))
+		    AND ($3::bigint IS NULL OR a.id < $3)
+		) page
+		WHERE rn <= $4
+		ORDER BY papercut_id, id DESC`, q.IDs, kinds, q.AddendumBefore, q.AddendumLimit+1)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		a, err := scanAddendum(rows)
+		if err != nil {
+			return err
+		}
+		r, ok := byID[a.PapercutID]
+		if !ok {
+			return fmt.Errorf("papercut %d has no metadata row", a.PapercutID)
+		}
+		if len(r.Addendums) == q.AddendumLimit {
+			r.AddendumsTruncated = true
+			continue
+		}
+		r.Addendums = append(r.Addendums, a)
+	}
+	return rows.Err()
+}
+
+// countAddendums sets each papercut's AddendumCounts to its total number of
+// addendums per kind.
+func countAddendums(ctx context.Context, tx pgx.Tx, ids []int64, byID map[int64]*Record) error {
+	rows, err := tx.Query(ctx, `
+		SELECT papercut_id, kind::text, count(*)
+		FROM addendums
+		WHERE papercut_id = ANY($1)
+		GROUP BY papercut_id, kind`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var kind string
+		var n int
+		if err := rows.Scan(&id, &kind, &n); err != nil {
+			return err
+		}
+		if r, ok := byID[id]; ok {
+			r.AddendumCounts[papercuts.AddendumKind(kind)] = n
+		}
+	}
+	return rows.Err()
 }
 
 // metadataCols are the papercut_metadata columns, in the order scanMetadata

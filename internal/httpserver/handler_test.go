@@ -46,7 +46,7 @@ func readyStubs() (func(context.Context) error, func(context.Context) (migration
 func newTestServer(t *testing.T, srv *mcp.Server, log *slog.Logger) string {
 	t.Helper()
 	if srv == nil {
-		srv = mcpserver.New("test")
+		srv = mcpserver.New("test", mcpserver.Options{})
 	}
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))

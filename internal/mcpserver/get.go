@@ -1,0 +1,161 @@
+package mcpserver
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
+)
+
+// GetToolName is the name of the get tool.
+const GetToolName = "papercuts_get"
+
+const getDescription = "Get full papercuts by id: the original report with its context, the current metadata " +
+	"(severity, state, resolution, duplicate_root), the current workaround in full, and the addendum history " +
+	"(notes, workarounds, occurrences, state changes), newest first. " +
+	"Use it after papercuts_search to read a papercut in detail. " +
+	"Addendums are paged: addendum_counts gives the total per kind, and when addendums_truncated is true, " +
+	"call again with that one id and addendum_before set to the id of the oldest addendum returned. " +
+	"Ids that do not exist are listed in not_found."
+
+// getIn is the papercuts_get input (docs/design/mvp.md § 8.3).
+type getIn struct {
+	IDs            []int64  `json:"ids" jsonschema:"The papercut ids to get, 1 to 20."`
+	AddendumLimit  *int     `json:"addendum_limit,omitempty" jsonschema:"The most addendums to return per papercut, newest first: default 20; 0 to 200 with one id and 0 to 50 with several. 0 returns no addendums, only addendum_counts and addendums_truncated."`
+	AddendumKinds  []string `json:"addendum_kinds,omitempty" jsonschema:"Return only addendums of these kinds (default: every kind). addendum_counts still counts every kind."`
+	AddendumBefore *int64   `json:"addendum_before,omitempty" jsonschema:"Return only addendums older than this addendum id: the id of the oldest addendum a previous call returned. Only with one id, and it must be an addendum of that papercut."`
+}
+
+// getOut is the papercuts_get output.
+type getOut struct {
+	Papercuts []papercutOut `json:"papercuts"`
+	// NotFound lists the requested ids that name no papercut.
+	NotFound []int64 `json:"not_found,omitempty"`
+}
+
+// papercutOut is a full papercut: the report, the metadata, the projection
+// values, and a page of addendums.
+type papercutOut struct {
+	ID       int64       `json:"id"`
+	Report   reportOut   `json:"report"`
+	Metadata metadataOut `json:"metadata"`
+	// CurrentWorkaround is the full text, never cut; null when there is none.
+	CurrentWorkaround  *string        `json:"current_workaround"`
+	OccurrenceCount    int            `json:"occurrence_count"`
+	LastSeenAt         time.Time      `json:"last_seen_at"`
+	Addendums          []addendumOut  `json:"addendums"`
+	AddendumCounts     addendumCounts `json:"addendum_counts"`
+	AddendumsTruncated bool           `json:"addendums_truncated"`
+}
+
+// reportOut is the original, insert-only report (docs/design/mvp.md § 4.1).
+type reportOut struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	// Workaround is the workaround given with the report, if any.
+	Workaround *string        `json:"workaround,omitempty"`
+	Context    map[string]any `json:"context"`
+	CreatedAt  time.Time      `json:"created_at"`
+}
+
+// metadataOut is the editable metadata (docs/design/mvp.md § 4.5).
+type metadataOut struct {
+	Severity       papercuts.Severity    `json:"severity"`
+	Active         bool                  `json:"active"`
+	Resolution     *papercuts.Resolution `json:"resolution,omitempty"`
+	ResolutionNote *string               `json:"resolution_note,omitempty"`
+	DuplicateOf    *int64                `json:"duplicate_of,omitempty"`
+	// DuplicateRoot is the end of the duplicate_of chain, present only on a
+	// duplicate.
+	DuplicateRoot *int64         `json:"duplicate_root,omitempty"`
+	ResolvedAt    *time.Time     `json:"resolved_at,omitempty"`
+	Context       map[string]any `json:"context"`
+	UpdatedAt     time.Time      `json:"updated_at"`
+}
+
+// addendumOut is one addendum (docs/design/mvp.md § 4.2).
+type addendumOut struct {
+	ID   int64                  `json:"id"`
+	Kind papercuts.AddendumKind `json:"kind"`
+	// Body is absent on a state_change and may be absent on an occurrence.
+	Body      *string        `json:"body,omitempty"`
+	Context   map[string]any `json:"context"`
+	CreatedAt time.Time      `json:"created_at"`
+}
+
+// addendumCounts is a papercut's total number of addendums per kind.
+type addendumCounts struct {
+	Note        int `json:"note"`
+	Workaround  int `json:"workaround"`
+	Occurrence  int `json:"occurrence"`
+	StateChange int `json:"state_change"`
+}
+
+var getInputSchema = inputSchema[getIn](func(p map[string]*jsonschema.Schema) {
+	p["addendum_kinds"].Items.Enum = enum(papercuts.AddendumKinds)
+})
+
+func addGetTool(s *mcp.Server, opts Options) {
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        GetToolName,
+		Description: getDescription,
+		InputSchema: getInputSchema,
+		Annotations: readOnly("Get papercuts"),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in getIn) (*mcp.CallToolResult, getOut, error) {
+		res, err := opts.Getter.Get(ctx, papercuts.GetInput{
+			IDs: in.IDs, AddendumLimit: in.AddendumLimit, AddendumKinds: in.AddendumKinds, AddendumBefore: in.AddendumBefore,
+		})
+		if err != nil {
+			return toolError[getOut](ctx, opts.Logger, GetToolName, err)
+		}
+		out := getOut{Papercuts: make([]papercutOut, len(res.Records)), NotFound: res.NotFound}
+		for i, r := range res.Records {
+			out.Papercuts[i] = newPapercut(r)
+		}
+		return result(out)
+	})
+}
+
+// newPapercut encodes a record as a full papercut.
+func newPapercut(r papercuts.Record) papercutOut {
+	pc, md, pr := r.Papercut, r.Metadata, r.Projection
+	out := papercutOut{
+		ID: pc.ID,
+		Report: reportOut{
+			Title: pc.Title, Description: pc.Description, Workaround: pc.Workaround,
+			Context: orEmpty(pc.Context), CreatedAt: pc.CreatedAt,
+		},
+		Metadata: metadataOut{
+			Severity: md.Severity, Active: md.Active, Resolution: md.Resolution, ResolutionNote: md.ResolutionNote,
+			DuplicateOf: md.DuplicateOf, DuplicateRoot: r.DuplicateRoot, ResolvedAt: md.ResolvedAt,
+			Context: orEmpty(md.Context), UpdatedAt: md.UpdatedAt,
+		},
+		CurrentWorkaround:  pr.CurrentWorkaround,
+		OccurrenceCount:    pr.OccurrenceCount,
+		LastSeenAt:         pr.LastSeenAt,
+		Addendums:          make([]addendumOut, len(r.Addendums)),
+		AddendumsTruncated: r.AddendumsTruncated,
+		AddendumCounts: addendumCounts{
+			Note:        r.AddendumCounts[papercuts.AddendumNote],
+			Workaround:  r.AddendumCounts[papercuts.AddendumWorkaround],
+			Occurrence:  r.AddendumCounts[papercuts.AddendumOccurrence],
+			StateChange: r.AddendumCounts[papercuts.AddendumStateChange],
+		},
+	}
+	for i, a := range r.Addendums {
+		out.Addendums[i] = addendumOut{ID: a.ID, Kind: a.Kind, Body: a.Body, Context: orEmpty(a.Context), CreatedAt: a.CreatedAt}
+	}
+	return out
+}
+
+// orEmpty returns m, or an empty object for nil, so a context is always a
+// JSON object on the wire.
+func orEmpty(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}

@@ -21,6 +21,9 @@ import (
 	"github.com/tgrunnagle/papercuts-mcp/internal/embed"
 	"github.com/tgrunnagle/papercuts-mcp/internal/httpserver"
 	"github.com/tgrunnagle/papercuts-mcp/internal/mcpserver"
+	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
+	"github.com/tgrunnagle/papercuts-mcp/internal/redact"
+	"github.com/tgrunnagle/papercuts-mcp/internal/search"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store/migrations"
 )
@@ -97,8 +100,8 @@ var (
 		return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	}
 	// newMCPServer builds the MCP server /mcp serves, given the pool its
-	// handlers may use.
-	newMCPServer = func(version string, _ *pgxpool.Pool) *mcp.Server { return mcpserver.New(version) }
+	// handlers use.
+	newMCPServer = buildMCPServer
 	// listen opens the listener serve serves on.
 	listen = net.Listen
 	// listening is told the address serve listens on.
@@ -153,8 +156,12 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if err := markOtherModelStale(ctx, cfg, pool, log); err != nil {
 		return fail(stderr, "serve", err)
 	}
+	mcpServer, err := newMCPServer(version, cfg, pool, log)
+	if err != nil {
+		return fail(stderr, "serve", err)
+	}
 	h, err := httpserver.NewHandler(httpserver.Options{
-		MCP:            newMCPServer(version, pool),
+		MCP:            mcpServer,
 		AllowedOrigins: cfg.AllowedOrigins,
 		Logger:         log,
 		Ping:           pool.Ping,
@@ -213,6 +220,25 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 		return fail(stderr, "serve", err)
 	}
 	return exitOK
+}
+
+// buildMCPServer builds the MCP server and the services its tools call:
+// the search index over pool, the redactor, the query embedder, and the
+// papercuts service (docs/design/mvp.md § 8.3).
+func buildMCPServer(version string, cfg *config.Config, pool *pgxpool.Pool, log *slog.Logger) (*mcp.Server, error) {
+	lists, err := search.New(pool, cfg.SearchTrigramThreshold)
+	if err != nil {
+		return nil, err
+	}
+	st := store.New(pool)
+	r := redact.New(cfg.Redact)
+	e := newEmbedder(cfg.Embedding)
+	return mcpserver.New(version, mcpserver.Options{
+		Searcher: papercuts.NewSearcher(search.NewEngine(lists, cfg.Embedding.Dimensions), r, e,
+			papercuts.SearcherOptions{EmbedTimeout: cfg.Embedding.Timeout, Logger: log}),
+		Getter: papercuts.NewService(st, r, e),
+		Logger: log,
+	}), nil
 }
 
 // startBackfill starts the embedding backfill worker (docs/design/mvp.md

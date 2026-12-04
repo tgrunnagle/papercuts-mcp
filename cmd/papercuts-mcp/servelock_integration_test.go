@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/tgrunnagle/papercuts-mcp/internal/config"
 	"github.com/tgrunnagle/papercuts-mcp/internal/mcpserver"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store"
 	"github.com/tgrunnagle/papercuts-mcp/internal/testdb"
@@ -140,7 +142,9 @@ func TestTwoServesShareLock(t *testing.T) {
 	shutdownSignal = func(context.Context) (context.Context, context.CancelFunc) { return sigCtx, func() {} }
 	listen = func(string, string) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
 	listening = func(a net.Addr) { addrs <- a }
-	newMCPServer = func(v string, _ *pgxpool.Pool) *mcp.Server { return mcpserver.New(v) }
+	newMCPServer = func(v string, _ *config.Config, _ *pgxpool.Pool, _ *slog.Logger) (*mcp.Server, error) {
+		return mcpserver.New(v, mcpserver.Options{}), nil
+	}
 
 	exits := make(chan int, 2)
 	logs := [2]*syncBuffer{{}, {}}

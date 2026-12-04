@@ -117,7 +117,7 @@ func TestReadsDuringMaintenance(t *testing.T) {
 	appendAddendum(t, s, id, papercuts.AddendumNote, new("n"))
 	holdServeKey(t, pool, false)
 
-	found, missing, err := s.Get(ctx, []int64{id})
+	found, missing, err := s.Get(ctx, store.GetQuery{IDs: []int64{id}, AddendumLimit: 1})
 	if err != nil || len(found) != 1 || len(missing) != 0 || len(found[0].Addendums) != 1 {
 		t.Errorf("get under maintenance: %d found, missing %v, err %v", len(found), missing, err)
 	}

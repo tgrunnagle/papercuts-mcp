@@ -414,11 +414,11 @@ func TestDuplicateRootFollowsChain(t *testing.T) {
 	if root, err := e.svc.DuplicateRoot(ctx, c); err != nil || root != c {
 		t.Errorf("DuplicateRoot(C) = %d, %v, want C itself", root, err)
 	}
-	found, _, err := e.svc.Get(ctx, []int64{a, b, c})
+	res, err := e.svc.Get(ctx, papercuts.GetInput{IDs: []int64{a, b, c}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range found {
+	for _, r := range res.Records {
 		switch r.Papercut.ID {
 		case a, b:
 			if r.DuplicateRoot == nil || *r.DuplicateRoot != c {

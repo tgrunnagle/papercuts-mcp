@@ -137,20 +137,37 @@ type StateError struct {
 
 func (e *StateError) Error() string { return e.Message }
 
-// NotFoundError reports an id that names no papercut. The call wrote nothing.
+// NotFoundError reports an id, or a list of ids, that names no papercut. The
+// call wrote nothing.
 type NotFoundError struct {
-	// Field is the input that held the id: "id" or "duplicate_of".
+	// Field is the input that held the id: "id", "duplicate_of", or "ids".
 	Field string
-	// ID is the missing papercut's id.
+	// ID is the missing papercut's id, when one id is reported.
 	ID int64
+	// IDs are the missing papercuts' ids, when several are reported; it
+	// takes precedence over ID when set.
+	IDs []int64
 }
 
 func (e *NotFoundError) Error() string {
-	msg := "papercut " + strconv.FormatInt(e.ID, 10) + " not found"
+	ids := e.IDs
+	if len(ids) == 0 {
+		ids = []int64{e.ID}
+	}
+	var msg, check string
+	if len(ids) == 1 {
+		msg, check = "papercut "+strconv.FormatInt(ids[0], 10)+" not found", "check the id"
+	} else {
+		strs := make([]string, len(ids))
+		for i, id := range ids {
+			strs[i] = strconv.FormatInt(id, 10)
+		}
+		msg, check = "papercuts "+strings.Join(strs, ", ")+" not found", "check the ids"
+	}
 	if e.Field != "" && e.Field != "id" {
 		msg = e.Field + ": " + msg
 	}
-	return msg + "; check the id (papercuts_search finds papercuts)"
+	return msg + "; " + check + " (papercuts_search finds papercuts)"
 }
 
 // printablePath quotes a path that holds a non-printable character, such as

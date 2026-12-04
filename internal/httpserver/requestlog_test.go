@@ -24,7 +24,7 @@ type echoIn struct {
 // stubServer is the papercuts server plus a test tool, echo, and a test
 // prompt, greet, both of which return their arguments.
 func stubServer() *mcp.Server {
-	s := mcpserver.New("test")
+	s := mcpserver.New("test", mcpserver.Options{})
 	mcp.AddTool(s, &mcp.Tool{Name: "echo"}, func(_ context.Context, _ *mcp.CallToolRequest, in echoIn) (*mcp.CallToolResult, any, error) {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: in.Q}}}, nil, nil
 	})
