@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -52,6 +53,10 @@ func start() {
 			startErr = fmt.Errorf("%v", r)
 		}
 	}()
+	if err := defaultDockerHost(); err != nil {
+		startErr = err
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	c, err := postgres.Run(ctx, Image,
@@ -70,6 +75,24 @@ func start() {
 		return
 	}
 	adminURL, startErr = url.Parse(s)
+}
+
+// windowsDockerHost is Docker's default named pipe on Windows, the host
+// testcontainers finds on its own when the pipe is free.
+const windowsDockerHost = "npipe:////./pipe/docker_engine"
+
+// defaultDockerHost sets DOCKER_HOST to windowsDockerHost on Windows when it
+// is unset. Without it, testcontainers-go finds the pipe with os.Stat, which
+// fails while every pipe instance is busy, as it is when go test runs several
+// packages at once. It then reports only its last fallback, "rootless Docker
+// is not supported on Windows". With DOCKER_HOST set it connects through a
+// Docker client, which waits for a free instance. A DOCKER_HOST the caller
+// set is kept.
+func defaultDockerHost() error {
+	if runtime.GOOS != "windows" || os.Getenv("DOCKER_HOST") != "" {
+		return nil
+	}
+	return os.Setenv("DOCKER_HOST", windowsDockerHost)
 }
 
 // EmptyURL creates a new, empty database and returns its connection URL. The
