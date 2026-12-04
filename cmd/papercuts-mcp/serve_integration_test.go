@@ -270,7 +270,12 @@ func TestServeBindFailureExits(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("serve on an occupied port exited 0")
 	}
-	if out := stderr.String(); !strings.Contains(out, "cannot listen on "+addr) {
+	out := stderr.String()
+	if !strings.Contains(out, "cannot listen on "+addr) {
 		t.Errorf("stderr %q does not name the address %s", out, addr)
+	}
+	// The worker starts before the listener, so a failed bind stops it.
+	if started, stopped := strings.Index(out, "embedding backfill worker started"), strings.Index(out, "embedding backfill worker stopped"); started < 0 || stopped < started {
+		t.Errorf("want the worker started and then stopped:\n%s", out)
 	}
 }

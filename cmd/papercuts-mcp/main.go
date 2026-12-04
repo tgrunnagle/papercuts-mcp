@@ -109,7 +109,7 @@ var (
 
 // serve runs the server. Startup and shutdown are plain ordered calls: open
 // the pool, migrate, take the serve lock, check the embedding dimension, mark
-// rows from another model stale, listen, start the backfill worker, serve
+// rows from another model stale, start the backfill worker, listen, serve
 // until a signal or until the serve lock is lost; then drain, stop the
 // worker, close the pool, and release the serve lock. New steps are added to
 // these sequences as plain calls; there is no hook registry.
@@ -164,6 +164,10 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, "serve", err)
 	}
+	// The worker starts after the startup checks and before the listener
+	// (docs/design/mvp.md § 6.3); a failed listen stops it again.
+	stopWorker := startBackfill(ctx, cfg, pool, log)
+	startupCleanup = func() { stopWorker(); closeAll(); lock.release(ctx) }
 	ln, err := listen("tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fail(stderr, "serve", fmt.Errorf("cannot listen on %s (%s): %w", cfg.HTTPAddr, config.EnvHTTPAddr, err))
@@ -185,7 +189,6 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 		case <-serveCtx.Done():
 		}
 	}()
-	stopWorker := startBackfill(ctx, cfg, pool, log)
 	log.InfoContext(ctx, "serving MCP over streamable HTTP", slog.String("addr", ln.Addr().String()))
 	listening(ln.Addr())
 	err = httpserver.Serve(serveCtx, ln, h, shutdownTimeout)
