@@ -10,29 +10,17 @@ import (
 	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
 )
 
-// NewPapercut is a report to store. The store writes it as given; the caller
-// has already validated and redacted it.
-type NewPapercut struct {
-	Title       string
-	Description string
-	// Workaround is nil when the report gave none.
-	Workaround *string
-	// Context is the report's context; nil is stored as an empty object.
-	Context map[string]any
-	// Severity must be a papercuts.Severity value; the store does not apply
-	// the default.
-	Severity papercuts.Severity
-}
+// NewPapercut is a report to store (papercuts.NewPapercut). The store writes
+// it as given; the caller has already validated and redacted it.
+type NewPapercut = papercuts.NewPapercut
 
-// Record is a papercut as the read tools return it: the report, its
-// metadata, its projection values, and its addendums.
-type Record struct {
-	Papercut   papercuts.Papercut
-	Metadata   papercuts.Metadata
-	Projection papercuts.Projection
-	// Addendums are newest first, by descending id (docs/design/mvp.md § 4.2).
-	Addendums []papercuts.Addendum
-}
+// Record is a papercut as the read tools return it (papercuts.Record): the
+// report, its metadata, its projection values, its duplicate root, and its
+// addendums, newest first.
+type Record = papercuts.Record
+
+// Store implements the service's persistence interface.
+var _ papercuts.Store = (*Store)(nil)
 
 // MaxGetIDs is the most ids one Get accepts.
 const MaxGetIDs = 20
@@ -45,7 +33,7 @@ func (s *Store) Create(ctx context.Context, np NewPapercut) (Record, error) {
 	var rec Record
 	err := s.WriteTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		rec, err = createTx(ctx, tx, np)
+		rec, err = s.InsertPapercut(ctx, tx, np)
 		return err
 	})
 	if err != nil {
@@ -54,7 +42,11 @@ func (s *Store) Create(ctx context.Context, np NewPapercut) (Record, error) {
 	return rec, nil
 }
 
-func createTx(ctx context.Context, tx pgx.Tx, np NewPapercut) (Record, error) {
+// InsertPapercut is Create inside the caller's write transaction: it writes
+// the report's three rows and returns the stored record. tx must come from
+// WriteTx. The service uses it so that a step it runs before the insert
+// shares the insert's transaction.
+func (s *Store) InsertPapercut(ctx context.Context, tx pgx.Tx, np NewPapercut) (Record, error) {
 	pc := papercuts.Papercut{
 		Title:       np.Title,
 		Description: np.Description,
@@ -180,6 +172,19 @@ func getTx(ctx context.Context, tx pgx.Tx, ids []int64) ([]Record, []int64, erro
 		}
 		if err := rows.Err(); err != nil {
 			return nil, nil, err
+		}
+	}
+
+	for _, r := range byID {
+		if r.Metadata.DuplicateOf == nil {
+			continue
+		}
+		root, ok, err := duplicateRoot(ctx, tx, r.Papercut.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			r.DuplicateRoot = &root
 		}
 	}
 

@@ -1,0 +1,81 @@
+package papercuts
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Store is the persistence the Service writes through. internal/store
+// implements it; this package declares it so that internal/store imports
+// internal/papercuts for its types and never the reverse.
+//
+// Every method that takes a pgx.Tx must be given a transaction from WriteTx.
+type Store interface {
+	// WriteTx runs fn in one write transaction at READ COMMITTED, whose first
+	// statement takes the serve lock shared, and commits when fn returns nil.
+	// While maintenance holds the serve lock it returns the store's
+	// maintenance error without calling fn.
+	WriteTx(ctx context.Context, fn func(pgx.Tx) error) error
+	// InsertPapercut writes a report's papercuts, papercut_metadata, and
+	// papercut_search rows.
+	InsertPapercut(ctx context.Context, tx pgx.Tx, np NewPapercut) (Record, error)
+	// LockMetadata locks the metadata rows of ids FOR UPDATE, in ascending id
+	// order, and returns those that exist, in that order.
+	LockMetadata(ctx context.Context, tx pgx.Tx, ids ...int64) ([]Metadata, error)
+	// AppendAddendum inserts an addendum and applies its effect on the
+	// projection row, which it locks.
+	AppendAddendum(ctx context.Context, tx pgx.Tx, na NewAddendum) (Addendum, error)
+	// UpdateMetadata writes every editable column of md, sets updated_at to
+	// now, and returns the row as stored.
+	UpdateMetadata(ctx context.Context, tx pgx.Tx, md Metadata) (Metadata, error)
+	// Get reads papercuts by id, with their addendums newest first, and
+	// returns the requested ids that do not exist.
+	Get(ctx context.Context, ids []int64) (found []Record, missing []int64, err error)
+	// DuplicateRoot follows duplicate_of from id to the first papercut that
+	// is not a duplicate. found is false when id does not exist.
+	DuplicateRoot(ctx context.Context, id int64) (root int64, found bool, err error)
+	// DuplicateRootTx is DuplicateRoot inside a write transaction.
+	DuplicateRootTx(ctx context.Context, tx pgx.Tx, id int64) (root int64, found bool, err error)
+}
+
+// NewPapercut is a report to store. The store writes it as given; the
+// service has already redacted and validated it and applied the default
+// severity.
+type NewPapercut struct {
+	Title       string
+	Description string
+	// Workaround is nil when the report gave none.
+	Workaround *string
+	// Context is the report's context; nil is stored as an empty object.
+	Context map[string]any
+	// Severity must be a Severity value; the store does not apply the
+	// default.
+	Severity Severity
+}
+
+// NewAddendum is an addendum to append. The store writes it as given; the
+// service has already redacted and validated it and applied the state rules.
+type NewAddendum struct {
+	PapercutID int64
+	Kind       AddendumKind
+	// Body is required for note and workaround, optional for occurrence, and
+	// nil for state_change; the schema's CHECK enforces the first.
+	Body *string
+	// Context is the addendum's context; nil is stored as an empty object.
+	Context map[string]any
+}
+
+// Record is a papercut as the read tools return it: the report, its
+// metadata, its projection values, and its addendums.
+type Record struct {
+	Papercut   Papercut
+	Metadata   Metadata
+	Projection Projection
+	// DuplicateRoot is the papercut reached by following duplicate_of until
+	// a papercut that is not a duplicate (docs/design/mvp.md § 4.5). It is
+	// nil when this papercut is not a duplicate.
+	DuplicateRoot *int64
+	// Addendums are newest first, by descending id (docs/design/mvp.md § 4.2).
+	Addendums []Addendum
+}
