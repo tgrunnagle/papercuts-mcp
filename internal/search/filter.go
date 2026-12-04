@@ -98,14 +98,7 @@ func (f Filter) where(a *args) (string, error) {
 		conds = append(conds, "m.resolution = "+a.add(string(*f.Resolution))+"::text::resolution")
 	}
 	if f.ContextFilter != nil {
-		p := a.add(f.ContextFilter) + "::jsonb"
-		// A state_change addendum's context records the server's own state
-		// bookkeeping (§ 4.2), never where the papercut was seen, so it
-		// never matches.
-		conds = append(conds, "(p.context @> "+p+
-			" OR m.context @> "+p+
-			" OR EXISTS (SELECT 1 FROM addendums a WHERE a.papercut_id = p.id"+
-			" AND a.kind <> 'state_change' AND a.context @> "+p+"))")
+		conds = append(conds, contextContains(a.add(f.ContextFilter)+"::jsonb"))
 	}
 	if f.SeverityMin != nil {
 		if f.SeverityMin.Rank() == 0 {
@@ -125,4 +118,17 @@ func (f Filter) where(a *args) (string, error) {
 		return "true", nil
 	}
 	return strings.Join(conds, " AND "), nil
+}
+
+// contextContains returns the boolean SQL expression, over fromClause, that
+// a papercut's report, metadata, or non state_change addendum context
+// contains the JSONB value of placeholder p (docs/design/mvp.md § 4.3).
+// context_filter and context_prefer share it. A state_change addendum's
+// context records the server's own state bookkeeping (§ 4.2), never where
+// the papercut was seen, so it never matches.
+func contextContains(p string) string {
+	return "(p.context @> " + p +
+		" OR m.context @> " + p +
+		" OR EXISTS (SELECT 1 FROM addendums a WHERE a.papercut_id = p.id" +
+		" AND a.kind <> 'state_change' AND a.context @> " + p + "))"
 }

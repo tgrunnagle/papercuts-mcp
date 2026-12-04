@@ -722,8 +722,12 @@ increments `embedding_version`, which marks the embedding stale.
     it after the request drain and before the pool closes. Stopping cancels the embedder call in
     flight and commits the cycle lock's transaction, and is bounded at 5 s. With
     `EMBEDDING_ENABLED=false` no worker runs.
-- **Query time:** if embedding the query fails, the vector list is dropped from fusion. The response
-  includes `"degraded": ["vector"]` so agents know.
+- **Query time:** if embedding the query fails or times out (`EMBEDDING_TIMEOUT`), the vector list
+  is dropped from fusion. The response includes `"degraded": ["vector"]` so agents know, and the
+  server writes one debug-level log line per such search, without the query. With
+  `EMBEDDING_ENABLED=false` the query is never embedded and **every** search response, in query
+  mode and in browse mode, carries `"degraded": ["vector"]`, so agents always know semantic
+  matching is off; no log line is written for it.
 
 ### 6.4 Model and dimension changes
 
@@ -850,24 +854,30 @@ lists run concurrently, and the fusion code is pure and unit-tested.
 or metadata context contains the `context_prefer` object has its fused score multiplied by 1.25.
 Only results already found by a relevance list are boosted, so an agent can prefer its own repo's
 papercuts without unrelated same-repo papercuts crowding out relevant ones. In browse mode (§7.3),
-preferred papercuts sort first, then by `sort`.
+preferred papercuts sort first, then by `sort`, and carry `match: ["context"]`. Fused scores that
+tie are ordered by `id DESC`.
 
 Each result includes `match` reasons (`["fulltext", "trigram", "vector", "context"]`) so agents can
 tell how confident a result is.
 
 ### 7.3 Browse mode (no query)
 
-When `query` is empty, search becomes a filtered list sorted by `sort`: `last_seen` (default),
-`occurrences`, `severity` (then occurrences), `created`, or `resolved` (by `resolved_at`). Every
-order ends with `id` as a tie-breaker. Fix-planning agents use `sort=occurrences` or
-`sort=severity`, and `resolution=fixed, sort=resolved` to see what was fixed recently.
+When `query` is empty, or only whitespace after redaction, search becomes a filtered list sorted
+by `sort`: `last_seen` (default, by `last_seen_at`), `occurrences` (by `occurrence_count`),
+`severity` (by severity, then `occurrence_count`), `created` (by `created_at`), or `resolved` (by
+`resolved_at`). Every sort key is descending, and every order ends with `id DESC` as a
+tie-breaker. Fix-planning agents use `sort=occurrences` or `sort=severity`, and
+`resolution=fixed, sort=resolved` to see what was fixed recently.
 
-Pagination uses an opaque `cursor`: a keyset over (preferred, sort key, id), where `preferred` is
-whether the papercut matches `context_prefer` and is present only when `context_prefer` is set.
-Every sort key is non-null for the rows it can apply to (see `sort=resolved` below), so the keyset
-comparison never meets a NULL. A cursor is bound to the filters, `context_prefer`, and `sort` it
-was issued with. Reusing it with any of them changed returns an `isError`: *"cursor was issued for
-a different search; repeat the search without cursor"*.
+Pagination uses an opaque, URL-safe `cursor`: a keyset over (preferred, sort key, id), where
+`preferred` is whether the papercut matches `context_prefer` and is present only when
+`context_prefer` is set. `next_cursor` is returned only when more rows exist. Every sort key is
+non-null for the rows it can apply to (see `sort=resolved` below), so the keyset comparison never
+meets a NULL. A cursor is bound to the filters, `context_prefer`, and `sort` it was issued with
+(through a hash of their normalized values; `limit` is not bound and may change between pages).
+Reusing it with any of them changed returns an `isError`: *"cursor was issued for a different
+search; repeat the search without cursor"*. A cursor that does not decode returns an `isError`
+naming `cursor`.
 
 **Parameter rules** (violations return an `isError` naming the conflict):
 
@@ -878,6 +888,10 @@ a different search; repeat the search without cursor"*.
 - **Query mode** (non-empty `query`) returns a single page ranked by relevance and never returns
   `next_cursor`. It rejects `sort` and `cursor`, so an agent never silently gets an order it
   didn't ask for.
+- `limit` is 1 to 50 (default 10). `seen_since` and `resolved_since` are RFC 3339 timestamps.
+  `context_filter` and `context_prefer` must be JSON objects. An unknown `state`, `resolution`,
+  `severity_min`, or `sort` names the accepted values. Every parameter is checked before the query
+  is embedded or any list runs.
 
 ### 7.4 Duplicate check on report
 
@@ -1033,6 +1047,8 @@ A **summary** (returned by search and writes) is
 `{id, title, severity, active, resolution?, resolved_at?, duplicate_of?, current_workaround, workaround_truncated, occurrence_count, last_seen_at, created_at, repo_name?, score?, match?}`.
 `current_workaround` is cut to 300 characters, and `workaround_truncated` says when it was.
 `repo_name` comes from the report's context; the full contexts are only in `papercuts_get`.
+`papercuts_search`'s `degraded` is `["vector"]` when the query embed failed or timed out, and on
+every search, in both modes, when `EMBEDDING_ENABLED=false` (§6.3); it is absent otherwise.
 Summaries stay small so search results are cheap in the agent's context window. Write tools also
 return `redacted?` (§4.4).
 
