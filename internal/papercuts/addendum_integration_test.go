@@ -225,6 +225,57 @@ func TestCreateDefaultsAndValidates(t *testing.T) {
 	}
 }
 
+// TestInputValidationWritesNothing: each write method rejects a bad input
+// with a *ValidationError naming the field and rule, before writing.
+func TestInputValidationWritesNothing(t *testing.T) {
+	e := newEnv(t)
+	id := e.report(t, "subject")
+	dotted := map[string]any{"a.b": "x"}
+	long := strings.Repeat("x", papercuts.MaxAddendumBodyLen+1)
+	for _, tc := range []struct {
+		name  string
+		call  func() error
+		field string
+		rule  papercuts.Rule
+	}{
+		{"create: unknown severity", func() error {
+			_, err := e.svc.Create(ctx, papercuts.Report{Title: "t", Description: "d", Severity: "urgent"}, nil)
+			return err
+		}, "severity", papercuts.RuleEnum},
+		{"create: blank title", func() error {
+			_, err := e.svc.Create(ctx, papercuts.Report{Title: "  ", Description: "d"}, nil)
+			return err
+		}, "title", papercuts.RuleRequired},
+		{"create: empty description", func() error {
+			_, err := e.svc.Create(ctx, papercuts.Report{Title: "t", Description: ""}, nil)
+			return err
+		}, "description", papercuts.RuleRequired},
+		{"occurrence: body too long", func() error {
+			_, err := e.svc.RecordOccurrence(ctx, papercuts.OccurrenceInput{ID: id, Body: &long})
+			return err
+		}, "body", papercuts.RuleLength},
+		{"occurrence: bad context", func() error {
+			_, err := e.svc.RecordOccurrence(ctx, papercuts.OccurrenceInput{ID: id, Context: dotted})
+			return err
+		}, "context", papercuts.RuleKeyPattern},
+		{"addendum: bad context", func() error {
+			_, err := e.svc.AddAddendum(ctx, papercuts.AddendumInput{ID: id, Kind: papercuts.AddendumNote, Body: "b", Context: dotted})
+			return err
+		}, "context", papercuts.RuleKeyPattern},
+	} {
+		ve := asValidation(t, tc.call())
+		if ve.Field != tc.field || ve.Rule != tc.rule {
+			t.Errorf("%s: field %q rule %q, want %q %q", tc.name, ve.Field, ve.Rule, tc.field, tc.rule)
+		}
+	}
+	if n := count(t, e.pool, "SELECT count(*) FROM papercuts"); n != 1 {
+		t.Errorf("%d papercuts, want 1", n)
+	}
+	if n := count(t, e.pool, "SELECT count(*) FROM addendums"); n != 0 {
+		t.Errorf("%d addendums, want 0", n)
+	}
+}
+
 func TestCreatePreInsertStep(t *testing.T) {
 	e := newEnv(t)
 	report := papercuts.Report{Title: "a " + ghToken, Description: "d", Severity: papercuts.SeverityHigh}

@@ -131,15 +131,17 @@ func TestConcurrentCloseWorkaround(t *testing.T) {
 
 func TestConcurrentMutualDuplicates(t *testing.T) {
 	e := newEnv(t)
-	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	for i := 0; i < races; i++ {
 		a, b := e.report(t, "A"), e.report(t, "B")
+		// Each race gets its own deadline, so a timeout means this race hung.
+		tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		errAB, errBA := race(
 			func() error { _, err := e.svc.Update(tctx, duplicateReq(a, b)); return err },
 			func() error { _, err := e.svc.Update(tctx, duplicateReq(b, a)); return err },
 		)
-		if tctx.Err() != nil {
+		timedOut := tctx.Err() != nil
+		cancel()
+		if timedOut {
 			t.Fatalf("race %d: deadline exceeded (deadlock?): %v %v", i, errAB, errBA)
 		}
 		noConstraintError(t, errAB)
@@ -152,7 +154,7 @@ func TestConcurrentMutualDuplicates(t *testing.T) {
 			loser = errBA
 		}
 		var se *papercuts.StateError
-		if !errors.As(loser, &se) || !strings.Contains(loser.Error(), "is itself a duplicate") {
+		if !errors.As(loser, &se) || !strings.Contains(loser.Error(), "(this papercut)") {
 			t.Fatalf("race %d: loser error %v, want the duplicate-target error", i, loser)
 		}
 	}

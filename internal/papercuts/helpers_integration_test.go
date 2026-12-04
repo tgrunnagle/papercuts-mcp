@@ -183,10 +183,7 @@ func asState(t *testing.T, err error) *papercuts.StateError {
 
 func requireState(t *testing.T, err error) {
 	t.Helper()
-	var se *papercuts.StateError
-	if !errors.As(err, &se) {
-		t.Fatalf("error = %v (%T), want a *StateError", err, err)
-	}
+	_ = asState(t, err)
 }
 
 func asNotFound(t *testing.T, err error) *papercuts.NotFoundError {

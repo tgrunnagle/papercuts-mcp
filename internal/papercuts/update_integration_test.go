@@ -165,8 +165,24 @@ func TestStateChangeRecorded(t *testing.T) {
 			t.Errorf("%s: result state change %+v", s.name, res.StateChange)
 		}
 	}
-	if n := len(e.addendums(t, a, papercuts.AddendumStateChange)); n != 4 {
-		t.Errorf("%d state_change addendums, want 4", n)
+	scs := e.addendums(t, a, papercuts.AddendumStateChange)
+	if n := len(scs); n != 4 {
+		t.Fatalf("%d state_change addendums, want 4", n)
+	}
+
+	// checkStateChange builds its expectation with StateChangeContext, so
+	// pin the stored shape of the first change with literal values too.
+	from, _ := scs[0].Context["from"].(map[string]any)
+	to, _ := scs[0].Context["to"].(map[string]any)
+	wantFrom := map[string]any{"active": true, "resolution": nil, "duplicate_of": nil, "resolved_at": nil, "resolution_note": nil}
+	if !reflect.DeepEqual(from, wantFrom) {
+		t.Errorf("first state_change from = %v, want %v", from, wantFrom)
+	}
+	if to["active"] != false || to["resolution"] != "duplicate" || to["duplicate_of"] != float64(b) {
+		t.Errorf("first state_change to = %v, want active false, resolution duplicate, duplicate_of %d", to, b)
+	}
+	if at, ok := to["resolved_at"].(string); !ok || at == "" {
+		t.Errorf("first state_change to.resolved_at = %v, want a timestamp", to["resolved_at"])
 	}
 }
 
@@ -364,6 +380,24 @@ func TestDuplicateOfDuplicateNamesRoot(t *testing.T) {
 	}
 	if !e.get(t, a).Metadata.Active {
 		t.Error("A changed")
+	}
+}
+
+// TestDuplicateOfOwnDuplicateRejected: with A a duplicate of B, making B a
+// duplicate of A would form a cycle, so the error names B as A's root.
+func TestDuplicateOfOwnDuplicateRejected(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.report(t, "A"), e.report(t, "B")
+	e.update(t, duplicateReq(a, b))
+	_, err := e.svc.Update(ctx, duplicateReq(b, a))
+	se := asState(t, err)
+	want := "papercut " + strconv.FormatInt(a, 10) + " is itself a duplicate, and its duplicate root is papercut " +
+		strconv.FormatInt(b, 10) + " (this papercut)"
+	if se.ID != b || !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q (id %d), want it to contain %q (id %d)", err, se.ID, want, b)
+	}
+	if rec := e.get(t, b); !rec.Metadata.Active || len(rec.Addendums) != 0 {
+		t.Errorf("B changed: %+v, %d addendums", rec.Metadata, len(rec.Addendums))
 	}
 }
 
