@@ -52,6 +52,12 @@ type NewPapercut struct {
 	// Severity must be a Severity value; the store does not apply the
 	// default.
 	Severity Severity
+	// Embedding is the vector of the report's embedded text (EmbeddedText),
+	// or nil when there is none; the row is then stored stale.
+	Embedding []float32
+	// EmbeddingModel is the model that made Embedding; it is ignored when
+	// Embedding is nil.
+	EmbeddingModel string
 }
 
 // NewAddendum is an addendum to append. The store writes it as given; the

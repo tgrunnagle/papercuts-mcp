@@ -23,12 +23,15 @@ import (
 type Service struct {
 	store    Store
 	redactor redact.Redactor
+	embedder Embedder
 	now      func() time.Time
 }
 
-// NewService returns a Service that writes through st and redacts with r.
-func NewService(st Store, r redact.Redactor) *Service {
-	return &Service{store: st, redactor: r, now: time.Now}
+// NewService returns a Service that writes through st, redacts with r, and
+// embeds new reports with e. A nil e, or a disabled one (Embedder), stores
+// every report without a vector.
+func NewService(st Store, r redact.Redactor, e Embedder) *Service {
+	return &Service{store: st, redactor: r, embedder: e, now: time.Now}
 }
 
 // Report is a papercuts_report call.
@@ -72,6 +75,12 @@ var errStopped = errors.New("create stopped by its pre-insert step")
 // Create stores a new papercut: its papercuts, papercut_metadata, and
 // papercut_search rows in one write transaction, with severity defaulting to
 // medium. step may be nil.
+//
+// After redaction and validation, and before the transaction opens, it
+// embeds the report's text, so the embedder only ever sees redacted text and
+// no lock is held during the call (docs/design/mvp.md § 6.3). The vector is
+// stored with the row and passed to step in np.Embedding. When embedding is
+// disabled or fails, the report is stored without one, stale.
 func (s *Service) Create(ctx context.Context, r Report, step PreInsertStep) (CreateResult, error) {
 	var ks redact.KindSet
 	np := NewPapercut{
@@ -93,6 +102,8 @@ func (s *Service) Create(ctx context.Context, r Report, step PreInsertStep) (Cre
 	); err != nil {
 		return CreateResult{}, err
 	}
+
+	np.Embedding, np.EmbeddingModel = s.embedReport(ctx, np)
 
 	res := CreateResult{Redacted: kinds(&ks)}
 	err = s.store.WriteTx(ctx, func(tx pgx.Tx) error {
