@@ -114,6 +114,11 @@ type PassResult struct {
 	Stale int
 	// EmbedErr is the last embedder error of the pass, or nil.
 	EmbedErr error
+	// Complete is true when the pass offered every row that was stale when
+	// it reached it: it walked to its end, or it ended early on the walk's
+	// final batch. It is false when it ended early with rows not yet
+	// offered, which the next pass resumes with.
+	Complete bool
 }
 
 // Pass walks the stale rows once, in id order, and embeds and writes back
@@ -148,6 +153,9 @@ func (b *Backfill) Pass(ctx context.Context) (PassResult, error) {
 		if err != nil {
 			return res, err
 		}
+		// final is true when this batch ends the walk: the last leg returned
+		// fewer rows than asked for, or reached the start id.
+		final := last && len(rows) < b.batchSize
 		end := false
 		if last && start > 0 {
 			if i := slices.IndexFunc(rows, func(r store.StaleRow) bool { return r.PapercutID > start }); i >= 0 {
@@ -157,12 +165,14 @@ func (b *Backfill) Pass(ctx context.Context) (PassResult, error) {
 		if len(rows) == 0 {
 			if last {
 				b.cursor = 0
+				res.Complete = true
 				break
 			}
 			after, last = 0, true
 			continue
 		}
 		after = rows[len(rows)-1].PapercutID
+		final = final || end || (last && start > 0 && after >= start)
 		before := res
 		stop, err := b.batch(ctx, rows, &res)
 		if err != nil {
@@ -176,10 +186,12 @@ func (b *Backfill) Pass(ctx context.Context) (PassResult, error) {
 		}
 		if stop {
 			b.cursor = after
+			res.Complete = final
 			break
 		}
 		if end {
 			b.cursor = 0
+			res.Complete = true
 			break
 		}
 	}

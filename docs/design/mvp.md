@@ -133,8 +133,8 @@ CLAUDE.md                 imports AGENTS.md for Claude Code
   `--all` marks every row stale first, for a same-named model whose build changed (§10) or a
   changed prefix. With `--dims N`, which must equal `EMBEDDING_DIMENSIONS`, it first changes the
   vector column dimension (see §6.4). It exits 1 when `EMBEDDING_ENABLED=false`, and when it stops
-  with rows still stale, naming their count: it stops when no row is stale, or after a full pass
-  that embeds nothing (for example, the embedder is down or rejects the rows left).
+  with rows still stale, naming their count: it stops when no row is stale, or when its passes
+  stop making progress (§6.4), for example because the embedder is down or rejects the rows left.
 - `papercuts-mcp reindex`. Rebuilds `papercut_search` from `papercuts` and `addendums`, except the
   vectors, which are kept and marked stale only where the embedded text changed (§4.6). Like
   `reembed`, it refuses to run while `serve` is up.
@@ -775,11 +775,13 @@ suggests `EMBEDDING_REQUEST_DIMENSIONS` for models that can shorten their output
   `vector(N)`, it skips that step. Without `--dims`, it exits 1 when the column's dimension
   differs from `EMBEDDING_DIMENSIONS`, pointing to `--dims`.
   - It then marks rows from another model stale (every row, with `--all`) and runs backfill passes,
-    with the shared-lock call skipped, until no stale rows remain. Each pass offers every stale row
-    to the embedder once; it also stops after a full pass that embeds nothing, so a row the
-    embedder always rejects can't hold the exclusive lock forever, and then exits 1 naming the
-    count of rows still stale. It logs one info line per batch of 32 with the remaining stale
-    count, and one summary line.
+    with the shared-lock call skipped, until no stale rows remain. A pass offers every stale row to
+    the embedder once, unless it ends early on a batch the embedder failed on row by row (§6.3);
+    the next pass resumes after that batch. `reembed` also stops after a full pass that embeds
+    nothing, or after three passes in a row that each end early without embedding anything (the
+    embedder is likely down), so a row the embedder always rejects can't hold the exclusive lock
+    forever, and then exits 1 naming the count of rows still stale. It logs one info line per
+    batch of 32 with the remaining stale count, and one summary line.
   - The backfill is driven by the stale state, so rerunning the same command after an
     interruption (SIGINT or SIGTERM, an embedder failure, or rows left stale) resumes where it
     stopped instead of discarding finished vectors.

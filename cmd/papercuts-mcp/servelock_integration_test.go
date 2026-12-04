@@ -188,6 +188,9 @@ func TestServeReacquiresLock(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	// The watcher takes this tick only after it has logged the re-acquire
+	// and looped back; its ping succeeds.
+	ticks <- time.Now()
 	select {
 	case code := <-r.exitCode:
 		t.Fatalf("serve exited %d after re-acquiring the lock: %s", code, r.stderr.String())

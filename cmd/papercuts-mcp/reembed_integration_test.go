@@ -343,3 +343,24 @@ func TestReembedTerminatesOnRejectedRows(t *testing.T) {
 	}
 	lockReleased(t, s.url)
 }
+
+// TestReembedResumesPastRejectedBatch: a pass that stops on a batch the
+// embedder rejects row by row does not end reembed while rows behind that
+// batch were never offered; the next pass resumes after it.
+func TestReembedResumesPastRejectedBatch(t *testing.T) {
+	s := seed(t, 768, 0, "")
+	ids := s.add(t, 768, 40, "model-a")
+	f := embed.NewFake("model-b", 768)
+	// The whole first batch of 32 is rejected; the 8 rows after it are not.
+	for _, id := range ids[:32] {
+		f.Reject(s.texts[id])
+	}
+	code, stderr := reembedWith(t, s.url, 768, "model-b", f)
+	if code == 0 || !strings.Contains(stderr, "32 rows are still stale") {
+		t.Errorf("reembed = %d, stderr %q; want non-zero naming 32 rows still stale", code, stderr)
+	}
+	if n := embeddedBy(s.rows(t), "model-b"); n != 8 {
+		t.Errorf("%d rows embedded by model-b; want the 8 behind the rejected batch", n)
+	}
+	lockReleased(t, s.url)
+}
