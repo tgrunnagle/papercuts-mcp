@@ -1,0 +1,125 @@
+{
+  "_comment": "Duplicate-check fixture corpus (docs/design/mvp.md § 7.4, § 11). Every existing papercut is stored first, together, so ranks are computed over a realistic pool; then each pair's report is checked against it. A duplicate pair must return its existing papercut as a candidate; a distinct pair must be created. TestDedupFixtureCorpus runs it with the embedder disabled, and TestDedupVectorCalibration prints each pair's cosine similarity from a real model.",
+  "pairs": [
+    {
+      "kind": "duplicate",
+      "existing": {"title": "go test hangs when Docker is not running", "description": "The integration tests start a Postgres container through testcontainers. With Docker Desktop stopped, go test waits forever instead of failing."},
+      "report": {"title": "go test hangs if the Docker daemon is stopped", "description": "Running the test suite with the Docker daemon down never finishes; testcontainers keeps waiting for the daemon."}
+    },
+    {
+      "kind": "duplicate",
+      "existing": {"title": "npm install fails with EACCES on global packages", "description": "Installing a global package writes to /usr/local/lib/node_modules, which the user cannot write to."},
+      "report": {"title": "npm install -g fails with EACCES permission denied", "description": "A global install stops with permission denied on the system node_modules directory."}
+    },
+    {
+      "kind": "duplicate",
+      "existing": {"title": "golangci-lint reports every file as unformatted on Windows", "description": "The checkout has CRLF line endings, so the gofmt check flags every Go file."},
+      "report": {"title": "golangci-lint says all files are unformatted on Windows checkouts", "description": "On a Windows clone the linter's gofmt step fails for each source file because of carriage returns."}
+    },
+    {
+      "kind": "duplicate",
+      "existing": {"title": "task lint fails when bin/tools is missing", "description": "The lint target runs the pinned binary from bin/tools without building it first on a fresh clone."},
+      "report": {"title": "task lint fails because bin/tools does not exist", "description": "On a new worktree the lint target cannot find the linter binary under bin/tools."}
+    },
+    {
+      "kind": "duplicate",
+      "existing": {"title": "pre-commit hook times out on large repositories", "description": "The hook runs every check over the whole tree and hits the 60 second limit."},
+      "report": {"title": "pre-commit hook times out in a large repository", "description": "Committing in the monorepo takes minutes and the hook is killed by its timeout."}
+    },
+    {
+      "kind": "duplicate",
+      "existing": {"title": "docker compose up fails: port 5432 already in use", "description": "A local Postgres service already listens on 5432, so the database container cannot publish it."},
+      "report": {"title": "docker compose up fails because port 5432 is already allocated", "description": "Starting the stack errors with bind: address already in use for the database port."}
+    },
+    {
+      "kind": "duplicate",
+      "existing": {"title": "pytest cannot import local package without PYTHONPATH", "description": "Tests under tests/ fail with ModuleNotFoundError unless the src directory is on PYTHONPATH."},
+      "report": {"title": "pytest fails to import the local package unless PYTHONPATH is set", "description": "ModuleNotFoundError for the project's own package when running the test suite from the repo root."}
+    },
+    {
+      "kind": "duplicate",
+      "existing": {"title": "git push rejected after force-push on shared branch", "description": "Someone rewrote the remote branch, so a normal push is refused as non-fast-forward."},
+      "report": {"title": "git push is rejected after a teammate force-pushed the branch", "description": "Pushing fails with a non-fast-forward error because the remote history was rewritten."}
+    },
+    {
+      "kind": "duplicate",
+      "existing": {"title": "kubectl apply hangs waiting for webhook", "description": "An admission webhook in the cluster is unreachable, so apply blocks until the request times out."},
+      "report": {"title": "kubectl apply hangs on admission webhook", "description": "Applying manifests stalls because the validating webhook service has no endpoints."}
+    },
+    {
+      "kind": "duplicate",
+      "existing": {"title": "terraform plan shows drift on every run for tags", "description": "The provider adds default tags that the configuration does not list, so every plan proposes an update."},
+      "report": {"title": "terraform plan reports tag drift on every run", "description": "Each plan wants to change tags on resources even though nothing changed."}
+    },
+    {
+      "kind": "duplicate",
+      "existing": {"title": "cargo build slow due to proc-macro recompilation", "description": "Changing any feature flag rebuilds every proc-macro crate from scratch."},
+      "report": {"title": "cargo build is slow because proc macros recompile", "description": "Incremental builds spend most of their time recompiling procedural macro crates."}
+    },
+    {
+      "kind": "duplicate",
+      "existing": {"title": "VS Code Go extension cannot find gopls", "description": "The extension looks for gopls on the PATH of the GUI session, which lacks GOPATH/bin."},
+      "report": {"title": "Go extension in VS Code can't find gopls binary", "description": "The language server never starts; the editor says gopls is not installed although go install put it in GOPATH/bin."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "Docker build cache is ignored in CI", "description": "Every CI run rebuilds all image layers because the runner starts with an empty cache."},
+      "report": {"title": "Docker image push to GHCR fails with 403", "description": "Pushing the release image is denied because the workflow token lacks packages: write."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "npm run build runs out of memory", "description": "The bundler exceeds the default Node heap on the full production build."},
+      "report": {"title": "npm audit reports vulnerabilities in dev dependencies", "description": "Audit flags packages that only the test tooling uses, which never ship."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "go test -race fails on Windows without cgo", "description": "The race detector needs cgo and a C compiler, which the Windows runner does not have."},
+      "report": {"title": "go vet complains about copylocks in tests", "description": "Vet flags a struct holding a sync.Mutex that the table tests pass by value."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "git rebase loses commit signatures", "description": "Rebasing rewrites commits without re-signing them, so verified badges disappear."},
+      "report": {"title": "git clone over SSH asks for passphrase every time", "description": "The SSH agent is not running in the shell, so each clone prompts for the key passphrase."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "kubectl logs truncates long lines", "description": "JSON log lines longer than 16 KB are split, which breaks parsing."},
+      "report": {"title": "kubectl port-forward drops after idle timeout", "description": "The forwarded connection closes after a few minutes without traffic."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "terraform init downloads providers on every run", "description": "No plugin cache is configured, so each init fetches every provider again."},
+      "report": {"title": "terraform fmt rewrites heredoc indentation", "description": "Formatting changes the indentation inside heredoc strings, which alters the rendered scripts."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "pytest fixtures leak database connections", "description": "Session-scoped fixtures open connections that are never closed, exhausting the pool."},
+      "report": {"title": "pytest -n auto breaks coverage reporting", "description": "Running tests in parallel with xdist leaves coverage data files unmerged."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "cargo clippy warnings differ between stable and nightly", "description": "Nightly adds lints that stable does not know, so CI and local runs disagree."},
+      "report": {"title": "cargo test fails to link on musl target", "description": "Linking the test binary for x86_64-unknown-linux-musl cannot find the C runtime."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "pnpm install fails behind corporate proxy", "description": "The proxy intercepts TLS, and the registry certificate is not trusted."},
+      "report": {"title": "yarn install ignores the registry setting in .npmrc", "description": "Yarn reads its own config file, so the private registry configured for npm is skipped."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "Makefile targets break with spaces in paths", "description": "Recipes use unquoted variables, so a checkout under a directory with a space fails."},
+      "report": {"title": "make clean deletes vendored files", "description": "The clean target removes the vendor directory along with build outputs."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "VS Code terminal does not load shell profile", "description": "The integrated terminal starts a non-login shell, so aliases from the profile are missing."},
+      "report": {"title": "VS Code debugger ignores launch.json env file", "description": "Variables from the envFile setting are not passed to the debugged program."}
+    },
+    {
+      "kind": "distinct",
+      "existing": {"title": "go mod tidy removes needed indirect dependency", "description": "A dependency used only behind a build tag is dropped from go.mod."},
+      "report": {"title": "go mod download fails with checksum mismatch", "description": "The module cache holds a different zip than go.sum records for one version."}
+    }
+  ]
+}

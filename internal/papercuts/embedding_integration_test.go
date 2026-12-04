@@ -29,7 +29,7 @@ func newEmbedEnv(t *testing.T, e papercuts.Embedder) env {
 	t.Helper()
 	pool := testdb.New(t, migrations.Options{})
 	st := store.New(pool)
-	return env{svc: papercuts.NewService(st, redact.New(true), e), st: st, pool: pool}
+	return env{svc: papercuts.NewService(st, redact.New(true), e, papercuts.ServiceOptions{}), st: st, pool: pool}
 }
 
 // embeddingRow is the embedding columns of a papercut_search row.
@@ -131,7 +131,7 @@ func TestCreateWithFailingEmbedderIsStale(t *testing.T) {
 		Enabled: true, BaseURL: u, Model: "nomic-embed-text", Dimensions: 768,
 		Timeout: 200 * time.Millisecond,
 	})
-	e = env{svc: papercuts.NewService(e.st, redact.New(true), c), st: e.st, pool: e.pool}
+	e = env{svc: papercuts.NewService(e.st, redact.New(true), c, papercuts.ServiceOptions{}), st: e.st, pool: e.pool}
 	start := time.Now()
 	id = e.report(t, "blocking embedder")
 	if elapsed := time.Since(start); elapsed > 5*time.Second {

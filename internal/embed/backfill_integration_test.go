@@ -41,7 +41,7 @@ func newEnv(t *testing.T) env {
 	t.Helper()
 	pool := testdb.New(t, migrations.Options{EmbeddingDimensions: dims})
 	st := store.New(pool)
-	return env{pool: pool, st: st, svc: papercuts.NewService(st, redact.New(true), nil), fake: embed.NewFake(model, dims)}
+	return env{pool: pool, st: st, svc: papercuts.NewService(st, redact.New(true), nil, papercuts.ServiceOptions{}), fake: embed.NewFake(model, dims)}
 }
 
 // worker returns a backfill worker over the env's store and fake.
@@ -193,7 +193,7 @@ func cycle(t *testing.T, w *embed.Backfill) embed.CycleResult {
 func TestBackfillReembedsAfterWorkaround(t *testing.T) {
 	e := newEnv(t)
 	f := embed.NewFake(model, dims)
-	svc := papercuts.NewService(e.st, redact.New(true), f)
+	svc := papercuts.NewService(e.st, redact.New(true), f, papercuts.ServiceOptions{})
 	res, err := svc.Create(ctx, papercuts.Report{Title: "embedded", Description: "on create"}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +225,7 @@ func TestBackfillEmbedsStaleRows(t *testing.T) {
 	e := newEnv(t)
 	failing := embed.NewFake(model, dims)
 	failing.FailNext(1)
-	svc := papercuts.NewService(e.st, redact.New(true), failing)
+	svc := papercuts.NewService(e.st, redact.New(true), failing, papercuts.ServiceOptions{})
 	res, err := svc.Create(ctx, papercuts.Report{Title: "made while down", Description: "d"}, nil)
 	if err != nil {
 		t.Fatal(err)

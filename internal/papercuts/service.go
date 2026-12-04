@@ -3,6 +3,7 @@ package papercuts
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,14 +25,50 @@ type Service struct {
 	store    Store
 	redactor redact.Redactor
 	embedder Embedder
+	dedup    DedupThresholds
+	window   int
+	log      *slog.Logger
 	now      func() time.Time
+}
+
+// ServiceOptions configures a Service. A zero or negative field takes its
+// default.
+type ServiceOptions struct {
+	// DedupVectorThreshold is DEDUP_VECTOR_THRESHOLD (default 0.85).
+	DedupVectorThreshold float64
+	// DedupTrigramThreshold is DEDUP_TRIGRAM_THRESHOLD (default 0.6).
+	DedupTrigramThreshold float64
+	// DedupRegressionWindowDays is DEDUP_REGRESSION_WINDOW_DAYS (default
+	// 90).
+	DedupRegressionWindowDays int
+	// Logger receives the info line of each confirm_new report; nil
+	// discards it.
+	Logger *slog.Logger
 }
 
 // NewService returns a Service that writes through st, redacts with r, and
 // embeds new reports with e. A nil e, or a disabled one (Embedder), stores
 // every report without a vector.
-func NewService(st Store, r redact.Redactor, e Embedder) *Service {
-	return &Service{store: st, redactor: r, embedder: e, now: time.Now}
+func NewService(st Store, r redact.Redactor, e Embedder, opts ServiceOptions) *Service {
+	if opts.DedupVectorThreshold <= 0 {
+		opts.DedupVectorThreshold = DefaultDedupVectorThreshold
+	}
+	if opts.DedupTrigramThreshold <= 0 {
+		opts.DedupTrigramThreshold = DefaultDedupTrigramThreshold
+	}
+	if opts.DedupRegressionWindowDays <= 0 {
+		opts.DedupRegressionWindowDays = DefaultDedupRegressionWindowDays
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	return &Service{
+		store: st, redactor: r, embedder: e,
+		dedup:  DedupThresholds{Vector: opts.DedupVectorThreshold, Trigram: opts.DedupTrigramThreshold},
+		window: opts.DedupRegressionWindowDays,
+		log:    opts.Logger,
+		now:    time.Now,
+	}
 }
 
 // Report is a papercuts_report call.
@@ -51,8 +88,8 @@ type Report struct {
 // stop true ends Create without inserting anything: Create returns result
 // as CreateResult.StopResult. stop false lets the insert run, and commit, in
 // the same transaction, and result is ignored. An error rolls the transaction
-// back and is returned unchanged. The duplicate check on report (#20) is
-// such a step.
+// back and is returned unchanged. The duplicate check of Report is such a
+// step.
 type PreInsertStep func(ctx context.Context, tx pgx.Tx, np NewPapercut) (stop bool, result any, err error)
 
 // CreateResult is the outcome of Create.
