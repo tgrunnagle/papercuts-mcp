@@ -432,7 +432,8 @@ func (e searchEnv) sortCorpus(t *testing.T) []int64 {
 		fs[i] = fixture{title: fmt.Sprintf("sortable papercut %d", i), severity: sev[i]}
 	}
 	all := append(e.seed(t, fs[:8]), e.seed(t, fs[8:])...)
-	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	// Sub-second, so a cursor must carry the microseconds exactly.
+	base := time.Date(2026, 3, 1, 12, 0, 0, 123456000, time.UTC)
 	hours := []int{2, 1, 2, 0, 0, 1, 2, 1, 0, 3}
 	counts := []int{3, 1, 3, 2, 2, 1, 3, 2, 1, 3}
 	for i, id := range all {
@@ -607,5 +608,34 @@ func TestBrowsePaginationResolved(t *testing.T) {
 	paged := e.checkPaging(t, e.searcher(nil), papercuts.SearchInput{Sort: sp("resolved"), State: sp("inactive")}, 10)
 	if !slices.IsSortedFunc(summaries(paged), sortCompare(papercuts.SortResolved)) {
 		t.Errorf("paged results %v are not in resolved order", ids(paged))
+	}
+}
+
+// TestBrowsePaginationEverySort pages through the sort corpus, which has
+// ties and sub-second timestamps, under every sort, with and without
+// context_prefer.
+func TestBrowsePaginationEverySort(t *testing.T) {
+	e := newSearchEnv(t)
+	all := e.sortCorpus(t)
+	// Two of the corpus are preferred, through their metadata context.
+	for _, id := range []int64{all[1], all[6]} {
+		if _, err := e.svc.Update(ctx, papercuts.UpdateRequest{
+			ID: id, ContextPatch: papercuts.Some[any](map[string]any{"team": "x"}),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := e.searcher(nil)
+	for _, sort := range papercuts.SearchSorts {
+		for _, prefer := range []map[string]any{nil, {"team": "x"}} {
+			t.Run(fmt.Sprintf("%s/prefer=%v", sort, prefer != nil), func(t *testing.T) {
+				in := papercuts.SearchInput{Sort: sp(string(sort)), State: sp("any"), ContextPrefer: prefer}
+				n := len(all)
+				if sort == papercuts.SortResolved {
+					in.State, n = sp("inactive"), 6
+				}
+				e.checkPaging(t, s, in, n)
+			})
+		}
 	}
 }
