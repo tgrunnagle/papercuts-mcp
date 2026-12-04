@@ -58,10 +58,12 @@ const (
 // SearchSorts lists every browse sort.
 var SearchSorts = []SearchSort{SortLastSeen, SortOccurrences, SortSeverity, SortCreated, SortResolved}
 
-// Search limits (docs/design/mvp.md § 8.3).
+// Search limits (docs/design/mvp.md § 8.3). MaxSearchQueryLen is in
+// characters (Unicode code points) of the redacted, trimmed query.
 const (
 	DefaultSearchLimit = 10
 	MaxSearchLimit     = 50
+	MaxSearchQueryLen  = 1000
 )
 
 // SearchFilter is the validated, defaulted filter every retrieval list and

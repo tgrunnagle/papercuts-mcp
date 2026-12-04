@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"time"
 )
 
@@ -119,12 +120,12 @@ func decodeCursor(s, binding string, sort SearchSort, preferred bool) (BrowseKey
 	}
 	switch sort {
 	case SortOccurrences:
-		if d.N == nil || d.S != nil || d.T != nil {
+		if !validCount(d.N) || d.S != nil || d.T != nil {
 			return BrowseKey{}, malformed
 		}
 		k.Count = *d.N
 	case SortSeverity:
-		if d.N == nil || d.S == nil || d.S.Rank() == 0 || d.T != nil {
+		if !validCount(d.N) || d.S == nil || d.S.Rank() == 0 || d.T != nil {
 			return BrowseKey{}, malformed
 		}
 		k.Severity, k.Count = *d.S, *d.N
@@ -135,6 +136,12 @@ func decodeCursor(s, binding string, sort SearchSort, preferred bool) (BrowseKey
 		k.Time = *d.T
 	}
 	return k, nil
+}
+
+// validCount reports whether a cursor's count is present and within
+// occurrence_count's range: an INTEGER of at least 1.
+func validCount(n *int) bool {
+	return n != nil && *n >= 1 && *n <= math.MaxInt32
 }
 
 // browseKey returns a browse row's keyset under sort.

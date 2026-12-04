@@ -284,6 +284,15 @@ func TestSearchListErrorFails(t *testing.T) {
 		t.Errorf("cancelled: out %+v, err %v; want a context.Canceled error", out, err)
 	}
 
+	// One list fails while the others succeed: the query vector's dimension
+	// is not the engine's, so the vector list rejects it, and the search
+	// fails rather than degrading.
+	wrongDims := embed.NewFake(searchModel, 4)
+	if out, err := e.searcher(wrongDims).Search(ctx, papercuts.SearchInput{Query: "docker"}); err == nil ||
+		!strings.Contains(err.Error(), "vector list") || out.Results != nil {
+		t.Errorf("one list failing: out %+v, err %v; want the vector list's error and no results", out, err)
+	}
+
 	// A database that cannot be reached.
 	pool, err := pgxpool.New(ctx, e.pool.Config().ConnString())
 	if err != nil {

@@ -327,7 +327,9 @@ B (through an occurrence addendum with `repo_name: B`) is found by filtering on 
 
 Reports and addendums can't be edited, so the service redacts likely secrets in every free-text
 field (`title`, `description`, `workaround`, addendum `body`, `resolution_note`), every string value
-in any `context`, and every search `query`. Matches are replaced with `[REDACTED:<kind>]`.
+in any `context` (including a search's `context_filter` and `context_prefer`, so a filter on a
+sensitive key matches the stored placeholder), and every search `query`. Matches are replaced
+with `[REDACTED:<kind>]`.
 
 **Kinds.** There are exactly eight, and because they are written into the immutable record a kind
 is never renamed: `authorization` (rule 1), `secret` (rule 2 and sensitive context keys),
@@ -854,8 +856,8 @@ lists run concurrently, and the fusion code is pure and unit-tested.
 or metadata context contains the `context_prefer` object has its fused score multiplied by 1.25.
 Only results already found by a relevance list are boosted, so an agent can prefer its own repo's
 papercuts without unrelated same-repo papercuts crowding out relevant ones. In browse mode (§7.3),
-preferred papercuts sort first, then by `sort`, and carry `match: ["context"]`. Fused scores that
-tie are ordered by `id DESC`.
+preferred papercuts sort first, then by `sort`, and carry `match: ["context"]`; browse results have
+no `score`, which only query mode returns. Fused scores that tie are ordered by `id DESC`.
 
 Each result includes `match` reasons (`["fulltext", "trigram", "vector", "context"]`) so agents can
 tell how confident a result is.
@@ -1024,7 +1026,7 @@ v1 the only one is `maintenance` (§6.4).
 
 | Tool | Input | Output |
 |------|-------|--------|
-| `papercuts_search` | `query?`, `state?` (`active` default \| `inactive` \| `any`), `resolution?`, `context_filter?`, `context_prefer?`, `severity_min?`, `seen_since?`, `resolved_since?`, `sort?` (browse mode only), `limit?` (default 10, max 50), `cursor?` (browse mode only); combinations as in §7.3 | `results[]` of summaries, `next_cursor?`, `degraded?` |
+| `papercuts_search` | `query?` (at most 1000 characters after redaction and trimming), `state?` (`active` default \| `inactive` \| `any`), `resolution?`, `context_filter?`, `context_prefer?`, `severity_min?`, `seen_since?`, `resolved_since?`, `sort?` (browse mode only), `limit?` (default 10, max 50), `cursor?` (browse mode only); combinations as in §7.3 | `results[]` of summaries, `next_cursor?`, `degraded?` |
 | `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (per papercut, newest first by `id`, §4.2; default 20, max 200 with one id and 50 with several; a larger value is an `isError`), `addendum_kinds?` (any of `note`, `workaround`, `occurrence`, `state_change`; default all), `addendum_before?` (an addendum id of the requested papercut, else an `isError`; only with one id; returns addendums with `id < addendum_before`) | full papercuts: report, metadata (with `duplicate_root?`), projection values, `addendums[]` (including `state_change` entries), and per papercut `addendum_counts` (total per kind, ignoring `addendum_kinds`) and `addendums_truncated` (more addendums matching `addendum_kinds` exist; page with `addendum_before` set to the oldest one returned) |
 | `papercuts_report` | `title`, `description`, `workaround?`, `severity?`, `context?`, `confirm_new?` | `status: "created" \| "possible_duplicates"`, `papercut?`, `candidates?` (each with `match_kind`), `redacted?` |
 | `papercuts_record_occurrence` | `id`, `body?`, `context?`, `reopen?` (required to record on an inactive papercut) | updated summary |
@@ -1046,6 +1048,7 @@ call is a no-op (§4.5). An E2E test asserts all of these.
 A **summary** (returned by search and writes) is
 `{id, title, severity, active, resolution?, resolved_at?, duplicate_of?, current_workaround, workaround_truncated, occurrence_count, last_seen_at, created_at, repo_name?, score?, match?}`.
 `current_workaround` is cut to 300 characters, and `workaround_truncated` says when it was.
+`score` is the fused score, present only on query-mode search results.
 `repo_name` comes from the report's context; the full contexts are only in `papercuts_get`.
 `papercuts_search`'s `degraded` is `["vector"]` when the query embed failed or timed out, and on
 every search, in both modes, when `EMBEDDING_ENABLED=false` (§6.3); it is absent otherwise.

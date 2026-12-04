@@ -2,6 +2,8 @@ package papercuts_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -130,6 +132,8 @@ func TestSearchParamRules(t *testing.T) {
 		{"context_prefer with a bad key",
 			papercuts.SearchInput{ContextPrefer: map[string]any{"a.b": "x"}}, "context_prefer", []string{"context_prefer"}},
 		{"query with NUL", papercuts.SearchInput{Query: "a\x00b"}, "query", []string{"query"}},
+		{"query too long", papercuts.SearchInput{Query: strings.Repeat("é", papercuts.MaxSearchQueryLen+1)}, "query",
+			[]string{"query", "at most 1000 characters", "got 1001"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -441,5 +445,158 @@ func TestSearchEmbedTimeout(t *testing.T) {
 	}
 	if len(out.Degraded) != 1 || idx.queries[0].Vector != nil {
 		t.Errorf("timed-out embed: degraded %v, vector %v; want degraded and no vector", out.Degraded, idx.queries[0].Vector)
+	}
+}
+
+// forge decodes cursor, applies edit to its JSON fields, and re-encodes it,
+// keeping its binding hash.
+func forge(t *testing.T, cursor string, edit func(map[string]any)) string {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	edit(m)
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// TestCursorForged edits real cursors, keeping their binding hash, so each
+// edit reaches the id, preferred, and keyset-shape checks of the cursor.
+func TestCursorForged(t *testing.T) {
+	set := func(k string, v any) func(map[string]any) { return func(m map[string]any) { m[k] = v } }
+	del := func(k string) func(map[string]any) { return func(m map[string]any) { delete(m, k) } }
+	togglePref := func(m map[string]any) {
+		if _, ok := m["p"]; ok {
+			delete(m, "p")
+		} else {
+			m["p"] = true
+		}
+	}
+	const tooBig = float64(1 << 31)
+	edits := map[string]map[string]func(map[string]any){
+		"occurrences": {
+			"no n": del("n"), "n 0": set("n", 0), "n past int32": set("n", tooBig),
+			"with t": set("t", "2026-01-01T00:00:00Z"), "with s": set("s", "high"),
+		},
+		"severity": {
+			"no s": del("s"), "no n": del("n"), "unknown s": set("s", "critical"),
+			"n past int32": set("n", tooBig), "with t": set("t", "2026-01-01T00:00:00Z"),
+		},
+		"last_seen": {
+			"no t": del("t"), "with n": set("n", 3), "with s": set("s", "high"),
+		},
+	}
+	for sort, byName := range edits {
+		for _, prefer := range []any{nil, map[string]any{"os": "linux"}} {
+			base := papercuts.SearchInput{Sort: sp(sort), ContextPrefer: prefer, Limit: ip(1)}
+			out, err := searcher(&fakeIndex{hits: hits(9, 8, 7)}, nil, nil).Search(context.Background(), base)
+			if err != nil || out.NextCursor == "" {
+				t.Fatalf("%s: first page: %v, next_cursor %q", sort, err, out.NextCursor)
+			}
+			// The unedited round trip is accepted, so the edits below are
+			// what each rejection is about.
+			ok := base
+			ok.Cursor = sp(forge(t, out.NextCursor, func(map[string]any) {}))
+			if _, err := searcher(&fakeIndex{}, nil, nil).Search(context.Background(), ok); err != nil {
+				t.Fatalf("%s, prefer %v: re-encoded cursor rejected: %v", sort, prefer, err)
+			}
+			cases := map[string]func(map[string]any){"id 0": set("id", 0), "preferred toggled": togglePref}
+			for name, edit := range byName {
+				cases[name] = edit
+			}
+			for name, edit := range cases {
+				in := base
+				in.Cursor = sp(forge(t, out.NextCursor, edit))
+				ve := rejected(t, in)
+				if ve.Field != "cursor" || ve.Rule != papercuts.RuleCursor {
+					t.Errorf("%s, prefer %v, %s: field %q rule %q, want cursor %q (%v)",
+						sort, prefer, name, ve.Field, ve.Rule, papercuts.RuleCursor, ve)
+				}
+			}
+		}
+	}
+}
+
+// TestEmptyCursorIsOmitted: an empty cursor is no cursor, in either mode.
+func TestEmptyCursorIsOmitted(t *testing.T) {
+	idx := &fakeIndex{}
+	s := searcher(idx, nil, nil)
+	if _, err := s.Search(context.Background(), papercuts.SearchInput{Query: "docker", Cursor: sp("")}); err != nil {
+		t.Fatalf("query mode: %v", err)
+	}
+	if len(idx.queries) != 1 {
+		t.Errorf("query mode: %d index queries, want 1", len(idx.queries))
+	}
+	if _, err := s.Search(context.Background(), papercuts.SearchInput{Cursor: sp("")}); err != nil {
+		t.Fatalf("browse mode: %v", err)
+	}
+	if len(idx.browses) != 1 || idx.browses[0].After != nil {
+		t.Errorf("browse mode: browses %+v, want one first page (After nil)", idx.browses)
+	}
+}
+
+func TestSearchQueryLengthLimit(t *testing.T) {
+	idx := &fakeIndex{}
+	q := strings.Repeat("é", papercuts.MaxSearchQueryLen)
+	if _, err := searcher(idx, nil, nil).Search(context.Background(), papercuts.SearchInput{Query: q}); err != nil {
+		t.Fatalf("a %d-character query: %v", papercuts.MaxSearchQueryLen, err)
+	}
+	ve := rejected(t, papercuts.SearchInput{Query: q + "x"})
+	if ve.Rule != papercuts.RuleLength {
+		t.Errorf("rule = %q, want %q", ve.Rule, papercuts.RuleLength)
+	}
+}
+
+// zeroEmbedder returns an all-zero vector.
+type zeroEmbedder struct{}
+
+func (zeroEmbedder) EmbedQuery(context.Context, string) ([]float32, error) {
+	return make([]float32, 4), nil
+}
+func (zeroEmbedder) Model() string { return "test-model" }
+
+func TestSearchZeroVectorDegrades(t *testing.T) {
+	idx := &fakeIndex{}
+	out, err := searcher(idx, zeroEmbedder{}, nil).Search(context.Background(), papercuts.SearchInput{Query: "docker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Degraded) != 1 || out.Degraded[0] != papercuts.DegradedVector {
+		t.Errorf("degraded = %v, want [vector]", out.Degraded)
+	}
+	if len(idx.queries) != 1 || idx.queries[0].Vector != nil {
+		t.Errorf("index queries %+v, want one without a vector", idx.queries)
+	}
+}
+
+func TestSearchRedactsContexts(t *testing.T) {
+	const token = "ghp_1234567890abcdefghijklmnopqrstuvwxyzAB"
+	idx := &fakeIndex{}
+	_, err := searcher(idx, nil, nil).Search(context.Background(), papercuts.SearchInput{
+		Query:         "docker",
+		ContextFilter: map[string]any{"GITHUB_TOKEN": "abc", "note": "uses " + token},
+		ContextPrefer: map[string]any{"env": map[string]any{"API_KEY": "xyz"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := idx.queries[0]
+	f, p := q.Filter.ContextFilter, q.Prefer
+	if f["GITHUB_TOKEN"] != "[REDACTED:secret]" {
+		t.Errorf("context_filter GITHUB_TOKEN = %v, want the secret placeholder", f["GITHUB_TOKEN"])
+	}
+	if n, _ := f["note"].(string); strings.Contains(n, "ghp_") || !strings.Contains(n, "[REDACTED:github_token]") {
+		t.Errorf("context_filter note = %q, want the token replaced", n)
+	}
+	if env, _ := p["env"].(map[string]any); env["API_KEY"] != "[REDACTED:secret]" {
+		t.Errorf("context_prefer = %v, want API_KEY redacted", p)
 	}
 }

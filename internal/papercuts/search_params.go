@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // searchPlan is a search after its parameters have been checked and
@@ -34,12 +35,18 @@ const timestampForm = "an RFC 3339 timestamp, such as 2026-01-02T15:04:05Z"
 // makes no embedder or database call, so a rejected search makes none.
 //
 // Checks run in this order, and the first failure is returned: the query's
-// characters, each parameter's own form (enums, timestamps, limit, the
+// characters and length, each parameter's own form (enums, timestamps, limit, the
 // context objects), the rules that combine parameters, and last the cursor.
 func planSearch(query string, in SearchInput) (searchPlan, error) {
 	p := searchPlan{query: query, limit: DefaultSearchLimit}
 	if strings.IndexByte(query, 0) >= 0 {
 		return searchPlan{}, &ValidationError{Field: "query", Rule: RuleNUL}
+	}
+	if n := utf8.RuneCountInString(query); n > MaxSearchQueryLen {
+		return searchPlan{}, &ValidationError{
+			Field: "query", Rule: RuleLength, Limit: lengthLimit(0, MaxSearchQueryLen),
+			Detail: "got " + strconv.Itoa(n) + " characters",
+		}
 	}
 
 	var state *SearchState

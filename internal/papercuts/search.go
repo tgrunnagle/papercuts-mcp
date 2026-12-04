@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,9 +49,11 @@ func NewSearcher(idx SearchIndex, r redact.Redactor, e QueryEmbedder, opts Searc
 }
 
 // Search runs a search. Its first step redacts the query (single-line mode,
-// § 4.4), so the raw query never reaches validation, the embedder, the
-// lists, or the logs. It then trims the query and checks every parameter
-// before any embedder or database call.
+// § 4.4) and every string value in context_filter and context_prefer, so no
+// raw secret reaches validation, the embedder, the lists, the cursor
+// binding, or the logs, and a filter on a sensitive key matches the stored
+// placeholder. It then trims the query and checks every parameter before any
+// embedder or database call.
 //
 // A non-empty query is query mode: the query is embedded under the embed
 // timeout, the retrieval lists run and are fused, and one page of at most
@@ -63,6 +66,8 @@ func NewSearcher(idx SearchIndex, r redact.Redactor, e QueryEmbedder, opts Searc
 // the index is returned as is and fails the search.
 func (s *Searcher) Search(ctx context.Context, in SearchInput) (SearchOutput, error) {
 	q, _ := s.redactor.Text(in.Query, redact.SingleLine)
+	in.ContextFilter = s.redactContext(in.ContextFilter)
+	in.ContextPrefer = s.redactContext(in.ContextPrefer)
 	p, err := planSearch(strings.TrimSpace(q), in)
 	if err != nil {
 		return SearchOutput{}, err
@@ -106,14 +111,27 @@ func (s *Searcher) Search(ctx context.Context, in SearchInput) (SearchOutput, er
 	return out, nil
 }
 
-// embedQuery embeds the query under the embed timeout. A vector of length
-// zero counts as a failure.
+// redactContext redacts a context_filter or context_prefer that is a JSON
+// object. Any other value is returned as is, for planSearch to reject.
+func (s *Searcher) redactContext(v any) any {
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	r, _ := s.redactor.Context(obj)
+	return r
+}
+
+// embedQuery embeds the query under the embed timeout. A vector with no
+// non-zero component, the empty vector included, counts as a failure: the
+// vector list cannot rank by it (it has no direction), so the search
+// degrades rather than fails.
 func (s *Searcher) embedQuery(ctx context.Context, q string) ([]float32, error) {
 	ectx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	vec, err := s.embedder.EmbedQuery(ectx, q)
-	if err == nil && len(vec) == 0 {
-		err = errors.New("the embedder returned an empty vector")
+	if err == nil && !slices.ContainsFunc(vec, func(x float32) bool { return x != 0 }) {
+		err = errors.New("the embedder returned a zero vector")
 	}
 	return vec, err
 }
