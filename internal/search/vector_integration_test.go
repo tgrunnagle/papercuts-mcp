@@ -111,7 +111,7 @@ func TestVectorListDimensionMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed.Close()
-	l := mustLists(t, closed, DefaultTrigramThreshold)
+	l := mustLists(t, closed, testTrigramThreshold)
 	check("closed pool", l)
 	if _, err := l.Vector(ctx, queryVec, testModel, testDims, anyState); err == nil {
 		t.Error("closed pool with the right dimension: want an error from the query")
@@ -123,7 +123,7 @@ func TestVectorSettingsDoNotLeak(t *testing.T) {
 	e := newEnv(t)
 	e.create(t, withVec(report("embedded"), queryVec))
 	pool := e.singleConnPool(t)
-	l := mustLists(t, pool, DefaultTrigramThreshold)
+	l := mustLists(t, pool, testTrigramThreshold)
 
 	if _, err := l.Vector(ctx, queryVec, testModel, testDims, anyState); err != nil {
 		t.Fatal(err)

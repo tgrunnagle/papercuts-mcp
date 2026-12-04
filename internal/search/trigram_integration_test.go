@@ -3,6 +3,7 @@
 package search
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
@@ -69,6 +70,43 @@ func TestTrigramThresholdDoesNotLeak(t *testing.T) {
 	}
 	if got != "0.6" || got != reset {
 		t.Errorf("pg_trgm.word_similarity_threshold after the call = %q (reset value %q), want the server default 0.6", got, reset)
+	}
+}
+
+// The trigram list ranks by word similarity, highest first, with id
+// descending breaking ties.
+func TestTrigramRanking(t *testing.T) {
+	e := newEnv(t)
+	ids := e.seed(t, []store.NewPapercut{
+		report("dockr hangs on start"),
+		report("docker hangs on start"),
+		report("docke hangs on start"),
+		report("docker hangs on start"),
+	})
+	var sims []float64
+	for _, id := range ids {
+		var sim float64
+		if err := e.pool.QueryRow(ctx, "SELECT word_similarity('docker', title) FROM papercuts WHERE id = $1", id).Scan(&sim); err != nil {
+			t.Fatal(err)
+		}
+		sims = append(sims, sim)
+	}
+	if !(sims[1] > sims[2] && sims[2] > sims[0] && sims[0] >= testTrigramThreshold) {
+		t.Fatalf("word similarities %v do not give the order this test assumes", sims)
+	}
+	assertOrder(t, "docker", e.trigram(t, "docker", anyState), ids[3], ids[1], ids[2], ids[0])
+}
+
+// The trigram list returns at most ListLimit ids.
+func TestTrigramCap(t *testing.T) {
+	e := newEnv(t)
+	nps := make([]store.NewPapercut, ListLimit+10)
+	for i := range nps {
+		nps[i] = report(fmt.Sprintf("docker hangs on start %d", i))
+	}
+	e.seed(t, nps)
+	if got := e.trigram(t, "docker", anyState); len(got) != ListLimit {
+		t.Errorf("trigram returned %d ids, want %d", len(got), ListLimit)
 	}
 }
 

@@ -1,6 +1,7 @@
 package search
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,9 +17,6 @@ import (
 // ListLimit is the most ids one retrieval list returns (docs/design/mvp.md
 // § 7.1).
 const ListLimit = 50
-
-// DefaultTrigramThreshold is the SEARCH_TRIGRAM_THRESHOLD default.
-const DefaultTrigramThreshold = 0.3
 
 // Lists runs the three retrieval lists of docs/design/mvp.md § 7.1 over a
 // pool. Each list applies a Filter in SQL and returns up to ListLimit
@@ -154,6 +152,11 @@ func vectorQuery(vec []float32, model string, dims int, f Filter) (string, args,
 		return "", nil, fmt.Errorf("search vector list: query vector has %d dimensions, want the configured %d (EMBEDDING_DIMENSIONS)",
 			len(vec), dims)
 	}
+	if !slices.ContainsFunc(vec, func(x float32) bool { return x != 0 }) {
+		// Cosine distance from a zero vector is 0/0: pgvector returns NaN,
+		// which has no place in a distance order.
+		return "", nil, errors.New("search vector list: query vector has zero norm")
+	}
 	if model == "" {
 		return "", nil, errors.New("search vector list: no embedding model configured")
 	}
@@ -182,15 +185,7 @@ func vectorTx(ctx context.Context, tx pgx.Tx, sql string, a args) ([]VectorHit, 
 			return nil, err
 		}
 	}
-	rows, err := tx.Query(ctx, sql, a...)
-	if err != nil {
-		return nil, err
-	}
-	hits, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (VectorHit, error) {
-		var h VectorHit
-		err := r.Scan(&h.ID, &h.Distance)
-		return h, err
-	})
+	hits, err := collectHits(tx.Query(ctx, sql, a...))
 	if err != nil {
 		return nil, err
 	}
@@ -201,27 +196,30 @@ func vectorTx(ctx context.Context, tx pgx.Tx, sql string, a args) ([]VectorHit, 
 // sortHits orders hits by distance ascending, then id descending.
 func sortHits(hits []VectorHit) {
 	slices.SortFunc(hits, func(x, y VectorHit) int {
-		if x.Distance != y.Distance {
-			if x.Distance < y.Distance {
-				return -1
-			}
-			return 1
-		}
-		switch {
-		case x.ID > y.ID:
-			return -1
-		case x.ID < y.ID:
-			return 1
-		}
-		return 0
+		return cmp.Or(cmp.Compare(x.Distance, y.Distance), cmp.Compare(y.ID, x.ID))
 	})
 }
 
+// collectIDs reads the id column of a Query result. It takes Query's error
+// too, so a call can wrap Query directly.
 func collectIDs(rows pgx.Rows, err error) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+// collectHits reads the id and distance columns of a vector list Query
+// result. It takes Query's error too, so a call can wrap Query directly.
+func collectHits(rows pgx.Rows, err error) ([]VectorHit, error) {
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (VectorHit, error) {
+		var h VectorHit
+		err := r.Scan(&h.ID, &h.Distance)
+		return h, err
+	})
 }
 
 // vectorLiteral formats v as a pgvector text literal, such as [0.5,-1].

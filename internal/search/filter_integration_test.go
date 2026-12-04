@@ -3,6 +3,7 @@
 package search
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -141,8 +142,14 @@ func TestFilterValuesAreBound(t *testing.T) {
 		"resolution":   {State: StateAny, Resolution: &badRes},
 		"severity_min": {State: StateAny, SeverityMin: &badSev},
 	} {
-		if _, err := e.lists.FullText(ctx, "widget", f); err == nil {
-			t.Errorf("hostile %s: want a validation error", name)
+		_, ftErr := e.lists.FullText(ctx, "widget", f)
+		_, trErr := e.lists.Trigram(ctx, "widget", f)
+		_, vecErr := e.lists.Vector(ctx, queryVec, testModel, testDims, f)
+		for list, err := range map[string]error{"full-text": ftErr, "trigram": trErr, "vector": vecErr} {
+			var ve *papercuts.ValidationError
+			if !errors.As(err, &ve) || ve.Field != name {
+				t.Errorf("hostile %s through %s: err = %v, want a %s *papercuts.ValidationError", name, list, err, name)
+			}
 		}
 	}
 

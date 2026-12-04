@@ -796,17 +796,19 @@ contains it (`@>`, §4.3); `severity_min` follows the enum order `low < medium <
    `pg_trgm.word_similarity_threshold` set to `SEARCH_TRIGRAM_THRESHOLD` (default 0.3) in the
    list's own transaction by `set_config('pg_trgm.word_similarity_threshold', $1, true)`.
    `SET LOCAL` takes no bind parameters; `set_config` with `is_local` has the same transaction
-   scope, so the setting never stays on a pooled connection. Word similarity compares the query against the best-matching part of the title, so short
-   queries (`docker`) and substitution typos (`dicker`, about 0.4 against "…Docker…") match long
-   titles. Transpositions in short words score lower (`dokcer` is about 0.29) and are not a goal of
-   the trigram list; lowering the threshold to catch them would add noise to every query. Loose
-   matches only add a candidate to one list, and fusion ranks it. Whole-string `similarity()` is
-   used only to compare title with title in the duplicate check (§7.4).
+   scope, so the setting never stays on a pooled connection. Word similarity compares the query
+   against the best-matching part of the title, so short queries (`docker`) and substitution typos
+   (`dicker`, about 0.4 against "…Docker…") match long titles. Transpositions in short words score
+   lower (`dokcer` is about 0.29) and are not a goal of the trigram list; lowering the threshold to
+   catch them would add noise to every query. Loose matches only add a candidate to one list, and
+   fusion ranks it. Whole-string `similarity()` is used only to compare title with title in the
+   duplicate check (§7.4).
 3. **Vector:** `embedding <=> $qvec`, ranked by cosine distance, restricted to rows whose
    `embedding_model` is the configured model; a stale row that still holds a vector from that
    model takes part with it. The list takes a vector, not text, so the caller decides what to do
    when embedding fails (§7.2), and it checks the vector's length against `EMBEDDING_DIMENSIONS`
-   before any SQL runs. Every call runs in its own transaction with
+   before any SQL runs. It rejects an all-zero vector too: its cosine distance is 0/0, which
+   pgvector returns as NaN. Every call runs in its own transaction with
    `SET LOCAL hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search = 100` (pgvector 0.8 or
    later), so selective filters still return enough rows: every call is filtered, by model and
    `state` at least. Results are re-sorted by distance in Go, then by id descending, because

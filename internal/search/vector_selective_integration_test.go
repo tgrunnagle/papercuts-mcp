@@ -97,15 +97,7 @@ func (e env) forcedRun(t *testing.T, f Filter, settings bool) (hits []VectorHit,
 		if settings {
 			hits, err = vectorTx(ctx, tx, sql, a)
 		} else {
-			var rows pgx.Rows
-			rows, err = tx.Query(ctx, sql, a...)
-			if err == nil {
-				hits, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (VectorHit, error) {
-					var h VectorHit
-					err := r.Scan(&h.ID, &h.Distance)
-					return h, err
-				})
-			}
+			hits, err = collectHits(tx.Query(ctx, sql, a...))
 		}
 		if err != nil {
 			return err
@@ -179,6 +171,11 @@ func TestVectorSelectiveFilterVariants(t *testing.T) {
 }
 
 // AC5.4: distances are non-decreasing in list order under relaxed_order.
+//
+// This is a smoke check of the forced index plan, not a test of the re-sort:
+// on this corpus Postgres already returns the rows in distance order, so the
+// test would pass without sortHits. TestSortHits and TestVectorListTieBreak
+// pin the sort.
 func TestVectorResortedByDistance(t *testing.T) {
 	e := newEnv(t)
 	e.seedSelective(t, matchInReport)

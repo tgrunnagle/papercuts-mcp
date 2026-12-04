@@ -1,7 +1,6 @@
 package search
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +53,29 @@ func (a *args) add(v any) string {
 	return "$" + strconv.Itoa(len(*a))
 }
 
+// maxEchoLen bounds how much of a rejected value an error repeats, as in
+// package papercuts.
+const maxEchoLen = 40
+
+// enumError reports a filter field that is not one of its allowed values as
+// a *papercuts.ValidationError, the type the papercuts service returns for
+// bad caller input, so the search entry point can tell bad input from a
+// database failure with errors.As.
+func enumError[T ~string](field, got string, allowed []T) *papercuts.ValidationError {
+	names := make([]string, len(allowed))
+	for i, v := range allowed {
+		names[i] = string(v)
+	}
+	detail := "got an empty value"
+	if got != "" {
+		if r := []rune(got); len(r) > maxEchoLen {
+			got = string(r[:maxEchoLen]) + "…"
+		}
+		detail = "got " + strconv.Quote(got)
+	}
+	return &papercuts.ValidationError{Field: field, Rule: papercuts.RuleEnum, Allowed: names, Detail: detail}
+}
+
 // where returns f as a boolean SQL expression over fromClause, binding every
 // value in a. It is the only filter builder: every list calls it, so the
 // lists cannot drift apart. No value is written into the SQL text; only the
@@ -67,12 +89,11 @@ func (f Filter) where(a *args) (string, error) {
 		conds = append(conds, "NOT m.active")
 	case StateAny:
 	default:
-		return "", fmt.Errorf("search filter: state must be %q, %q, or %q, got %q",
-			StateActive, StateInactive, StateAny, f.State)
+		return "", enumError("state", string(f.State), []State{StateActive, StateInactive, StateAny})
 	}
 	if f.Resolution != nil {
 		if _, err := papercuts.ParseResolution(string(*f.Resolution)); err != nil {
-			return "", fmt.Errorf("search filter: %w", err)
+			return "", enumError("resolution", string(*f.Resolution), papercuts.Resolutions)
 		}
 		conds = append(conds, "m.resolution = "+a.add(string(*f.Resolution))+"::text::resolution")
 	}
@@ -88,8 +109,7 @@ func (f Filter) where(a *args) (string, error) {
 	}
 	if f.SeverityMin != nil {
 		if f.SeverityMin.Rank() == 0 {
-			return "", fmt.Errorf("search filter: severity_min must be one of %v, got %q",
-				papercuts.Severities, string(*f.SeverityMin))
+			return "", enumError("severity_min", string(*f.SeverityMin), papercuts.Severities)
 		}
 		// The severity enum is declared low, medium, high, so >= follows
 		// that order.
