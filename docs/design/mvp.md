@@ -1082,8 +1082,10 @@ pins. It does **not** support `skills/list` or `skills/get` natively: its `mcp` 
 generic `ServerCapabilities.Extensions` map with `AddExtension`
 ([`mcp/protocol.go`](https://github.com/modelcontextprotocol/go-sdk/blob/v1.9.0/mcp/protocol.go))
 and no skills API. Native support, the package `extensions/skills`
-([go-sdk#1238](https://github.com/modelcontextprotocol/go-sdk/pull/1238), merge commit `48c1dd0`,
-2026-11-27), landed on `main` after v1.9.0 was tagged and is in no release yet.
+([go-sdk#1238](https://github.com/modelcontextprotocol/go-sdk/pull/1238)), merged to `main` as
+`48c1dd0` on 2026-11-27. That is after `a6e937f`, the commit v1.9.0 tags (the same commit as
+v1.9.0-pre.1, 2026-11-17), even though the v1.9.0 release was published on 2026-11-30. So it is in
+no release yet.
 
 v1.9.0 does let a server add the extension by hand (Outcome B): `mcp.AddReceivingCustomMethod`
 registers handlers for `skills/list` and `skills/get`
@@ -1137,9 +1139,9 @@ revision. The digests below are real: they are the probe's `SKILL.md`, 212 bytes
   ```
 
 - [`skills/list`][sep-2640-list] takes an optional `cursor` and returns every skill as an entry.
-  `frontmatter` is the `SKILL.md` YAML frontmatter rendered verbatim as JSON. The last path
-  segment of `uri` equals `frontmatter.name`. `resources` lists every file of the skill, `SKILL.md`
-  included, exactly once (or is the string `"dynamic"`). `nextCursor` pages as in the base list
+  `frontmatter` is the `SKILL.md` YAML frontmatter rendered verbatim as JSON. The last segment of
+  the skill path in `uri`, the one before `/SKILL.md`, equals `frontmatter.name`. `resources` lists
+  every file of the skill, `SKILL.md` included, exactly once (or is the string `"dynamic"`). `nextCursor` pages as in the base list
   methods. On 2026-07-28 the result also carries `ttlMs` and `cacheScope` (SEP-2549), as
   `tools/list` does.
 
