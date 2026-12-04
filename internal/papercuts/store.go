@@ -37,6 +37,36 @@ type Store interface {
 	DuplicateRoot(ctx context.Context, id int64) (root int64, found bool, err error)
 	// DuplicateRootTx is DuplicateRoot inside a write transaction.
 	DuplicateRootTx(ctx context.Context, tx pgx.Tx, id int64) (root int64, found bool, err error)
+	// LockDuplicateCheck takes the global duplicate-check lock for the rest
+	// of tx, waiting for it (docs/design/mvp.md § 7.4).
+	LockDuplicateCheck(ctx context.Context, tx pgx.Tx) error
+	// ScoreDuplicates scores every papercut of the duplicate check's two
+	// pools against q, exactly, and returns one score per candidate in no
+	// particular order.
+	ScoreDuplicates(ctx context.Context, tx pgx.Tx, q DedupQuery) ([]DedupScore, error)
+	// SummariesTx reads the summaries of ids inside tx, in no particular
+	// order; ids that do not exist are left out.
+	SummariesTx(ctx context.Context, tx pgx.Tx, ids []int64) ([]Summary, error)
+}
+
+// DedupQuery is the new report the duplicate check scores its pools against
+// (docs/design/mvp.md § 7.4), already redacted and validated.
+type DedupQuery struct {
+	// Title is the new report's title, for the trigram and full-text
+	// signals.
+	Title string
+	// Embedding is the new report's vector, or nil when it has none; the
+	// vector signal is then absent for every candidate.
+	Embedding []float32
+	// EmbeddingModel is the model that made Embedding. Only candidates whose
+	// vector comes from it get a vector score.
+	EmbeddingModel string
+	// RegressionWindowDays is DEDUP_REGRESSION_WINDOW_DAYS: papercuts
+	// resolved as fixed within that many days form the regression pool.
+	RegressionWindowDays int
+	// StopWords are the lexemes the full-text signal ignores
+	// (DedupStopWords).
+	StopWords []string
 }
 
 // NewPapercut is a report to store. The store writes it as given; the
