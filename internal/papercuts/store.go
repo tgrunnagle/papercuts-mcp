@@ -29,9 +29,11 @@ type Store interface {
 	// UpdateMetadata writes every editable column of md, sets updated_at to
 	// now, and returns the row as stored.
 	UpdateMetadata(ctx context.Context, tx pgx.Tx, md Metadata) (Metadata, error)
-	// Get reads papercuts by id, with their addendums newest first, and
-	// returns the requested ids that do not exist.
-	Get(ctx context.Context, ids []int64) (found []Record, missing []int64, err error)
+	// Get reads the papercuts of q.IDs, each with the page of its addendums
+	// q selects, newest first, and its addendum counts, and returns the
+	// requested ids that do not exist. It returns ErrAddendumNotOwned when
+	// q.AddendumBefore names no addendum of the requested papercut.
+	Get(ctx context.Context, q GetQuery) (found []Record, missing []int64, err error)
 	// DuplicateRoot follows duplicate_of from id to the first papercut that
 	// is not a duplicate. found is false when id does not exist.
 	DuplicateRoot(ctx context.Context, id int64) (root int64, found bool, err error)
@@ -83,5 +85,13 @@ type Record struct {
 	// nil when this papercut is not a duplicate.
 	DuplicateRoot *int64
 	// Addendums are newest first, by descending id (docs/design/mvp.md § 4.2).
+	// A read returns the page its GetQuery selects; a write returns none.
 	Addendums []Addendum
+	// AddendumCounts is the papercut's total number of addendums per kind,
+	// with every kind present, whatever page Addendums holds. A write
+	// leaves it nil.
+	AddendumCounts map[AddendumKind]int
+	// AddendumsTruncated is true when more addendums of the selected kinds,
+	// older than the last one in Addendums, exist than the read returned.
+	AddendumsTruncated bool
 }

@@ -1,6 +1,13 @@
 package mcpserver
 
-import "github.com/modelcontextprotocol/go-sdk/mcp"
+import (
+	"context"
+	"log/slog"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
+)
 
 // Name is the server name every handshake reports.
 const Name = "papercuts-mcp"
@@ -15,12 +22,47 @@ const Instructions = "Known gotchas, workarounds, known issues, and flaky tools 
 	"Never include secrets. " +
 	"For detailed guidance use the `papercuts-*` skills or prompts."
 
+// Searcher runs papercuts_search (papercuts.Searcher implements it).
+type Searcher interface {
+	Search(ctx context.Context, in papercuts.SearchInput) (papercuts.SearchOutput, error)
+}
+
+// Getter runs papercuts_get (papercuts.Service implements it).
+type Getter interface {
+	Get(ctx context.Context, in papercuts.GetInput) (papercuts.GetResult, error)
+}
+
+// Options holds what the tool handlers call. A tool whose dependency is nil
+// is still listed, so tools/list is the same in every build, but calling it
+// panics; only tests that never call it leave it nil.
+type Options struct {
+	Searcher Searcher
+	Getter   Getter
+	// Logger receives the errors a tool hides from the client behind a
+	// generic message; nil discards them.
+	Logger *slog.Logger
+}
+
 // New returns the papercuts MCP server, reporting version as its build
-// version. It advertises the tools capability, without list-changed
-// notifications because a stateless server cannot send them.
-func New(version string) *mcp.Server {
-	return mcp.NewServer(&mcp.Implementation{Name: Name, Version: version}, &mcp.ServerOptions{
+// version, with every tool registered. It advertises the tools capability,
+// without list-changed notifications because a stateless server cannot send
+// them.
+func New(version string, opts Options) *mcp.Server {
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: Name, Version: version}, &mcp.ServerOptions{
 		Instructions: Instructions,
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
 	})
+	addSearchTool(s, opts)
+	addGetTool(s, opts)
+	return s
+}
+
+// readOnly are the annotations of the read tools (docs/design/mvp.md § 8.3):
+// they change nothing, a repeat returns the same answer, and they touch only
+// the server's own database.
+func readOnly(title string) *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: new(false)}
 }

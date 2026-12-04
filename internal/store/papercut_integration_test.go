@@ -4,6 +4,8 @@ package store_test
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -136,7 +138,7 @@ func TestGetAddendumOrder(t *testing.T) {
 	}
 	slices.Reverse(want)
 
-	found, missing, err := s.Get(ctx, []int64{id})
+	found, missing, err := s.Get(ctx, store.GetQuery{IDs: []int64{id}, AddendumLimit: papercuts.MaxAddendumLimitOne})
 	if err != nil || len(found) != 1 || len(missing) != 0 {
 		t.Fatalf("get: %d found, missing %v, err %v", len(found), missing, err)
 	}
@@ -163,7 +165,7 @@ func TestGetReportsMissingIDs(t *testing.T) {
 	b := create(t, s, "second", new("restart it")).Papercut.ID
 	const absent = 999999
 
-	found, missing, err := s.Get(ctx, []int64{b, absent, a})
+	found, missing, err := s.Get(ctx, store.GetQuery{IDs: []int64{b, absent, a}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +182,7 @@ func TestGetReportsMissingIDs(t *testing.T) {
 	}
 
 	for _, ids := range [][]int64{nil, make([]int64, store.MaxGetIDs+1)} {
-		if _, _, err := s.Get(ctx, ids); err == nil {
+		if _, _, err := s.Get(ctx, store.GetQuery{IDs: ids}); err == nil {
 			t.Errorf("get with %d ids succeeded", len(ids))
 		}
 	}
@@ -195,7 +197,7 @@ func TestGetWithoutMetadataRow(t *testing.T) {
 
 	// The intact papercut makes Get read addendums, which include the
 	// orphaned papercut's note.
-	_, _, err := s.Get(ctx, []int64{ok, id})
+	_, _, err := s.Get(ctx, store.GetQuery{IDs: []int64{ok, id}, AddendumLimit: 1})
 	if err == nil || !strings.Contains(err.Error(), "no metadata row") {
 		t.Errorf("get of a papercut with addendums and no metadata row: %v, want a no metadata row error", err)
 	}
@@ -231,5 +233,72 @@ func TestRepoQueriesUseIndexes(t *testing.T) {
 		if !strings.Contains(plan, `"Index Name": "`+index+`"`) {
 			t.Errorf("plan for %s does not use %s:\n%s", query, index, plan)
 		}
+	}
+}
+
+func TestGetAddendumPage(t *testing.T) {
+	s, _ := newStore(t)
+	id := create(t, s, "paged", nil).Papercut.ID
+	other := create(t, s, "other", nil).Papercut.ID
+	n1 := appendAddendum(t, s, id, papercuts.AddendumNote, new("n1")).ID
+	w1 := appendAddendum(t, s, id, papercuts.AddendumWorkaround, new("w1")).ID
+	n2 := appendAddendum(t, s, id, papercuts.AddendumNote, new("n2")).ID
+	onOther := appendAddendum(t, s, other, papercuts.AddendumNote, new("elsewhere")).ID
+
+	page := func(q store.GetQuery) store.Record {
+		t.Helper()
+		found, _, err := s.Get(ctx, q)
+		if err != nil || len(found) == 0 {
+			t.Fatalf("get %+v: %d found, err %v", q, len(found), err)
+		}
+		return found[0]
+	}
+	addendumIDs := func(r store.Record) []int64 {
+		var out []int64
+		for _, a := range r.Addendums {
+			out = append(out, a.ID)
+		}
+		return out
+	}
+	wantCounts := map[papercuts.AddendumKind]int{
+		papercuts.AddendumNote: 2, papercuts.AddendumWorkaround: 1, papercuts.AddendumOccurrence: 0, papercuts.AddendumStateChange: 0,
+	}
+
+	for _, tc := range []struct {
+		name      string
+		q         store.GetQuery
+		want      []int64
+		truncated bool
+	}{
+		{"every kind", store.GetQuery{IDs: []int64{id}, AddendumLimit: 10}, []int64{n2, w1, n1}, false},
+		{"limit 2", store.GetQuery{IDs: []int64{id}, AddendumLimit: 2}, []int64{n2, w1}, true},
+		{"limit 0", store.GetQuery{IDs: []int64{id}, AddendumLimit: 0}, nil, true},
+		{"notes", store.GetQuery{IDs: []int64{id}, AddendumLimit: 10, AddendumKinds: []papercuts.AddendumKind{papercuts.AddendumNote}}, []int64{n2, n1}, false},
+		{"notes, limit 1", store.GetQuery{IDs: []int64{id}, AddendumLimit: 1, AddendumKinds: []papercuts.AddendumKind{papercuts.AddendumNote}}, []int64{n2}, true},
+		{"before n2", store.GetQuery{IDs: []int64{id}, AddendumLimit: 1, AddendumBefore: &n2}, []int64{w1}, true},
+		{"before w1", store.GetQuery{IDs: []int64{id}, AddendumLimit: 1, AddendumBefore: &w1}, []int64{n1}, false},
+		{"notes before n1", store.GetQuery{IDs: []int64{id}, AddendumLimit: 0, AddendumBefore: &n1,
+			AddendumKinds: []papercuts.AddendumKind{papercuts.AddendumNote}}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := page(tc.q)
+			if got := addendumIDs(r); !slices.Equal(got, tc.want) || r.AddendumsTruncated != tc.truncated {
+				t.Errorf("addendums %v, truncated %v; want %v, %v", got, r.AddendumsTruncated, tc.want, tc.truncated)
+			}
+			if !maps.Equal(r.AddendumCounts, wantCounts) {
+				t.Errorf("counts %v, want %v", r.AddendumCounts, wantCounts)
+			}
+		})
+	}
+
+	if _, _, err := s.Get(ctx, store.GetQuery{IDs: []int64{id}, AddendumBefore: &onOther}); !errors.Is(err, papercuts.ErrAddendumNotOwned) {
+		t.Errorf("before an addendum of another papercut: %v, want ErrAddendumNotOwned", err)
+	}
+	// A missing papercut is reported missing, not as a bad addendum_before.
+	if found, missing, err := s.Get(ctx, store.GetQuery{IDs: []int64{999999}, AddendumBefore: &n1}); err != nil || len(found) != 0 || len(missing) != 1 {
+		t.Errorf("before on a missing papercut: %d found, missing %v, err %v", len(found), missing, err)
+	}
+	if _, _, err := s.Get(ctx, store.GetQuery{IDs: []int64{id, other}, AddendumBefore: &n1}); err == nil {
+		t.Error("addendum_before with two ids succeeded")
 	}
 }

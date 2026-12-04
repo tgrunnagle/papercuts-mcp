@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/tgrunnagle/papercuts-mcp/internal/config"
 	"github.com/tgrunnagle/papercuts-mcp/internal/mcpserver"
 	"github.com/tgrunnagle/papercuts-mcp/internal/testdb"
 )
@@ -98,9 +100,9 @@ func startServeEnv(t *testing.T, drain time.Duration, extra map[string]string) *
 	listen = func(string, string) (net.Listener, error) { return ln, nil }
 	listening = func(a net.Addr) { addrc <- a }
 	shutdownTimeout = drain
-	newMCPServer = func(v string, pool *pgxpool.Pool) *mcp.Server {
+	newMCPServer = func(v string, _ *config.Config, pool *pgxpool.Pool, _ *slog.Logger) (*mcp.Server, error) {
 		r.pool = pool
-		s := mcpserver.New(v)
+		s := mcpserver.New(v, mcpserver.Options{})
 		mcp.AddTool(s, &mcp.Tool{Name: "slow"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			r.entered <- struct{}{}
 			select {
@@ -116,7 +118,7 @@ func startServeEnv(t *testing.T, drain time.Duration, extra map[string]string) *
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow done"}}}, nil, nil
 		})
-		return s
+		return s, nil
 	}
 
 	// extra may name a database the test prepared; otherwise serve gets a

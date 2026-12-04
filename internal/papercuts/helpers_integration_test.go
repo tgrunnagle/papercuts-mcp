@@ -84,11 +84,11 @@ func (e env) resolve(t *testing.T, id int64, res papercuts.Resolution, note stri
 
 func (e env) get(t *testing.T, id int64) papercuts.Record {
 	t.Helper()
-	found, _, err := e.svc.Get(ctx, []int64{id})
-	if err != nil || len(found) != 1 {
-		t.Fatalf("get %d: %v (found %d)", id, err, len(found))
+	res, err := e.svc.Get(ctx, papercuts.GetInput{IDs: []int64{id}, AddendumLimit: new(papercuts.MaxAddendumLimitOne)})
+	if err != nil || len(res.Records) != 1 {
+		t.Fatalf("get %d: %v (found %d)", id, err, len(res.Records))
 	}
-	return found[0]
+	return res.Records[0]
 }
 
 // addendums returns a papercut's addendums of the given kinds (all when

@@ -376,13 +376,6 @@ func (s *Service) write(ctx context.Context, tx pgx.Tx, ks *redact.KindSet, cur 
 	return md, &sc, nil
 }
 
-// Get reads 1 to 20 papercuts by id, with their addendums newest first and,
-// for a duplicate, its duplicate root. Missing ids are returned, not an
-// error.
-func (s *Service) Get(ctx context.Context, ids []int64) (found []Record, missing []int64, err error) {
-	return s.store.Get(ctx, ids)
-}
-
 // DuplicateRoot follows duplicate_of from id to the first papercut that is
 // not a duplicate, and returns id itself when it is not a duplicate.
 func (s *Service) DuplicateRoot(ctx context.Context, id int64) (int64, error) {
