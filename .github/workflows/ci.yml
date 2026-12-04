@@ -2,9 +2,9 @@ name: CI
 
 # Draft pull requests run nothing. Checks start when a PR is marked ready
 # for review and rerun on each push to it; merges to main run them again.
-# The integration suite runs on pull requests too (docs/design/mvp.md § 11);
-# slow suites added later (Docker build, smoke test) belong on push to main
-# only.
+# The integration and e2e suites run on pull requests too
+# (docs/design/mvp.md § 11); the e2e job builds the Docker image and runs the
+# suite against a deployed instance.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -77,3 +77,21 @@ jobs:
       # testcontainers-go starts the pinned postgres image on the runner's
       # Docker daemon; without one the suite fails rather than skips.
       - run: task test:integration
+
+  e2e:
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+      # Builds the image, deploys a fresh instance on the runner's Docker
+      # daemon, runs test/e2e against it, and removes it.
+      - run: task test:e2e

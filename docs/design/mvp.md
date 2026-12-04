@@ -102,10 +102,13 @@ internal/redact/          secret redaction (§4.4); depends on nothing else in t
 internal/mcpserver/       tool/prompt/resource registration + handlers
 internal/skills/          embedded skill markdown + templating
 internal/httpserver/      mux, /mcp, /healthz, /readyz, origin middleware, shutdown
+test/e2e/                 e2e tests against a deployed instance over HTTP (build tag `e2e`; run by `task test:e2e`)
 deploy/                   Dockerfile, docker-compose.yml
+.dockerignore             limits the image build context to the Go sources
 .github/                  CI workflow (ci.yml), Dependabot config
-scripts/                  shell scripts the Taskfile runs through Git Bash or bash (check-prereqs.sh)
-Taskfile.yml              setup, build, test, test:integration, lint, fmt, verify; pins golangci-lint
+scripts/                  shell scripts the Taskfile runs through Git Bash or bash (check-prereqs.sh, deploy.sh)
+Taskfile.yml              setup, build, test, test:integration, test:e2e, lint, fmt, verify, deploy, deploy:down,
+                          deploy:list; pins golangci-lint
 AGENTS.md                 targets, prerequisites, and the verification a change owes
 CLAUDE.md                 imports AGENTS.md for Claude Code
 ```
@@ -1102,10 +1105,17 @@ non-zero with a clear message if any are invalid.
   `gcr.io/distroless/static:nonroot`, pinned by digest. Sets `PAPERCUTS_HTTP_ADDR=0.0.0.0:8080` (but
   not `PAPERCUTS_PUBLISH_HOST`) and exposes 8080. Its `HEALTHCHECK` runs
   `papercuts-mcp healthcheck`, a tiny subcommand that GETs `/healthz`, because distroless has no
-  curl.
-- **docker-compose.yml:**
+  curl; the `HEALTHCHECK` arrives with that subcommand (#26), and until then readiness is polled
+  from the host. The build context is the repository root, and `.dockerignore` admits only
+  `go.mod`, `go.sum`, `cmd/`, and `internal/`.
+- **docker-compose.yml:** sets the top-level `name: papercuts`, so a bare `docker compose up`
+  uses the project `papercuts`. No service sets `container_name`, and `papercuts` sets no `image:`,
+  so every network, volume, container, and image name derives from the project, and the
+  per-checkout instances of `task deploy` (project `papercuts-<instance name>`, see `AGENTS.md`)
+  run beside it without colliding.
   - `postgres`: `pgvector/pgvector:<pgvector 0.8.x>-pg17`, pinned (iterative scans need 0.8; §7.1).
-    Named volume, `pg_isready` healthcheck. `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`
+    Named volume, `pg_isready -h 127.0.0.1` healthcheck (over TCP: on an empty volume the entrypoint
+    first runs a temporary socket-only server, which a socket probe would report as ready). `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`
     come from `.env`, with a documented local-only default password. **No host port is
     published.** The postgres image applies `POSTGRES_PASSWORD` only when it initializes an empty
     volume, so the README says to set it in `.env` before the first `up`, and gives the steps to
@@ -1120,8 +1130,9 @@ non-zero with a clear message if any are invalid.
     password, which is passed separately as `PGPASSWORD`, so a password containing `@`, `/`, `:`,
     or `#` needs no URL encoding. Depends on postgres (healthy) and on ollama-pull (completed,
     `required: false`, so the stack starts without the profile). Port published as
-    `"${PAPERCUTS_PUBLISH_HOST:-127.0.0.1}:8080:8080"` (loopback by default, since there is no
-    auth), and the same `PAPERCUTS_PUBLISH_HOST` value is passed into the container, so changing
+    `"${PAPERCUTS_PUBLISH_HOST:-127.0.0.1}:${PAPERCUTS_HOST_PORT:-8080}:8080"` (loopback by default,
+    since there is no auth; `PAPERCUTS_HOST_PORT=0` lets Docker pick a free port, which the deploy
+    targets use), and the same `PAPERCUTS_PUBLISH_HOST` value is passed into the container, so changing
     the published address brings the warning back. The README's override guidance says to change
     `PAPERCUTS_PUBLISH_HOST` rather than add a `ports` entry, which compose would append (§9).
   - `.env` sets `COMPOSE_PROFILES=embeddings`, so `docker compose up` includes Ollama by default.
@@ -1147,9 +1158,9 @@ non-zero with a clear message if any are invalid.
   a separate database per call, migrated with the production runner. Integration tests and the
   helper carry the `integration` build tag and run with `task test:integration`; `task test` stays
   unit-only and needs no Docker. Without a reachable Docker daemon the helper fails the test
-  rather than skipping it. The image reference is a constant in `internal/testdb` for now; once
-  `deploy/docker-compose.yml` exists the helper reads it from there, so a Dependabot bump updates
-  both. Covers migrations up and down, the
+  rather than skipping it. The image reference is a constant in `internal/testdb` and is repeated
+  in `deploy/docker-compose.yml`, so changing one means changing both; #26 makes the helper read
+  it from the compose file, so a Dependabot bump updates both. Covers migrations up and down, the
   immutability triggers, the metadata CHECK constraints, migration 0002 down and up again (with a
   different dimension) leaving every row stale, `reindex` producing the same projection as
   incremental writes and refusing to run while a server holds its lock, context containment
@@ -1159,14 +1170,21 @@ non-zero with a clear message if any are invalid.
   listing tools, prompts, and resources, a full workflow (report → duplicate → occurrence →
   workaround → resolve with `papercuts_update` → regression via `record_occurrence` with `reopen`,
   checking the `state_change` addendums), and error results.
+- **e2e (deployed instance):** Go tests under `test/e2e/` with the `e2e` build tag drive a deployed
+  instance over HTTP, so they cover the image, the compose file, and the configuration as shipped.
+  They differ from the in-process MCP tests above, which serve the handler on `httptest`.
+  `task test:e2e` removes any leftover `<instance name>-e2e` instance, deploys a fresh one with
+  embeddings off, runs the suite with `PAPERCUTS_E2E_URL` set to its URL, prints the server logs if
+  a test fails, and removes the instance (`KEEP=1` keeps it). Without `PAPERCUTS_E2E_URL` every
+  test fails rather than skips. `task verify` runs the tier after `task test:integration`.
 - **Container smoke test (CI):** `docker compose up` with `COMPOSE_PROFILES=` (empty, so Ollama
   and the model pull are skipped) and `EMBEDDING_ENABLED=false`, wait for `/readyz`, run one MCP
   `tools/list`.
-- **CI (GitHub Actions):** `gofmt`/`golangci-lint` (with the `integration` tag, so the integration
-  tests are linted too), `task test`, `task test:integration`, Docker build. To keep CI cheap,
-  draft pull requests run nothing; the checks run when a PR is ready for review and on pushes to
-  `main`. The integration suite runs on pull requests; the slower Docker build and smoke test run
-  on pushes to `main` only.
+- **CI (GitHub Actions):** `gofmt`/`golangci-lint` (with the `integration`
+  and `e2e` tags, so the integration and e2e tests are linted too), `task test`,
+  `task test:integration`, and `task test:e2e`, which builds the image. To keep CI cheap, draft
+  pull requests run nothing; the checks run when a PR is ready for review and on pushes to `main`.
+  The integration and e2e suites run on pull requests too.
 
 ---
 
