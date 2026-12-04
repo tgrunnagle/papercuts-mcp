@@ -26,6 +26,10 @@ cd "$(dirname "$0")/.."
 readonly ready_timeout=120
 readonly compose_file=deploy/docker-compose.yml
 readonly name_pattern='^[a-z0-9][a-z0-9-]{0,39}$'
+# test:e2e appends -e2e to a valid name, so its instance names can reach 44
+# characters. PAPERCUTS_INSTANCE accepts them too, so that
+# PAPERCUTS_INSTANCE=<name>-e2e task deploy:down removes a kept e2e instance.
+readonly e2e_name_pattern='^[a-z0-9][a-z0-9-]{0,39}-e2e$'
 
 err() { printf 'error: %s\n' "$*" >&2; }
 
@@ -40,8 +44,8 @@ instance_name() {
 	local name
 	if [ -n "${PAPERCUTS_INSTANCE+set}" ]; then
 		name=$PAPERCUTS_INSTANCE
-		if ! [[ $name =~ $name_pattern ]]; then
-			err "PAPERCUTS_INSTANCE='$name' is not a valid instance name: it must match $name_pattern (lowercase letters, digits, and -, starting with a letter or digit, at most 40 characters)"
+		if ! [[ $name =~ $name_pattern || $name =~ $e2e_name_pattern ]]; then
+			err "PAPERCUTS_INSTANCE='$name' is not a valid instance name: it must match $name_pattern (lowercase letters, digits, and -, starting with a letter or digit, at most 40 characters; an e2e instance name, such a name followed by -e2e, is accepted too)"
 			return 1
 		fi
 	else

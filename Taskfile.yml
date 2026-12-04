@@ -113,10 +113,13 @@ tasks:
 
   # The e2e suite (build tag e2e) drives a deployed instance over HTTP. It
   # uses its own instance, <instance name>-e2e, so it never touches one started
-  # with `task deploy`, and removes it afterwards unless KEEP=1.
+  # with `task deploy`, and removes it afterwards unless KEEP=1. KEEP is
+  # exported so both `task test:e2e KEEP=1` and an environment variable work.
   test:e2e:
     desc: Run the e2e tests against a fresh instance of this checkout (needs Docker; KEEP=1 keeps it)
     preconditions: [*bash-precondition]
+    env:
+      KEEP: '{{.KEEP}}'
     cmds:
       - '"{{.BASH}}" scripts/deploy.sh e2e'
 

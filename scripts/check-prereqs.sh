@@ -4,7 +4,9 @@
 # It reports every problem it finds, each with a one-line install hint, and
 # exits non-zero only when go is missing: build, test, and lint need nothing
 # else. Docker problems are warnings, because only the integration and e2e
-# tests need Docker. Task and bash need no check: this script runs under them.
+# tests need Docker; a missing curl is a warning too, because only the deploy
+# and e2e targets need it. Task and bash need no check: this script runs under
+# them.
 #
 # Runs under Git Bash on Windows and bash on macOS and Linux, so it uses only
 # bash builtins and flags every platform's tools share.
@@ -70,6 +72,13 @@ if docker_path=$(command -v docker); then
 	fi
 else
 	warn "docker not found on PATH" "Install Docker: https://docs.docker.com/get-docker/"
+fi
+
+if curl_path=$(command -v curl); then
+	ok "curl: $curl_path"
+else
+	printf 'warning: curl not found on PATH; task deploy and task test:e2e need it to poll the server. Install curl: https://curl.se/download.html\n' >&2
+	warnings=$((warnings + 1))
 fi
 
 if [ "$errors" -gt 0 ]; then
