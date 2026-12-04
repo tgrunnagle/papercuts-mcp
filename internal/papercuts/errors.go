@@ -35,6 +35,16 @@ const (
 	RuleNull Rule = "null"
 	// RuleNoField: an update sets no field.
 	RuleNoField Rule = "no_field"
+	// RuleRange: a number is outside its range, given in Limit.
+	RuleRange Rule = "range"
+	// RuleFormat: a value is not in the form given in Limit, such as an
+	// RFC 3339 timestamp.
+	RuleFormat Rule = "format"
+	// RuleConflict: parameters that cannot be combined. Detail is the whole
+	// message and names every parameter involved.
+	RuleConflict Rule = "conflict"
+	// RuleCursor: a search cursor does not decode.
+	RuleCursor Rule = "cursor"
 )
 
 // ValidationError reports one invalid input. Its message is written for an
@@ -58,6 +68,9 @@ type ValidationError struct {
 }
 
 func (e *ValidationError) Error() string {
+	if e.Rule == RuleConflict {
+		return e.Detail
+	}
 	var b strings.Builder
 	b.WriteString(e.Field)
 	if e.Path != "" {
@@ -88,10 +101,16 @@ func (e *ValidationError) Error() string {
 		b.WriteString("must not be null; omit the field to leave it unchanged (null is only meaningful inside context_patch, where it deletes a key)")
 	case RuleNoField:
 		b.WriteString("sets no field; pass at least one of severity, active, resolution, resolution_note, duplicate_of, or context_patch")
+	case RuleRange:
+		b.WriteString("is out of range")
+	case RuleFormat:
+		b.WriteString("must be " + e.Limit)
+	case RuleCursor:
+		b.WriteString("is not a valid cursor; pass the next_cursor of the previous page unchanged, or repeat the search without cursor")
 	default:
 		b.WriteString("is invalid")
 	}
-	if e.Limit != "" {
+	if e.Limit != "" && e.Rule != RuleFormat {
 		b.WriteString("; limit: ")
 		b.WriteString(e.Limit)
 	}
