@@ -255,6 +255,25 @@ func transitionTable() []transitionCase {
 		{name: "empty severity", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.Severity = papercuts.Some(papercuts.Severity("")) }), wantErrType: "validation", wantErr: "severity: is not an allowed value"},
 		{name: "unknown resolution", cur: resolvedRow(papercuts.ResolutionFixed, nil), req: req(func(r *papercuts.UpdateRequest) { r.Resolution = papercuts.Some(papercuts.Resolution("done")) }), wantErrType: "validation", wantErr: "resolution: is not an allowed value"},
 		{name: "note too long", cur: resolvedRow(papercuts.ResolutionFixed, nil), req: req(func(r *papercuts.UpdateRequest) { r.ResolutionNote = papercuts.Some(tooLong) }), wantErrType: "validation", wantErr: "resolution_note: is too long"},
+		{name: "blank note on an inactive papercut", cur: resolvedRow(papercuts.ResolutionFixed, nil), req: req(func(r *papercuts.UpdateRequest) { r.ResolutionNote = papercuts.Some("   ") }), wantErrType: "validation", wantErr: "resolution_note: is required"},
+		{
+			name: "empty note when resolving", cur: activeRow(),
+			req: req(func(r *papercuts.UpdateRequest) {
+				r.Active = papercuts.Some(false)
+				r.Resolution = papercuts.Some(papercuts.ResolutionFixed)
+				r.ResolutionNote = papercuts.Some("")
+			}),
+			wantErrType: "validation", wantErr: "resolution_note: is required",
+		},
+		{
+			name: "whitespace note when resolving", cur: activeRow(),
+			req: req(func(r *papercuts.UpdateRequest) {
+				r.Active = papercuts.Some(false)
+				r.Resolution = papercuts.Some(papercuts.ResolutionFixed)
+				r.ResolutionNote = papercuts.Some(" \n\t ")
+			}),
+			wantErrType: "validation", wantErr: "resolution_note: is required",
+		},
 		{name: "context_patch not an object", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.ContextPatch = papercuts.Some[any]([]any{"a"}) }), wantErrType: "validation", wantErr: "context_patch: must be a JSON object"},
 		{name: "context_patch a string", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.ContextPatch = papercuts.Some[any]("x") }), wantErrType: "validation", wantErr: "context_patch: must be a JSON object"},
 		{name: "merged context breaks the key rule", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.ContextPatch = papercuts.Some[any](map[string]any{"a.b": "x"}) }), wantErrType: "validation", wantErr: "key must match"},

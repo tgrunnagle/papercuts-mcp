@@ -35,10 +35,9 @@ func (f Field[T]) HasValue() bool { return f.Set && !f.Null }
 // UnmarshalJSON records that the field was present; null sets Null.
 // encoding/json calls it for a JSON null too.
 func (f *Field[T]) UnmarshalJSON(b []byte) error {
-	var zero T
 	*f = Field[T]{Set: true}
 	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
-		f.Null, f.Value = true, zero
+		f.Null = true
 		return nil
 	}
 	return json.Unmarshal(b, &f.Value)
@@ -80,37 +79,71 @@ func ApplyUpdate(cur Metadata, req UpdateRequest, now time.Time) (Transition, er
 	if err := CheckUpdateRequest(req); err != nil {
 		return Transition{}, err
 	}
-	next := cur
-	id := cur.PapercutID
-	if req.DuplicateOf.Set && req.DuplicateOf.Value == id {
-		return Transition{}, &StateError{ID: id, Message: "papercut " + itoa(id) +
-			" cannot be a duplicate of itself; pass the id of a different papercut as duplicate_of"}
+	active, err := nextActive(cur, req)
+	if err != nil {
+		return Transition{}, err
 	}
+	next := cur
 	if req.Severity.Set {
 		next.Severity = req.Severity.Value
 	}
+	cleared, err := applyActive(&next, cur, req, active, now)
+	if err != nil {
+		return Transition{}, err
+	}
+	if err := applyDuplicateOf(&next, req); err != nil {
+		return Transition{}, err
+	}
+	if next.Context, err = mergeContext(next.Context, req.ContextPatch); err != nil {
+		return Transition{}, err
+	}
 
+	t := Transition{Metadata: next, Cleared: cleared}
+	t.StateChange = IsStateChange(cur, next)
+	t.Changed = t.StateChange || next.Severity != cur.Severity ||
+		!equalPtr(next.ResolutionNote, cur.ResolutionNote) || !equalTime(next.ResolvedAt, cur.ResolvedAt) ||
+		!sameJSON(next.Context, cur.Context)
+	if !t.Changed {
+		return Transition{Metadata: cur}, nil
+	}
+	return t, nil
+}
+
+// nextActive returns the active value the update leads to, after rejecting
+// the combinations the state rules forbid: a papercut as its own duplicate,
+// reactivating with resolution fields, and resolution fields on a papercut
+// that stays active.
+func nextActive(cur Metadata, req UpdateRequest) (bool, error) {
+	id := cur.PapercutID
+	if req.DuplicateOf.Set && req.DuplicateOf.Value == id {
+		return false, &StateError{ID: id, Message: "papercut " + itoa(id) +
+			" cannot be a duplicate of itself; pass the id of a different papercut as duplicate_of"}
+	}
 	resolving := req.Resolution.Set || req.ResolutionNote.Set || req.DuplicateOf.Set
 	active := cur.Active
 	if req.Active.Set {
 		active = req.Active.Value
 	}
 	if req.Active.Set && req.Active.Value && resolving {
-		return Transition{}, &StateError{ID: id, Message: "active: true cannot be combined with resolution, " +
+		return false, &StateError{ID: id, Message: "active: true cannot be combined with resolution, " +
 			"resolution_note, or duplicate_of, because reactivating clears them; omit them to reactivate, " +
 			"or pass active: false with them to resolve"}
 	}
 	if active && resolving {
-		return Transition{}, &StateError{ID: id, Message: "papercut " + itoa(id) + " is active; resolution, " +
+		return false, &StateError{ID: id, Message: "papercut " + itoa(id) + " is active; resolution, " +
 			"resolution_note, and duplicate_of are accepted only when resolving it: pass active: false with them"}
 	}
+	return active, nil
+}
 
-	var cleared map[string]any
-	ctx := cur.Context
+// applyActive applies the move to active on next: resolve, edit an inactive
+// papercut's resolution and note, or reactivate. A reactivation also removes
+// the fix links from next's context and returns them as cleared.
+func applyActive(next *Metadata, cur Metadata, req UpdateRequest, active bool, now time.Time) (cleared map[string]any, err error) {
 	switch {
 	case !active && cur.Active: // resolve
 		if !req.Resolution.Set || !req.ResolutionNote.Set {
-			return Transition{}, &StateError{ID: id, Message: "resolving papercut " + itoa(id) +
+			return nil, &StateError{ID: cur.PapercutID, Message: "resolving papercut " + itoa(cur.PapercutID) +
 				" needs both resolution and resolution_note; pass them with active: false"}
 		}
 		next.Active = false
@@ -128,57 +161,63 @@ func ApplyUpdate(cur Metadata, req UpdateRequest, now time.Time) (Transition, er
 	case !cur.Active: // reactivate
 		next.Active = true
 		next.Resolution, next.ResolutionNote, next.DuplicateOf, next.ResolvedAt = nil, nil, nil, nil
-		ctx, cleared = RemoveFixLinks(ctx)
+		next.Context, cleared = RemoveFixLinks(next.Context)
 	}
+	return cleared, nil
+}
 
-	if !next.Active {
-		if *next.Resolution == ResolutionDuplicate {
-			if req.DuplicateOf.Set {
-				next.DuplicateOf = new(req.DuplicateOf.Value)
-			}
-			if next.DuplicateOf == nil {
-				return Transition{}, &StateError{ID: id, Message: "resolution: duplicate requires duplicate_of: " +
-					"pass the id of the papercut this one duplicates"}
-			}
-		} else {
-			if req.DuplicateOf.Set {
-				return Transition{}, &StateError{ID: id, Message: "duplicate_of requires resolution: duplicate; " +
-					"pass resolution: duplicate with it, or omit duplicate_of"}
-			}
-			next.DuplicateOf = nil
+// applyDuplicateOf applies the duplicate_of rules to an inactive next:
+// resolution duplicate needs a duplicate_of, and any other resolution has
+// none. An active next has no resolution and is left alone.
+func applyDuplicateOf(next *Metadata, req UpdateRequest) error {
+	if next.Active {
+		return nil
+	}
+	// An inactive row always has a resolution: resolving sets one, and the
+	// schema's CHECK (active = (resolution IS NULL)) holds for a stored row.
+	if *next.Resolution != ResolutionDuplicate {
+		if req.DuplicateOf.Set {
+			return &StateError{ID: next.PapercutID, Message: "duplicate_of requires resolution: duplicate; " +
+				"pass resolution: duplicate with it, or omit duplicate_of"}
 		}
+		next.DuplicateOf = nil
+		return nil
 	}
+	if req.DuplicateOf.Set {
+		next.DuplicateOf = new(req.DuplicateOf.Value)
+	}
+	if next.DuplicateOf == nil {
+		return &StateError{ID: next.PapercutID, Message: "resolution: duplicate requires duplicate_of: " +
+			"pass the id of the papercut this one duplicates"}
+	}
+	return nil
+}
 
-	if req.ContextPatch.Set {
-		ctx = MergePatch(ctx, req.ContextPatch.Value.(map[string]any))
-		if err := ValidateContext(ctx); err != nil {
-			var ve *ValidationError
-			if errors.As(err, &ve) {
-				merged := *ve
-				merged.Field = "context_patch"
-				merged.Detail = joinDetail(merged.Detail, "checked on the metadata context after the merge")
-				return Transition{}, &merged
-			}
-			return Transition{}, err
+// mergeContext applies a set context_patch to the metadata context meta and
+// checks the result against the context rules, reporting a violation under
+// context_patch. An omitted patch returns meta unchanged.
+func mergeContext(meta map[string]any, patch Field[any]) (map[string]any, error) {
+	if !patch.Set {
+		return meta, nil
+	}
+	merged := MergePatch(meta, patch.Value.(map[string]any))
+	if err := ValidateContext(merged); err != nil {
+		var ve *ValidationError
+		if errors.As(err, &ve) {
+			e := *ve
+			e.Field = "context_patch"
+			e.Detail = joinDetail(e.Detail, "checked on the metadata context after the merge")
+			return nil, &e
 		}
+		return nil, err
 	}
-	next.Context = ctx
-
-	t := Transition{Metadata: next, Cleared: cleared}
-	t.StateChange = IsStateChange(cur, next)
-	t.Changed = t.StateChange || next.Severity != cur.Severity ||
-		!equalPtr(next.ResolutionNote, cur.ResolutionNote) || !equalTime(next.ResolvedAt, cur.ResolvedAt) ||
-		!sameJSON(next.Context, cur.Context)
-	if !t.Changed {
-		return Transition{Metadata: cur}, nil
-	}
-	return t, nil
+	return merged, nil
 }
 
 // CheckUpdateRequest runs the checks on an update that need no metadata
 // row: no explicit null, at least one field set, severity and resolution
-// values, the resolution_note length (on the redacted note), and a
-// context_patch that is a JSON object. ApplyUpdate runs it too.
+// values, the resolution_note (on the redacted note), and a context_patch
+// that is a JSON object. ApplyUpdate runs it too.
 func CheckUpdateRequest(req UpdateRequest) error {
 	fields := []struct {
 		name      string
@@ -215,7 +254,10 @@ func CheckUpdateRequest(req UpdateRequest) error {
 		}
 	}
 	if req.ResolutionNote.Set {
-		if err := ValidateResolutionNote(req.ResolutionNote.Value); err != nil {
+		// A note is accepted only on a papercut that is or becomes inactive,
+		// where it is the required reason (docs/design/mvp.md § 4.5, D6), so
+		// it must not be blank.
+		if err := checkText("resolution_note", req.ResolutionNote.Value, true, 1, MaxResolutionNoteLen); err != nil {
 			return err
 		}
 	}
@@ -260,10 +302,10 @@ func MergePatch(target, patch map[string]any) map[string]any {
 // removes (docs/design/mvp.md § 4.5, "State rules"): fix, and github.pr_url,
 // since they describe a fix that didn't hold. github.issue_url and every
 // other key are kept; a github object left empty is dropped. cleared holds
-// what was removed, in the same shape, or nil. ctx is not modified.
-func RemoveFixLinks(ctx map[string]any) (rest, cleared map[string]any) {
-	rest = make(map[string]any, len(ctx))
-	for k, v := range ctx {
+// what was removed, in the same shape, or nil. meta is not modified.
+func RemoveFixLinks(meta map[string]any) (rest, cleared map[string]any) {
+	rest = make(map[string]any, len(meta))
+	for k, v := range meta {
 		rest[k] = v
 	}
 	cleared = map[string]any{}
