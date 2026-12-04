@@ -5,6 +5,7 @@ package store_test
 import (
 	"errors"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -125,6 +126,11 @@ func TestScoreDuplicateSignals(t *testing.T) {
 	if c := got[id]; c.FullText <= 0 || c.SharedLexemes != 0 {
 		t.Errorf("stop-word title scores %+v, want a full-text rank and no shared lexemes", c)
 	}
+	// A title with no lexeme at all gives a NULL query, which ranks 0.
+	got = scoreAll(t, s, papercuts.DedupQuery{Title: "!!! ???"})
+	if c := got[id]; c.FullText != 0 || c.SharedLexemes != 0 {
+		t.Errorf("punctuation-only title scores %+v, want no full-text match", c)
+	}
 	identical := scoreAll(t, s, papercuts.DedupQuery{Title: "go test hangs when Docker is not running"})
 	if tg := identical[id].Trigram; tg != 1 {
 		t.Errorf("identical title trigram = %v, want 1", tg)
@@ -184,9 +190,12 @@ func TestScoreDuplicateVector(t *testing.T) {
 // TestLockDuplicateCheckSerializes: a second transaction waits for the
 // duplicate-check lock until the first commits.
 func TestLockDuplicateCheckSerializes(t *testing.T) {
-	s, _ := newStore(t)
+	s, pool := newStore(t)
 	held := make(chan struct{})
 	release := make(chan struct{})
+	var once sync.Once
+	unlock := func() { once.Do(func() { close(release) }) }
+	defer unlock() // let the first transaction finish if the test fails
 	done := make(chan error, 1)
 	go func() {
 		done <- s.WriteTx(ctx, func(tx pgx.Tx) error {
@@ -198,7 +207,11 @@ func TestLockDuplicateCheckSerializes(t *testing.T) {
 			return nil
 		})
 	}()
-	<-held
+	select {
+	case <-held:
+	case err := <-done:
+		t.Fatalf("the first transaction ended before taking the lock: %v", err)
+	}
 	acquired := make(chan struct{})
 	second := make(chan error, 1)
 	go func() {
@@ -208,12 +221,30 @@ func TestLockDuplicateCheckSerializes(t *testing.T) {
 			return err
 		})
 	}()
-	select {
-	case <-acquired:
-		t.Fatal("the second transaction took the lock while the first held it")
-	case <-time.After(200 * time.Millisecond):
+
+	// Wait until the second backend is queued on the advisory lock, so the
+	// wait is observed rather than inferred from a timing window.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case <-acquired:
+			t.Fatal("the second transaction took the lock while the first held it")
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the second transaction never waited on the lock")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	close(release)
+	unlock()
 	if err := errors.Join(<-done, <-second); err != nil {
 		t.Fatal(err)
 	}

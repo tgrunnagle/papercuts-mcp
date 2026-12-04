@@ -152,6 +152,15 @@ func TestDedupRanksAndFloors(t *testing.T) {
 			},
 			want: nil,
 		},
+		{
+			// Trigram counts; full-text would be the second signal only if
+			// a zero score ranked first.
+			name: "a zero score is the only thing stopping a match",
+			scores: []papercuts.DedupScore{
+				{ID: 1, Kind: dup, Trigram: 0.4, FullText: 0, SharedLexemes: 3},
+			},
+			want: nil,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := matchedIDs(tc.scores, defaultThresholds); !slices.Equal(got, tc.want) {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -104,11 +105,18 @@ func rowCounts(t *testing.T, pool *pgxpool.Pool) [4]int {
 // title, by id, as the report path would compute them without a vector.
 func (e env) scores(t *testing.T, title string) map[int64]papercuts.DedupScore {
 	t.Helper()
+	return e.scoreQuery(t, papercuts.DedupQuery{Title: title})
+}
+
+// scoreQuery returns the duplicate-check scores of every candidate against
+// q, by id, with the default window and stop words.
+func (e env) scoreQuery(t *testing.T, q papercuts.DedupQuery) map[int64]papercuts.DedupScore {
+	t.Helper()
+	q.RegressionWindowDays = papercuts.DefaultDedupRegressionWindowDays
+	q.StopWords = papercuts.DedupStopWords
 	out := map[int64]papercuts.DedupScore{}
 	err := e.st.WriteTx(ctx, func(tx pgx.Tx) error {
-		scores, err := e.st.ScoreDuplicates(ctx, tx, papercuts.DedupQuery{
-			Title: title, RegressionWindowDays: papercuts.DefaultDedupRegressionWindowDays, StopWords: papercuts.DedupStopWords,
-		})
+		scores, err := e.st.ScoreDuplicates(ctx, tx, q)
 		for _, s := range scores {
 			out[s.ID] = s
 		}
@@ -121,16 +129,31 @@ func (e env) scores(t *testing.T, title string) map[int64]papercuts.DedupScore {
 }
 
 // TestReportUnrelatedWithOneRowPools covers AC1.3: with one active and one
-// recently fixed papercut, where each ranks first on every signal of its
-// pool, an unrelated report clears no floor and is created.
+// recently fixed papercut, each the only row of its pool, an unrelated report
+// is created. Each row ranks first in its pool on trigram and full-text (it
+// shares one word with the report), so only the floors stop a match.
 func TestReportUnrelatedWithOneRowPools(t *testing.T) {
-	e := newEmbedEnv(t, embed.NewFake("fake-model", 768))
-	e.report(t, dockerTitle)
+	f := embed.NewFake("fake-model", 768)
+	e := newEmbedEnv(t, f)
+	active := e.report(t, dockerTitle)
 	fixed := e.report(t, "pnpm install fails behind corporate proxy")
 	e.fixedAt(t, fixed, time.Now().Add(-10*24*time.Hour))
 
-	res := e.mustReport(t, newReport("terraform plan shows drift on every run for tags"), false)
-	wantCreated(t, res)
+	r := newReport("terraform plan hangs on every run for proxy tags")
+	vs, err := f.EmbedDocuments(ctx, []string{papercuts.EmbeddedText(r.Title, r.Description, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := e.scoreQuery(t, papercuts.DedupQuery{Title: r.Title, Embedding: vs[0], EmbeddingModel: f.Model()})
+	for _, id := range []int64{active, fixed} {
+		s := sc[id]
+		if s.Trigram <= 0 || s.Trigram >= papercuts.DedupTrigramFloor ||
+			s.FullText <= 0 || s.SharedLexemes != 1 ||
+			s.Vector == nil || *s.Vector >= papercuts.DedupVectorFloor {
+			t.Fatalf("papercut %d scores %+v: want positive trigram and full-text below their floors, and a vector below its floor", id, s)
+		}
+	}
+	wantCreated(t, e.mustReport(t, r, false))
 }
 
 // TestReportDuplicateEmbedderDown covers AC1.4: with the embedder failing, a
@@ -274,6 +297,9 @@ func TestReportCandidateCapAndOrder(t *testing.T) {
 	}
 	res = e.mustReport(t, newReport(dockerTitle), false)
 	want = []int64{ids[5], ids[4], ids[3], ids[7], ids[6]}
+	if res.Status != papercuts.ReportPossibleDuplicates || len(res.Candidates) != len(want) {
+		t.Fatalf("result = %s with %d candidates, want %d", res.Status, len(res.Candidates), len(want))
+	}
 	for i, c := range res.Candidates {
 		kind := papercuts.MatchDuplicate
 		if i >= 3 {
@@ -364,6 +390,9 @@ func (g gatedEmbedder) EmbedDocuments(ctx context.Context, texts []string) ([][]
 // report completes meanwhile.
 func TestReportEmbedOutsideLock(t *testing.T) {
 	g := gatedEmbedder{Fake: embed.NewFake("fake-model", 768), entered: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(g.release) }) }
+	defer release() // unblock the first report if the test fails early
 	e := newEmbedEnv(t, g)
 	done := make(chan papercuts.ReportResult, 1)
 	go func() {
@@ -387,7 +416,7 @@ func TestReportEmbedOutsideLock(t *testing.T) {
 		t.Fatal("the blocked report finished before its embed was released")
 	default:
 	}
-	close(g.release)
+	release()
 	wantCreated(t, <-done)
 }
 
@@ -446,6 +475,13 @@ func (s *argSpy) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQu
 	defer s.mu.Unlock()
 	s.sql = append(s.sql, d.SQL)
 	for _, a := range d.Args {
+		// Format what a pointer points to, not its address.
+		if v := reflect.ValueOf(a); v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				continue
+			}
+			a = v.Elem().Interface()
+		}
 		if b, ok := a.([]byte); ok {
 			a = string(b)
 		}
@@ -482,9 +518,11 @@ func TestReportDuplicateRedactsFirst(t *testing.T) {
 	st := store.New(pool)
 	e := env{svc: papercuts.NewService(st, redact.New(true), f, papercuts.ServiceOptions{}), st: st, pool: pool}
 
+	w := "unset GITHUB_TOKEN=" + ghToken + " before pushing"
 	r := papercuts.Report{
 		Title:       "push fails with token " + ghToken,
 		Description: "CI exports GITHUB_TOKEN=" + ghToken + " and git push still asks for a password",
+		Workaround:  &w,
 	}
 	check := func(phase string) {
 		t.Helper()
