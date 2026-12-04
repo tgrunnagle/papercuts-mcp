@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store"
 )
 
@@ -173,5 +176,129 @@ func TestBackfillBackoffOnStoreError(t *testing.T) {
 	}
 	if !st.written {
 		t.Error("the row was never written after the store recovered")
+	}
+}
+
+// rowsStore is an in-memory BackfillStore with stale rows 1..n, which honors
+// StaleRows' afterID and limit and records each afterID it is given.
+type rowsStore struct {
+	n       int64
+	written map[int64]bool
+	afters  []int64
+}
+
+func newRowsStore(n int64) *rowsStore { return &rowsStore{n: n, written: map[int64]bool{}} }
+
+func (s *rowsStore) TryBackfillLock(context.Context) (func(context.Context) error, bool, error) {
+	return func(context.Context) error { return nil }, true, nil
+}
+
+func (s *rowsStore) StaleRows(_ context.Context, after int64, limit int) ([]store.StaleRow, error) {
+	s.afters = append(s.afters, after)
+	var rows []store.StaleRow
+	for id := after + 1; id <= s.n && len(rows) < limit; id++ {
+		if !s.written[id] {
+			rows = append(rows, store.StaleRow{PapercutID: id, Version: 1, Title: rowTitle(id), Description: "d"})
+		}
+	}
+	return rows, nil
+}
+
+func (s *rowsStore) CountStale(context.Context) (int, error) {
+	return int(s.n) - len(s.written), nil
+}
+
+func (s *rowsStore) WriteEmbedding(_ context.Context, w store.EmbeddingWrite, _ bool) (bool, error) {
+	s.written[w.PapercutID] = true
+	return true, nil
+}
+
+func rowTitle(id int64) string { return "t" + strconv.FormatInt(id, 10) }
+
+// rowText is the embedded text of rowsStore's row id.
+func rowText(id int64) string { return papercuts.EmbeddedText(rowTitle(id), "d", nil) }
+
+// pass runs one Pass with a fresh fake that rejects the rows rejected, and
+// returns the result and how often each row was offered.
+func pass(t *testing.T, b *Backfill, s *rowsStore, rejected ...int64) (PassResult, map[int64]int) {
+	t.Helper()
+	f := NewFake("m", 4)
+	for _, id := range rejected {
+		f.Reject(rowText(id))
+	}
+	b.embedder = f
+	s.afters = nil
+	res, err := b.Pass(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	offered := map[int64]int{}
+	for _, txt := range f.Texts() {
+		for id := int64(1); id <= s.n; id++ {
+			if txt == rowText(id) {
+				offered[id]++
+			}
+		}
+	}
+	return res, offered
+}
+
+// TestBackfillPassWraps covers the resume cursor: a pass that starts past
+// the lowest id wraps around, ends at its start id, and resets the cursor;
+// a pass that stops in the wrapped leg leaves the cursor there.
+func TestBackfillPassWraps(t *testing.T) {
+	s := newRowsStore(7)
+	b := NewBackfill(s, NewFake("m", 4), BackfillOptions{})
+	b.batchSize = 3
+
+	// (a) The previous pass stopped after id 2. Row 3 is always rejected,
+	// so the wrapped leg's first batch, [1 2 3], straddles the start id: row
+	// 3 was already offered in this pass and must not be offered again.
+	b.cursor = 2
+	res, offered := pass(t, b, s, 3)
+	if res.Embedded != 6 || res.Failed != 1 || res.Stale != 1 {
+		t.Errorf("pass from id 2 = %+v; want 6 embedded, 1 failed, 1 stale", res)
+	}
+	if offered[3] != 2 {
+		t.Errorf("row 3 offered %d times in one pass, want 2 (once in its batch, once alone)", offered[3])
+	}
+	for id := int64(1); id <= 7; id++ {
+		if offered[id] > 2 {
+			t.Errorf("row %d offered %d times in one pass, want at most 2", id, offered[id])
+		}
+	}
+	if b.cursor != 0 {
+		t.Errorf("cursor = %d after a pass that wrapped to its start, want 0", b.cursor)
+	}
+	// After 2: [3 4 5], after 5: [6 7], after 7: none, so wrap; after 0:
+	// [1 2 3] cut to [1 2], which ends the pass without another query.
+	if want := []int64{2, 5, 7, 0}; !slices.Equal(s.afters, want) {
+		t.Errorf("StaleRows afters = %v, want %v", s.afters, want)
+	}
+
+	// (b) The pass that follows a complete pass starts from the lowest id.
+	pass(t, b, s, 3)
+	if len(s.afters) == 0 || s.afters[0] != 0 {
+		t.Errorf("StaleRows afters = %v; want the pass to start at 0", s.afters)
+	}
+
+	// (c) A stop in the wrapped leg leaves the cursor at the last id it
+	// reached, and the next pass resumes there.
+	s = newRowsStore(7)
+	b.store = s
+	b.cursor = 4
+	res, _ = pass(t, b, s, 1, 2, 3, 5)
+	if b.cursor != 3 {
+		t.Errorf("cursor = %d after the wrapped batch [1 2 3] failed, want 3", b.cursor)
+	}
+	if res.Embedded != 2 {
+		t.Errorf("pass from id 4 = %+v; want rows 6 and 7 embedded", res)
+	}
+	pass(t, b, s, 1, 2, 3, 5)
+	if len(s.afters) == 0 || s.afters[0] != 3 {
+		t.Errorf("StaleRows afters = %v; want the pass to resume after 3", s.afters)
+	}
+	if !s.written[4] {
+		t.Error("row 4 was not embedded by the resumed pass")
 	}
 }
