@@ -121,18 +121,14 @@ func addGetTool(s *mcp.Server, opts Options) {
 
 // newPapercut encodes a record as a full papercut.
 func newPapercut(r papercuts.Record) papercutOut {
-	pc, md, pr := r.Papercut, r.Metadata, r.Projection
+	pc, pr := r.Papercut, r.Projection
 	out := papercutOut{
 		ID: pc.ID,
 		Report: reportOut{
 			Title: pc.Title, Description: pc.Description, Workaround: pc.Workaround,
 			Context: orEmpty(pc.Context), CreatedAt: pc.CreatedAt,
 		},
-		Metadata: metadataOut{
-			Severity: md.Severity, Active: md.Active, Resolution: md.Resolution, ResolutionNote: md.ResolutionNote,
-			DuplicateOf: md.DuplicateOf, DuplicateRoot: r.DuplicateRoot, ResolvedAt: md.ResolvedAt,
-			Context: orEmpty(md.Context), UpdatedAt: md.UpdatedAt,
-		},
+		Metadata:           newMetadata(r.Metadata, r.DuplicateRoot),
 		CurrentWorkaround:  pr.CurrentWorkaround,
 		OccurrenceCount:    pr.OccurrenceCount,
 		LastSeenAt:         pr.LastSeenAt,
@@ -146,9 +142,18 @@ func newPapercut(r papercuts.Record) papercutOut {
 		},
 	}
 	for i, a := range r.Addendums {
-		out.Addendums[i] = addendumOut{ID: a.ID, Kind: a.Kind, Body: a.Body, Context: orEmpty(a.Context), CreatedAt: a.CreatedAt}
+		out.Addendums[i] = newAddendum(a)
 	}
 	return out
+}
+
+// newMetadata encodes metadata, with root as its duplicate_root.
+func newMetadata(md papercuts.Metadata, root *int64) metadataOut {
+	return metadataOut{
+		Severity: md.Severity, Active: md.Active, Resolution: md.Resolution, ResolutionNote: md.ResolutionNote,
+		DuplicateOf: md.DuplicateOf, DuplicateRoot: root, ResolvedAt: md.ResolvedAt,
+		Context: orEmpty(md.Context), UpdatedAt: md.UpdatedAt,
+	}
 }
 
 // orEmpty returns m, or an empty object for nil, so a context is always a

@@ -1052,16 +1052,26 @@ All tools have typed inputs and outputs, with JSON Schemas generated from Go str
 tool results with `isError: true` and an actionable message (for example, *"papercut 42 is resolved
 (fixed); pass reopen: true to record a regression"*), not as protocol errors. An error a client
 must handle differently from a bad input also carries a stable `code` in `structuredContent`; in
-v1 the only one is `maintenance` (§6.4).
+v1 the only one is `maintenance` (§6.4), returned by every write tool while `reindex` or `reembed`
+holds the serve key, with nothing written. Every other `isError` result has no `structuredContent`.
+Because the MCP spec holds `structuredContent` to the output schema, `isError` results included,
+the output schema of each write tool declares an optional string `code` property and no `required`
+properties, so `{"code": "maintenance"}` is a valid instance; the cost is that a client cannot rely
+on `required` to know which fields a success carries. Range, length, and context rules stay out of
+the input schemas, so their `isError` messages, written by the service, name the field, the rule,
+and the limit. An argument that breaks the input schema itself (a wrong type, a value outside an
+`enum` such as `kind: "occurrence"`, an unknown property, or a `null` for a `papercuts_update`
+field) is rejected by the SDK before the handler runs, as an `isError` result carrying the SDK's
+own message, which names the property.
 
 | Tool | Input | Output |
 |------|-------|--------|
 | `papercuts_search` | `query?` (at most 1000 characters after redaction and trimming), `state?` (`active` default \| `inactive` \| `any`), `resolution?`, `context_filter?`, `context_prefer?`, `severity_min?`, `seen_since?`, `resolved_since?`, `sort?` (browse mode only), `limit?` (default 10, max 50), `cursor?` (browse mode only); combinations as in §7.3 | `results[]` of summaries, `next_cursor?`, `degraded?` |
 | `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (per papercut, newest first by `id`, §4.2; default 20, max 200 with one id and 50 with several; a larger value is an `isError`), `addendum_kinds?` (any of `note`, `workaround`, `occurrence`, `state_change`; default all), `addendum_before?` (an addendum id of the requested papercut, else an `isError`; only with one id; returns addendums with `id < addendum_before`) | full papercuts: report, metadata (with `duplicate_root?`), projection values, `addendums[]` (including `state_change` entries), and per papercut `addendum_counts` (total per kind, ignoring `addendum_kinds`) and `addendums_truncated` (more addendums matching `addendum_kinds` exist; page with `addendum_before` set to the oldest one returned); `not_found?` lists requested ids that do not exist, and only a call in which none exist is an `isError` naming them |
-| `papercuts_report` | `title`, `description`, `workaround?`, `severity?`, `context?`, `confirm_new?` | `status: "created" \| "possible_duplicates"`, `papercut?`, `candidates?` (each with `match_kind`), `redacted?` |
-| `papercuts_record_occurrence` | `id`, `body?`, `context?`, `reopen?` (required to record on an inactive papercut) | updated summary |
-| `papercuts_add_addendum` | `id`, `kind: "note" \| "workaround"`, `body`, `context?` | the addendum plus the updated summary |
-| `papercuts_update` | `id`, `severity?`, `active?`, `resolution?`, `resolution_note?`, `duplicate_of?` (required when, and only when, `resolution=duplicate`), `context_patch?` (JSON merge patch for metadata context, e.g. `github.pr_url`, `fix.kind`); semantics in §4.5 | updated metadata plus the updated summary |
+| `papercuts_report` | `title`, `description`, `workaround?`, `severity?`, `context?`, `confirm_new?` | `status: "created" \| "possible_duplicates"`, `papercut?` (the new papercut's summary, when created), `candidates?` (summaries, each with `match_kind`), `next_steps?` (with `possible_duplicates`: one instruction each for `duplicate`, `regression`, and `no_match`, §7.4), `redacted?` |
+| `papercuts_record_occurrence` | `id`, `body?`, `context?`, `reopen?` (required to record on an inactive papercut) | `papercut` (the updated summary), `redacted?` |
+| `papercuts_add_addendum` | `id`, `kind: "note" \| "workaround"`, `body`, `context?` | `addendum` (`id`, `kind`, `body`, `context`, `created_at`), `papercut` (the updated summary), `redacted?` |
+| `papercuts_update` | `id`, `severity?`, `active?`, `resolution?`, `resolution_note?`, `duplicate_of?` (required when, and only when, `resolution=duplicate`), `context_patch?` (JSON merge patch for metadata context, e.g. `github.pr_url`, `fix.kind`); semantics in §4.5. The input schema is written by hand and declares each optional field's non-null type, because a schema generated from Go pointer fields admits `null` and decodes it as omitted; the handler decodes into presence-tracking fields, so a nested `null` inside `context_patch` reaches the service as a key delete | `metadata` (the updated metadata), `papercut` (the updated summary), `redacted?` |
 
 **Annotations.** Every tool sets `openWorldHint: false` (it only touches its own database).
 `papercuts_search` and `papercuts_get` set `readOnlyHint: true` and `idempotentHint: true`.
@@ -1070,7 +1080,7 @@ v1 the only one is `maintenance` (§6.4).
 again). Report and addendum writes only append. `papercuts_record_occurrence` with `reopen: true`
 also changes state, but only by reactivating, and everything it clears is kept in the
 `state_change` addendum it appends (§4.2), so nothing is lost. `papercuts_update` sets
-`destructiveHint: true`, because it overwrites severity, metadata context, and intermediate note
+`readOnlyHint: false` and `destructiveHint: true`, because it overwrites severity, metadata context, and intermediate note
 edits with no history and can close papercuts, hiding them from default searches; clients should
 confirm it rather than auto-approve it. It also sets `idempotentHint: true`, because a repeated
 call is a no-op (§4.5). An E2E test asserts all of these.
@@ -1597,7 +1607,8 @@ Items 3.1 and 3.2 land as one issue, after items 1.5 and 2.2.
   test against a real model (§11), outside CI.
 
 ### Epic 4 — MCP server
-Items 4.1 and 4.5 landed together as one issue (#21).
+Items 4.1 and 4.5 landed together as one issue (#21). Items 4.3 and 4.4 landed together as one
+issue (#23), after 4.2, so that its end-to-end workflow test could drive every tool.
 
 - **4.1 HTTP server, transport, and server instructions.** ← 0.3, 1.1. AC: stateless streamable
   HTTP at `/mcp`; origin middleware with tests; `/healthz` and `/readyz` (which reports pending
@@ -1613,12 +1624,18 @@ Items 4.1 and 4.5 landed together as one issue (#21).
   `addendum_before` bound, per-kind counts) and the one summary encoder in `internal/mcpserver`
   that cuts `current_workaround` and sets `workaround_truncated`, which 4.3 and 4.4 reuse.
 - **4.3 Write tools: `papercuts_report`, `papercuts_record_occurrence`, `papercuts_add_addendum`.**
-  ← 1.6, 1.7, 3.4, 4.1. AC: §8.3; `possible_duplicates` flow, including the regression flow through
-  `reopen: true`; `redacted` in responses; `isError` results for rule violations; E2E tests.
-- **4.4 Metadata tool: `papercuts_update`.** ← 1.6, 1.7, 4.1. AC: §8.3 and §4.5; merge-patch
-  semantics for `context_patch`, with validation on the merged document; `redacted` in responses;
-  `destructiveHint: true`; E2E lifecycle test (resolve, repeat the resolve as a no-op, reactivate
-  and check the `state_change` addendums, mark a duplicate of a fixed papercut).
+  ← 1.6, 1.7, 3.4, 4.1, 4.2. AC: §8.3; `possible_duplicates` flow with `next_steps`, including the
+  regression flow through `reopen: true`; candidates through 4.2's summary encoder; `redacted` in
+  responses; `isError` results for rule violations. It owns the `maintenance` result mapping
+  (`isError` with `structuredContent` `{"code": "maintenance"}`, §6.4) that every write tool uses,
+  and the optional `code` property on every write tool's output schema. E2E tests.
+- **4.4 Metadata tool: `papercuts_update`.** ← 1.6, 1.7, 4.1, 4.2, 4.3. AC: §8.3 and §4.5;
+  presence-tracking input decoding, so an explicit `null` is rejected and not read as omitted;
+  merge-patch semantics for `context_patch`, with validation on the merged document; `redacted` in
+  responses; `destructiveHint: true` and `idempotentHint: true`; E2E lifecycle test (resolve,
+  repeat the resolve as a no-op, reactivate and check the `state_change` addendums, mark a
+  duplicate of a fixed papercut). With 4.3 it owns the §11 end-to-end workflow test through all six
+  tools.
 - **4.5 Server instructions.** Shipped with 4.1 (#21).
 
 ### Epic 5 — Skills

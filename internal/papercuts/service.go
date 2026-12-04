@@ -180,6 +180,9 @@ type AddendumInput struct {
 // AddendumResult is the outcome of AddAddendum.
 type AddendumResult struct {
 	Addendum Addendum
+	// Summary is the papercut's summary after the call, read in its
+	// transaction.
+	Summary Summary
 	// Redacted lists the redaction kinds replaced, or is nil.
 	Redacted []redact.Kind
 }
@@ -219,6 +222,10 @@ func (s *Service) AddAddendum(ctx context.Context, in AddendumInput) (AddendumRe
 		res.Addendum, err = s.store.AppendAddendum(ctx, tx, NewAddendum{
 			PapercutID: in.ID, Kind: in.Kind, Body: &body, Context: actx,
 		})
+		if err != nil {
+			return err
+		}
+		res.Summary, err = s.summaryTx(ctx, tx, in.ID)
 		return err
 	})
 	if err != nil {
@@ -246,6 +253,9 @@ type OccurrenceResult struct {
 	StateChange *Addendum
 	// Metadata is the papercut's metadata after the call.
 	Metadata Metadata
+	// Summary is the papercut's summary after the call, read in its
+	// transaction.
+	Summary Summary
 	// Redacted lists the redaction kinds replaced, or is nil.
 	Redacted []redact.Kind
 }
@@ -287,6 +297,10 @@ func (s *Service) RecordOccurrence(ctx context.Context, in OccurrenceInput) (Occ
 		res.Occurrence, err = s.store.AppendAddendum(ctx, tx, NewAddendum{
 			PapercutID: in.ID, Kind: AddendumOccurrence, Body: body, Context: actx,
 		})
+		if err != nil {
+			return err
+		}
+		res.Summary, err = s.summaryTx(ctx, tx, in.ID)
 		return err
 	})
 	if err != nil {
@@ -301,6 +315,9 @@ type UpdateResult struct {
 	// Metadata is the papercut's metadata after the call; for a no-op, the
 	// current metadata.
 	Metadata Metadata
+	// Summary is the papercut's summary after the call, read in its
+	// transaction.
+	Summary Summary
 	// Changed is false for a no-op, which wrote nothing.
 	Changed bool
 	// StateChange is the state_change addendum the call wrote, or nil.
@@ -347,15 +364,18 @@ func (s *Service) Update(ctx context.Context, req UpdateRequest) (UpdateResult, 
 		}
 		if !t.Changed {
 			res.Metadata = cur
-			return nil
-		}
-		if dup := t.Metadata.DuplicateOf; dup != nil && !equalPtr(dup, cur.DuplicateOf) {
-			if err := s.checkDuplicateTarget(ctx, tx, rows, cur.PapercutID, *dup); err != nil {
+		} else {
+			if dup := t.Metadata.DuplicateOf; dup != nil && !equalPtr(dup, cur.DuplicateOf) {
+				if err := s.checkDuplicateTarget(ctx, tx, rows, cur.PapercutID, *dup); err != nil {
+					return err
+				}
+			}
+			res.Changed = true
+			if res.Metadata, res.StateChange, err = s.write(ctx, tx, &ks, cur, t); err != nil {
 				return err
 			}
 		}
-		res.Changed = true
-		res.Metadata, res.StateChange, err = s.write(ctx, tx, &ks, cur, t)
+		res.Summary, err = s.summaryTx(ctx, tx, req.ID)
 		return err
 	})
 	if err != nil {
@@ -424,6 +444,19 @@ func (s *Service) DuplicateRoot(ctx context.Context, id int64) (int64, error) {
 		return 0, &NotFoundError{Field: "id", ID: id}
 	}
 	return root, nil
+}
+
+// summaryTx reads id's summary inside tx, so it reflects the call's own
+// writes. id's metadata row is locked by then, so it exists.
+func (s *Service) summaryTx(ctx context.Context, tx pgx.Tx, id int64) (Summary, error) {
+	sums, err := s.store.SummariesTx(ctx, tx, []int64{id})
+	if err != nil {
+		return Summary{}, err
+	}
+	if len(sums) != 1 {
+		return Summary{}, &NotFoundError{Field: "id", ID: id}
+	}
+	return sums[0], nil
 }
 
 // lockOne locks one papercut's metadata row, or returns a *NotFoundError.

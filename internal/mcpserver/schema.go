@@ -42,3 +42,26 @@ func enum[T ~string](values []T) []any {
 	}
 	return out
 }
+
+// writeOutputSchema derives a write tool's output schema from Out, then
+// drops its required list and adds an optional string code property, so
+// the {"code": "maintenance"} of a refused write is a valid instance too:
+// the MCP spec holds every structuredContent to the output schema, isError
+// results included (docs/design/mvp.md § 8.3). The cost is a looser success
+// schema, whose fields a client cannot rely on required to find.
+func writeOutputSchema[Out any]() *jsonschema.Schema {
+	s, err := jsonschema.For[Out](nil)
+	if err != nil {
+		panic(fmt.Sprintf("mcpserver: output schema: %v", err))
+	}
+	if _, ok := s.Properties["code"]; ok {
+		panic("mcpserver: output schema already has a code property")
+	}
+	s.Required = nil
+	s.Properties["code"] = &jsonschema.Schema{
+		Type: "string",
+		Description: "Present only on an isError result a client must handle apart from a bad input: " +
+			"\"maintenance\" means the database is under maintenance and nothing was written; retry the call later.",
+	}
+	return s
+}

@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -126,4 +127,89 @@ func TestReadTools(t *testing.T) {
 	if tc, ok := res.Content[0].(*mcp.TextContent); !ok || !strings.Contains(tc.Text, "424242") {
 		t.Errorf("papercuts_get of a missing id: %v, want a message naming 424242", res.Content[0])
 	}
+}
+
+// TestWriteTools drives the write tools on the deployed server: a report is
+// created, a repeat is steered to it as a possible duplicate, an occurrence
+// is recorded on the candidate, and papercuts_update, listed as destructive
+// so clients confirm it, resolves it with a PR link.
+func TestWriteTools(t *testing.T) {
+	u := baseURL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "papercuts-e2e", Version: "1"}, nil)
+	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: u + "/mcp"}, nil)
+	if err != nil {
+		t.Fatalf("connect to %s/mcp: %v", u, err)
+	}
+	defer func() { _ = cs.Close() }()
+
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("tools/list: %v", err)
+	}
+	var update *mcp.Tool
+	for _, tool := range tools.Tools {
+		if tool.Name == "papercuts_update" {
+			update = tool
+		}
+	}
+	if update == nil || update.Annotations == nil || update.Annotations.DestructiveHint == nil || !*update.Annotations.DestructiveHint {
+		t.Fatalf("papercuts_update = %+v, want it listed with destructiveHint true", update)
+	}
+
+	callOK := func(tool string, args map[string]any) map[string]any {
+		t.Helper()
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatalf("%s: %v", tool, err)
+		}
+		out, _ := res.StructuredContent.(map[string]any)
+		if res.IsError || out == nil {
+			t.Fatalf("%s: isError %v, content %v", tool, res.IsError, res.Content)
+		}
+		return out
+	}
+	// A title unique to this run, so a kept instance can run the test again.
+	report := map[string]any{
+		"title":       "e2e write tools " + time.Now().UTC().Format(time.RFC3339Nano),
+		"description": "reported by the e2e suite",
+	}
+
+	first := callOK("papercuts_report", report)
+	papercut, _ := first["papercut"].(map[string]any)
+	if first["status"] != "created" || papercut == nil {
+		t.Fatalf("first report = %v, want created", first)
+	}
+	id := papercut["id"]
+
+	repeat := callOK("papercuts_report", report)
+	cands, _ := repeat["candidates"].([]any)
+	if repeat["status"] != "possible_duplicates" || len(cands) == 0 {
+		t.Fatalf("repeat report = %v, want possible_duplicates", repeat)
+	}
+	if c, _ := cands[0].(map[string]any); c["id"] != id || c["match_kind"] != "duplicate" {
+		t.Fatalf("first candidate = %v, want papercut %v as a duplicate", cands[0], id)
+	}
+
+	occ := callOK("papercuts_record_occurrence", map[string]any{"id": id})
+	if p, _ := occ["papercut"].(map[string]any); fmt.Sprint(p["occurrence_count"]) != "2" {
+		t.Errorf("after an occurrence: %v, want occurrence_count 2", occ)
+	}
+
+	upd := callOK("papercuts_update", map[string]any{
+		"id": id, "active": false, "resolution": "fixed", "resolution_note": "fixed in the e2e suite",
+		"context_patch": map[string]any{"github": map[string]any{"pr_url": "https://github.com/org/repo/pull/1"}},
+	})
+	md, _ := upd["metadata"].(map[string]any)
+	gh, _ := asObject(md["context"])["github"].(map[string]any)
+	if md["active"] != false || md["resolution"] != "fixed" || gh["pr_url"] != "https://github.com/org/repo/pull/1" {
+		t.Errorf("update = %v, want resolved as fixed with the PR link", upd)
+	}
+}
+
+func asObject(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	return m
 }

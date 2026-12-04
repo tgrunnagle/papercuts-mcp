@@ -224,7 +224,8 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 
 // buildMCPServer builds the MCP server and the services its tools call:
 // the search index over pool, the redactor, the query embedder, and the
-// papercuts service (docs/design/mvp.md § 8.3).
+// papercuts service, which runs get and every write with the duplicate
+// check's thresholds from cfg (docs/design/mvp.md § 7.4, § 8.3).
 func buildMCPServer(version string, cfg *config.Config, pool *pgxpool.Pool, log *slog.Logger) (*mcp.Server, error) {
 	lists, err := search.New(pool, cfg.SearchTrigramThreshold)
 	if err != nil {
@@ -233,10 +234,17 @@ func buildMCPServer(version string, cfg *config.Config, pool *pgxpool.Pool, log 
 	st := store.New(pool)
 	r := redact.New(cfg.Redact)
 	e := newEmbedder(cfg.Embedding)
+	svc := papercuts.NewService(st, r, e, papercuts.ServiceOptions{
+		DedupVectorThreshold:      cfg.DedupVectorThreshold,
+		DedupTrigramThreshold:     cfg.DedupTrigramThreshold,
+		DedupRegressionWindowDays: cfg.DedupRegressionWindowDays,
+		Logger:                    log,
+	})
 	return mcpserver.New(version, mcpserver.Options{
 		Searcher: papercuts.NewSearcher(search.NewEngine(lists, cfg.Embedding.Dimensions), r, e,
 			papercuts.SearcherOptions{EmbedTimeout: cfg.Embedding.Timeout, Logger: log}),
-		Getter: papercuts.NewService(st, r, e),
+		Getter: svc,
+		Writer: svc,
 		Logger: log,
 	}), nil
 }

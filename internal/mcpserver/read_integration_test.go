@@ -54,7 +54,7 @@ func newReadEnv(t *testing.T) *readEnv {
 	pool := testdb.New(t, migrations.Options{EmbeddingDimensions: testDims})
 	e := &readEnv{
 		pool: pool,
-		svc:  papercuts.NewService(store.New(pool), redact.New(true), nil),
+		svc:  papercuts.NewService(store.New(pool), redact.New(true), nil, papercuts.ServiceOptions{}),
 		emb:  embed.NewFake(testModel, testDims),
 	}
 	e.cs = e.connect(t, e.emb)
@@ -62,16 +62,18 @@ func newReadEnv(t *testing.T) *readEnv {
 }
 
 // connect returns a client of another server over e's database, whose
-// searches embed queries with qe.
+// searches embed queries with qe and whose writes embed reports with e.emb.
 func (e *readEnv) connect(t *testing.T, qe papercuts.QueryEmbedder) *mcp.ClientSession {
 	t.Helper()
 	lists, err := search.New(e.pool, 0.3)
 	if err != nil {
 		t.Fatal(err)
 	}
+	svc := papercuts.NewService(store.New(e.pool), redact.New(true), e.emb, papercuts.ServiceOptions{})
 	cs, _ := connectWith(t, mcpserver.Options{
 		Searcher: papercuts.NewSearcher(search.NewEngine(lists, testDims), redact.New(true), qe, papercuts.SearcherOptions{}),
-		Getter:   papercuts.NewService(store.New(e.pool), redact.New(true), nil),
+		Getter:   svc,
+		Writer:   svc,
 	})
 	return cs
 }
@@ -193,16 +195,20 @@ func resultText(res *mcp.CallToolResult) string {
 // The decoded tool outputs.
 type (
 	summaryOut struct {
-		ID                  int64     `json:"id"`
-		Title               string    `json:"title"`
-		Active              bool      `json:"active"`
-		Resolution          *string   `json:"resolution"`
-		CurrentWorkaround   *string   `json:"current_workaround"`
-		WorkaroundTruncated bool      `json:"workaround_truncated"`
-		LastSeenAt          time.Time `json:"last_seen_at"`
-		RepoName            *string   `json:"repo_name"`
-		Score               *float64  `json:"score"`
-		Match               []string  `json:"match"`
+		ID                  int64      `json:"id"`
+		Title               string     `json:"title"`
+		Severity            string     `json:"severity"`
+		Active              bool       `json:"active"`
+		Resolution          *string    `json:"resolution"`
+		ResolvedAt          *time.Time `json:"resolved_at"`
+		DuplicateOf         *int64     `json:"duplicate_of"`
+		CurrentWorkaround   *string    `json:"current_workaround"`
+		WorkaroundTruncated bool       `json:"workaround_truncated"`
+		OccurrenceCount     int        `json:"occurrence_count"`
+		LastSeenAt          time.Time  `json:"last_seen_at"`
+		RepoName            *string    `json:"repo_name"`
+		Score               *float64   `json:"score"`
+		Match               []string   `json:"match"`
 	}
 	searchOut struct {
 		Results    []summaryOut `json:"results"`
@@ -225,20 +231,24 @@ type (
 			Context     map[string]any `json:"context"`
 			CreatedAt   time.Time      `json:"created_at"`
 		} `json:"report"`
-		Metadata struct {
-			Severity      string         `json:"severity"`
-			Active        bool           `json:"active"`
-			Resolution    *string        `json:"resolution"`
-			DuplicateOf   *int64         `json:"duplicate_of"`
-			DuplicateRoot *int64         `json:"duplicate_root"`
-			Context       map[string]any `json:"context"`
-		} `json:"metadata"`
+		Metadata           metadataOut    `json:"metadata"`
 		CurrentWorkaround  *string        `json:"current_workaround"`
 		OccurrenceCount    int            `json:"occurrence_count"`
 		LastSeenAt         time.Time      `json:"last_seen_at"`
 		Addendums          []addendumOut  `json:"addendums"`
 		AddendumCounts     map[string]int `json:"addendum_counts"`
 		AddendumsTruncated bool           `json:"addendums_truncated"`
+	}
+	metadataOut struct {
+		Severity       string         `json:"severity"`
+		Active         bool           `json:"active"`
+		Resolution     *string        `json:"resolution"`
+		ResolutionNote *string        `json:"resolution_note"`
+		DuplicateOf    *int64         `json:"duplicate_of"`
+		DuplicateRoot  *int64         `json:"duplicate_root"`
+		ResolvedAt     *time.Time     `json:"resolved_at"`
+		Context        map[string]any `json:"context"`
+		UpdatedAt      time.Time      `json:"updated_at"`
 	}
 	getOut struct {
 		Papercuts []papercutOut `json:"papercuts"`

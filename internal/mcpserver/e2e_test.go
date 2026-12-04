@@ -2,15 +2,18 @@ package mcpserver_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/httpserver"
@@ -190,4 +193,215 @@ func TestE2ESearchSchema(t *testing.T) {
 func asMap(v any) map[string]any {
 	m, _ := v.(map[string]any)
 	return m
+}
+
+// appendTools are the append-only write tools of docs/design/mvp.md § 8.3.
+var appendTools = []string{mcpserver.ReportToolName, mcpserver.RecordOccurrenceToolName, mcpserver.AddAddendumToolName}
+
+// writeTools are every write tool: the append-only ones and the metadata tool.
+var writeTools = append(slices.Clone(appendTools), mcpserver.UpdateToolName)
+
+// TestE2EWriteToolsListed covers AC1.1.
+func TestE2EWriteToolsListed(t *testing.T) {
+	cs, _ := connect(t)
+	tools := listTools(t, cs)
+	for _, name := range appendTools {
+		tool, ok := tools[name]
+		if !ok {
+			t.Errorf("tools/list has no %s", name)
+			continue
+		}
+		if tool.Description == "" {
+			t.Errorf("%s has no description", name)
+		}
+		for what, schema := range map[string]any{"input": tool.InputSchema, "output": tool.OutputSchema} {
+			m, ok := schema.(map[string]any)
+			if !ok || m["type"] != "object" || len(asMap(m["properties"])) == 0 {
+				t.Errorf("%s %s schema = %v, want an object schema with properties", name, what, schema)
+			}
+		}
+	}
+}
+
+// TestE2EWriteToolAnnotations covers AC1.2.
+func TestE2EWriteToolAnnotations(t *testing.T) {
+	cs, _ := connect(t)
+	tools := listTools(t, cs)
+	for _, name := range appendTools {
+		tool, ok := tools[name]
+		if !ok {
+			t.Fatalf("tools/list has no %s", name)
+		}
+		a := tool.Annotations
+		if a == nil {
+			t.Errorf("%s has no annotations", name)
+			continue
+		}
+		if a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint || a.IdempotentHint ||
+			a.OpenWorldHint == nil || *a.OpenWorldHint {
+			t.Errorf("%s annotations: readOnlyHint %v, destructiveHint %v, idempotentHint %v, openWorldHint %v; "+
+				"want false, false, false, false", name, a.ReadOnlyHint, a.DestructiveHint, a.IdempotentHint, a.OpenWorldHint)
+		}
+	}
+}
+
+// resolveSchema resolves a listed schema so an instance can be validated
+// against it.
+func resolveSchema(t *testing.T, listed any) *jsonschema.Resolved {
+	t.Helper()
+	b, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s jsonschema.Schema
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatalf("schema %s: %v", b, err)
+	}
+	r, err := s.Resolve(nil)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", b, err)
+	}
+	return r
+}
+
+// TestE2EWriteOutputSchemasAdmitCode covers AC1.3.
+func TestE2EWriteOutputSchemasAdmitCode(t *testing.T) {
+	cs, _ := connect(t)
+	tools := listTools(t, cs)
+	for _, name := range writeTools {
+		tool, ok := tools[name]
+		if !ok {
+			t.Fatalf("tools/list has no %s", name)
+		}
+		schema := asMap(tool.OutputSchema)
+		if req, ok := schema["required"]; ok && len(req.([]any)) > 0 {
+			t.Errorf("%s output required = %v, want none", name, req)
+		}
+		if typ := asMap(asMap(schema["properties"])["code"])["type"]; typ != "string" {
+			t.Errorf("%s output code type = %v, want an optional string", name, typ)
+		}
+		if err := resolveSchema(t, tool.OutputSchema).Validate(map[string]any{"code": "maintenance"}); err != nil {
+			t.Errorf("%s: {\"code\": \"maintenance\"} does not validate against the output schema: %v", name, err)
+		}
+	}
+}
+
+// required returns a listed schema's required properties, sorted.
+func required(schema map[string]any) []string {
+	var out []string
+	for _, r := range asSlice(schema["required"]) {
+		out = append(out, r.(string))
+	}
+	slices.Sort(out)
+	return out
+}
+
+func asSlice(v any) []any {
+	s, _ := v.([]any)
+	return s
+}
+
+// TestE2EWriteToolSchemas covers AC1.4.
+func TestE2EWriteToolSchemas(t *testing.T) {
+	cs, _ := connect(t)
+	tools := listTools(t, cs)
+	for name, want := range map[string][]string{
+		mcpserver.ReportToolName:           {"description", "title"},
+		mcpserver.RecordOccurrenceToolName: {"id"},
+		mcpserver.AddAddendumToolName:      {"body", "id", "kind"},
+	} {
+		tool, ok := tools[name]
+		if !ok {
+			t.Fatalf("tools/list has no %s", name)
+		}
+		if got := required(asMap(tool.InputSchema)); !slices.Equal(got, want) {
+			t.Errorf("%s required = %v, want %v", name, got, want)
+		}
+	}
+	kind := asMap(asMap(asMap(tools[mcpserver.AddAddendumToolName].InputSchema)["properties"])["kind"])
+	if got, want := kind["enum"], []any{"note", "workaround"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s kind enum = %v, want %v", mcpserver.AddAddendumToolName, got, want)
+	}
+	report := asMap(asMap(tools[mcpserver.ReportToolName].InputSchema)["properties"])
+	for _, prop := range []string{"title", "description", "workaround", "severity", "context", "confirm_new"} {
+		if _, ok := report[prop]; !ok {
+			t.Errorf("%s has no %s property", mcpserver.ReportToolName, prop)
+		}
+	}
+}
+
+// TestE2EUpdateToolAnnotations covers AC6.1.
+func TestE2EUpdateToolAnnotations(t *testing.T) {
+	cs, _ := connect(t)
+	tool, ok := listTools(t, cs)[mcpserver.UpdateToolName]
+	if !ok {
+		t.Fatalf("tools/list has no %s", mcpserver.UpdateToolName)
+	}
+	a := tool.Annotations
+	if a == nil {
+		t.Fatalf("%s has no annotations", mcpserver.UpdateToolName)
+	}
+	if a.ReadOnlyHint || a.DestructiveHint == nil || !*a.DestructiveHint || !a.IdempotentHint ||
+		a.OpenWorldHint == nil || *a.OpenWorldHint {
+		t.Errorf("annotations: readOnlyHint %v, destructiveHint %v, idempotentHint %v, openWorldHint %v; "+
+			"want false, true, true, false", a.ReadOnlyHint, a.DestructiveHint, a.IdempotentHint, a.OpenWorldHint)
+	}
+}
+
+// updateFields are papercuts_update's optional fields.
+var updateFields = []string{"severity", "active", "resolution", "resolution_note", "duplicate_of", "context_patch"}
+
+// TestE2EUpdateSchema covers AC6.2.
+func TestE2EUpdateSchema(t *testing.T) {
+	cs, _ := connect(t)
+	tool, ok := listTools(t, cs)[mcpserver.UpdateToolName]
+	if !ok {
+		t.Fatalf("tools/list has no %s", mcpserver.UpdateToolName)
+	}
+	schema := asMap(tool.InputSchema)
+	if got := required(schema); !slices.Equal(got, []string{"id"}) {
+		t.Errorf("required = %v, want [id]", got)
+	}
+	props := asMap(schema["properties"])
+	var got []string
+	for k := range props {
+		got = append(got, k)
+	}
+	slices.Sort(got)
+	if want := slices.Sorted(slices.Values(append([]string{"id"}, updateFields...))); !slices.Equal(got, want) {
+		t.Errorf("properties = %v, want %v", got, want)
+	}
+	for prop, want := range map[string]any{
+		"id": "integer", "severity": "string", "active": "boolean", "resolution": "string",
+		"resolution_note": "string", "duplicate_of": "integer", "context_patch": "object",
+	} {
+		if typ := asMap(props[prop])["type"]; typ != want {
+			t.Errorf("%s type = %v, want %v", prop, typ, want)
+		}
+	}
+	for prop, values := range map[string][]any{
+		"severity":   {"low", "medium", "high"},
+		"resolution": {"fixed", "obsolete", "duplicate", "wont_fix", "invalid"},
+	} {
+		if got := asMap(props[prop])["enum"]; !reflect.DeepEqual(got, values) {
+			t.Errorf("%s enum = %v, want %v", prop, got, values)
+		}
+	}
+}
+
+// TestE2ESixTools covers AC6.3.
+func TestE2ESixTools(t *testing.T) {
+	cs, _ := connect(t)
+	var got []string
+	for name := range listTools(t, cs) {
+		if !strings.HasPrefix(name, "papercuts_") {
+			t.Errorf("tool %s is not prefixed papercuts_", name)
+		}
+		got = append(got, name)
+	}
+	slices.Sort(got)
+	want := slices.Sorted(slices.Values(append(slices.Clone(readTools), writeTools...)))
+	if !slices.Equal(got, want) {
+		t.Errorf("tools = %v, want exactly %v", got, want)
+	}
 }
