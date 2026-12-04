@@ -40,7 +40,7 @@ func newSearchEnv(t *testing.T) searchEnv {
 	t.Helper()
 	e := newEnv(t)
 	fake := embed.NewFake(searchModel, searchDims)
-	e.svc = papercuts.NewService(e.st, redact.New(true), fake)
+	e.svc = papercuts.NewService(e.st, redact.New(true), fake, papercuts.ServiceOptions{})
 	return searchEnv{env: e, fake: fake, engine: newEngine(t, e.pool)}
 }
 

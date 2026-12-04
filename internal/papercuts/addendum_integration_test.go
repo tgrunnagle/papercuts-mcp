@@ -476,7 +476,7 @@ func TestWritesLockMetadataFirst(t *testing.T) {
 	target := e.report(t, "target")
 	id := e.report(t, "subject")
 	var calls []string
-	svc := papercuts.NewService(recordingStore{Store: e.st, calls: &calls}, redact.New(true), nil)
+	svc := papercuts.NewService(recordingStore{Store: e.st, calls: &calls}, redact.New(true), nil, papercuts.ServiceOptions{})
 	steps := []struct {
 		name string
 		call func() error

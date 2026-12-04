@@ -897,7 +897,8 @@ naming `cursor`.
 
 ### 7.4 Duplicate check on report
 
-Unless `confirm_new: true` is passed, `papercuts_report` searches the new report against two pools:
+`papercuts_report` checks the new report against two pools before it creates anything (with
+`confirm_new: true` it still scores them, only for the log line below):
 
 - **active** papercuts, where a match is a likely **duplicate**
 - papercuts resolved as `fixed` within `DEDUP_REGRESSION_WINDOW_DAYS` (default 90), where a match
@@ -912,8 +913,10 @@ The check uses three signals. Each is computed only from the new report's text:
 - **Vector:** cosine similarity between the embedding of the new report (title, description, and
   workaround, as in §6.2) and each candidate's embedding.
 - **Trigram:** `similarity(title, $new_title)`, whole title against whole title.
-- **Full-text:** the new report's **title** lexemes combined with OR (not AND, which would require a
-  candidate to contain every word), ranked by `ts_rank_cd`.
+- **Full-text:** the new report's **title** lexemes, with the stop words below removed, combined with
+  OR (not AND, which would require a candidate to contain every word), ranked by `ts_rank_cd` against
+  the candidate's `search_tsv`. Each lexeme is a quoted operand, so no title text is read as tsquery
+  syntax.
 
 A candidate matches if any of these holds:
 
@@ -924,24 +927,47 @@ A candidate matches if any of these holds:
   both rank it first).
 
 Ranks are computed **per pool** (the active pool and the regression pool are ranked separately). A
-candidate with a zero score has no rank in that signal. The floors keep the rule from firing on
-tiny pools, where the only row ranks first on everything:
+candidate with a zero score has no rank in that signal, and a vector score exists only when both
+the new report and the candidate have a vector from the configured model (§6.4). Candidates tied
+for the best score all rank first. The floors keep the rule from firing on tiny pools, where the
+only row ranks first on everything:
 
 | Signal | Floor for the two-of-three rule |
 |--------|----------------------------------|
 | Vector | cosine similarity ≥ 0.70 |
 | Trigram | title `similarity` ≥ 0.3 |
-| Full-text | the candidate shares at least two of the new title's lexemes, ignoring a built-in list of common stop words (`the`, `is`, `when`, `not`, …), which the `simple` configuration keeps |
+| Full-text | the candidate's `search_tsv` holds at least two of the new title's lexemes, ignoring a built-in list of common stop words, which the `simple` configuration keeps |
+
+The floors are constants. The stop words are one Go variable, `papercuts.DedupStopWords`, holding
+common English function words: `a`, `about`, `am`, `an`, `and`, `are`, `as`, `at`, `be`, `been`,
+`being`, `but`, `by`, `can`, `could`, `did`, `do`, `does`, `for`, `from`, `had`, `has`, `have`,
+`he`, `her`, `his`, `how`, `i`, `if`, `in`, `into`, `is`, `it`, `its`, `me`, `my`, `no`, `nor`,
+`not`, `of`, `on`, `or`, `our`, `she`, `should`, `so`, `than`, `that`, `the`, `their`, `them`,
+`then`, `there`, `these`, `they`, `this`, `those`, `to`, `was`, `we`, `were`, `what`, `when`,
+`where`, `which`, `while`, `who`, `why`, `will`, `with`, `would`, `you`, `your`. Words that change
+a symptom's meaning, such as `out` in "times out" or `up` in "set up", are deliberately not in it.
+The rule itself is a pure function over per-candidate scores (`papercuts.MatchDuplicates`), so it
+is unit-tested without a database.
 
 **Concurrency.** Two agents hitting the same friction at the same moment could both pass the check
 and both create a papercut. To prevent that, the check and the insert run in one transaction that
 first takes a single, global `pg_advisory_xact_lock`. The new report is embedded **before** the
 transaction starts, so the lock is held only for the database work (milliseconds at this scale).
+The order is: redact, validate, embed, then the write transaction (READ COMMITTED), which takes the
+shared serve lock (§6.4), then the duplicate-check lock, then scores, then inserts (§4.5, "Lock
+order"). While `reindex` or `reembed` holds the serve key, a report returns the maintenance error
+before it ever waits on the duplicate-check lock. **Every** report takes the lock, `confirm_new:
+true` included, so a checked report always sees every report committed before it: at READ
+COMMITTED each statement after the lock wait sees the rows committed during it.
 
 If there are any matches, nothing is created. The tool returns `status: "possible_duplicates"`
-with up to 5 candidates. Each candidate is a summary plus `match_kind: "duplicate" | "regression"`,
-and includes its `current_workaround`, so the agent can apply a known workaround immediately. The
-response tells the agent what to do next:
+with up to 5 candidates: active-pool candidates first, then regression candidates, and within a
+pool by vector similarity descending (candidates without a vector score last), then trigram
+similarity descending, then `id DESC`. Each candidate is a summary plus
+`match_kind: "duplicate" | "regression"`, and includes its `current_workaround`, so the agent can
+apply a known workaround immediately. The service returns the full workaround; on the wire,
+candidates use the summary form (300 characters with `workaround_truncated`), so a blocked report
+stays cheap in the agent's context. The response tells the agent what to do next:
 
 - **duplicate:** record an occurrence on the matching papercut, and add a `workaround` or `note`
   addendum if you learned something new
@@ -954,9 +980,12 @@ Papercuts closed as `wont_fix`, `invalid`, `obsolete`, or `duplicate` are delibe
 checked: a new report that matches one is created. Agents see closed papercuts by searching with
 `state=inactive` or `state=any`.
 
-Every `confirm_new: true` report is logged (as an info-level event with the top candidate's
-scores) so the thresholds can be tuned from real use. The thresholds are starting points,
-calibrated by the search integration tests (§11).
+Every `confirm_new: true` report that is created writes one info-level line, so the thresholds can
+be tuned from real use: the new papercut's id, the top matching candidate's id, `match_kind`, and
+its vector, trigram, and full-text scores, or `matched: false` when no candidate matched. The line
+never holds report text. A report without `confirm_new` writes no such line. The thresholds are
+starting points: the title rules are checked by the fixture corpus test, and the vector threshold
+by the opt-in calibration test against a real model (§11).
 
 ---
 
@@ -1250,7 +1279,16 @@ non-zero with a clear message if any are invalid.
   different dimension) leaving every row stale, `reindex` producing the same projection as
   incremental writes and refusing to run while a server holds its lock, context containment
   (including matches through addendums and metadata), each retrieval list, and dedup thresholds
-  against a small fixture corpus of known duplicate and distinct pairs.
+  against a small fixture corpus of known duplicate and distinct pairs
+  (`internal/papercuts/testdata/dedup_corpus.json`). The corpus test runs with the embedder
+  disabled, so only the title rules (trigram and full-text) decide: the fake embedder's hash
+  vectors carry no meaning and cannot calibrate the vector threshold, and reworded duplicates that
+  share no title words are the vector threshold's job.
+- **Vector threshold calibration (opt-in, outside CI):** `TestDedupVectorCalibration` embeds the
+  same corpus with a real `nomic-embed-text` and prints each pair's cosine similarity against
+  `DEDUP_VECTOR_THRESHOLD`. It is skipped unless `PAPERCUTS_CALIBRATION_EMBEDDING_URL` names an
+  OpenAI-compatible base URL (a local Ollama: `http://localhost:11434/v1`), and its output is
+  recorded in the pull request that changes the threshold.
 - **MCP end-to-end:** an `httptest` server and the go-sdk client over streamable HTTP. Covers
   listing tools, prompts, and resources, a full workflow (report → duplicate → occurrence →
   workaround → resolve with `papercuts_update` → regression via `record_occurrence` with `reopen`,
@@ -1366,7 +1404,9 @@ Items 1.4 and 1.7 landed together as one issue (#13) as pure packages (`internal
   `GITHUB_TOKEN: not forwarded into devcontainer`, which loses only `not`; also
   `the secret: rotate it weekly`, which loses only `rotate`. A test that one predicate serves both
   rules; a test that the fake embedder never receives an unredacted secret, including on
-  `possible_duplicates`; a test with a secret that pushes a field past its length limit.
+  `possible_duplicates` (that test landed with 3.4, #20, as `TestReportDuplicateRedactsFirst`, which
+  also checks every query argument); a test with a secret that pushes a field past its length
+  limit.
 
 ### Epic 2 — Embeddings
 Items 2.1 and 2.2 landed together as one issue (#16), after items 1.6 and 4.1: the embed on report
@@ -1417,7 +1457,10 @@ Items 3.1 and 3.2 land as one issue, after items 1.5 and 2.2.
   regression pool, where an unrelated report is created; check and insert serialized under an
   advisory lock, with a concurrent-report test; `match_kind` on candidates, each including
   `current_workaround`; configurable thresholds and regression window; `confirm_new` usage logged; a
-  fixture corpus test of the thresholds, with results recorded in the PR.
+  fixture corpus test of the thresholds, with results recorded in the PR. Landed (#20) at the
+  service layer as `Service.Report`, which supplies `Create`'s pre-insert step; the
+  `papercuts_report` tool that exposes it is 4.3. The vector threshold is calibrated by an opt-in
+  test against a real model (§11), outside CI.
 
 ### Epic 4 — MCP server
 Items 4.1 and 4.5 landed together as one issue (#21).

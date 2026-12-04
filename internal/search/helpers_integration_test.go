@@ -46,7 +46,7 @@ func newEnv(t *testing.T) env {
 	t.Helper()
 	pool := testdb.New(t, migrations.Options{EmbeddingDimensions: testDims})
 	st := store.New(pool)
-	return env{pool: pool, st: st, svc: papercuts.NewService(st, redact.New(true), nil), lists: mustLists(t, pool, testTrigramThreshold)}
+	return env{pool: pool, st: st, svc: papercuts.NewService(st, redact.New(true), nil, papercuts.ServiceOptions{}), lists: mustLists(t, pool, testTrigramThreshold)}
 }
 
 func mustLists(t *testing.T, pool *pgxpool.Pool, threshold float64) *Lists {
