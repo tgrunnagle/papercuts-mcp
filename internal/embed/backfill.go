@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
@@ -66,6 +67,8 @@ type Backfill struct {
 	interval  time.Duration
 	log       *slog.Logger
 	serveLock bool
+	// cursor is the id after which the next pass starts; 0 is the lowest.
+	cursor int64
 
 	// Test seams.
 	batchSize int
@@ -101,20 +104,29 @@ type PassResult struct {
 }
 
 // Pass walks the stale rows once, in id order, and embeds and writes back
-// each. It does not take the backfill lock. It ends when no stale row is
-// left to select, when the embedder fails on every row of a batch (each
-// alone), when maintenance holds the serve key, or when ctx is done; a row
-// that failed or was skipped is not selected again in the same pass.
+// each. It does not take the backfill lock. It starts after the last id the
+// previous pass reached, when that pass ended early, and wraps around to the
+// lowest id, so rows the embedder always rejects cannot hold back the rows
+// behind them: a later pass resumes past them. It ends when every stale row
+// has been offered, when the embedder fails on every row of a batch (each
+// alone; the embedder is likely down), when maintenance holds the serve key,
+// or when ctx is done. A row that failed or was skipped is not selected again
+// in the same pass.
 //
 // When a batch fails, its rows are retried one at a time, so a row the
-// embedder always rejects does not hold back the others. The embedder is
-// offered each row at most twice per pass.
+// embedder always rejects does not hold back the others in its batch. The
+// embedder is offered each row at most twice per pass.
 //
 // It returns an error for a database failure or a done ctx; an embedder
-// failure is counted in the result instead.
+// failure is counted in the result instead. A Backfill runs one Pass at a
+// time.
 func (b *Backfill) Pass(ctx context.Context) (PassResult, error) {
 	var res PassResult
-	var after int64
+	start := b.cursor
+	// last is true in the leg of the walk that ends the pass: the only leg
+	// when the pass starts at the lowest id, else the leg after the wrap,
+	// which ends at start.
+	after, last := start, start == 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return res, err
@@ -123,8 +135,19 @@ func (b *Backfill) Pass(ctx context.Context) (PassResult, error) {
 		if err != nil {
 			return res, err
 		}
+		end := false
+		if last && start > 0 {
+			if i := slices.IndexFunc(rows, func(r store.StaleRow) bool { return r.PapercutID > start }); i >= 0 {
+				rows, end = rows[:i], true
+			}
+		}
 		if len(rows) == 0 {
-			break
+			if last {
+				b.cursor = 0
+				break
+			}
+			after, last = 0, true
+			continue
 		}
 		after = rows[len(rows)-1].PapercutID
 		stop, err := b.batch(ctx, rows, &res)
@@ -132,6 +155,11 @@ func (b *Backfill) Pass(ctx context.Context) (PassResult, error) {
 			return res, err
 		}
 		if stop {
+			b.cursor = after
+			break
+		}
+		if end {
+			b.cursor = 0
 			break
 		}
 	}
@@ -143,9 +171,9 @@ func (b *Backfill) Pass(ctx context.Context) (PassResult, error) {
 	return res, nil
 }
 
-// batch embeds rows and writes them back. stop is true when the pass should
-// end: every row failed, or maintenance holds the serve key.
-func (b *Backfill) batch(ctx context.Context, rows []store.StaleRow, res *PassResult) (stop bool, err error) {
+// batch embeds rows and writes them back. It reports true when the pass
+// should end: every row failed, or maintenance holds the serve key.
+func (b *Backfill) batch(ctx context.Context, rows []store.StaleRow, res *PassResult) (bool, error) {
 	texts := make([]string, len(rows))
 	for i, r := range rows {
 		texts[i] = papercuts.EmbeddedText(r.Title, r.Description, r.CurrentWorkaround)
@@ -154,19 +182,26 @@ func (b *Backfill) batch(ctx context.Context, rows []store.StaleRow, res *PassRe
 	if cerr := ctx.Err(); cerr != nil {
 		return true, cerr
 	}
-	if err == nil {
-		for i, r := range rows {
-			if stop, err := b.write(ctx, r, vecs[i], res); stop || err != nil {
-				return true, err
-			}
+	if err != nil {
+		res.EmbedErr = err
+		if len(rows) == 1 {
+			res.Failed++
+			return true, nil
 		}
-		return false, nil
+		return b.retryAlone(ctx, rows, texts, res)
 	}
-	res.EmbedErr = err
-	if len(rows) == 1 {
-		res.Failed++
-		return true, nil
+	for i, r := range rows {
+		if stop, werr := b.write(ctx, r, vecs[i], res); stop || werr != nil {
+			return true, werr
+		}
 	}
+	return false, nil
+}
+
+// retryAlone embeds and writes back each row of a failed batch on its own.
+// It reports true when the pass should end: no row succeeded, or
+// maintenance holds the serve key.
+func (b *Backfill) retryAlone(ctx context.Context, rows []store.StaleRow, texts []string, res *PassResult) (bool, error) {
 	ok := 0
 	for i, r := range rows {
 		v, err := b.embedder.EmbedDocuments(ctx, texts[i:i+1])
@@ -179,8 +214,8 @@ func (b *Backfill) batch(ctx context.Context, rows []store.StaleRow, res *PassRe
 			continue
 		}
 		ok++
-		if stop, err := b.write(ctx, r, v[0], res); stop || err != nil {
-			return true, err
+		if stop, werr := b.write(ctx, r, v[0], res); stop || werr != nil {
+			return true, werr
 		}
 	}
 	return ok == 0, nil

@@ -679,17 +679,21 @@ increments `embedding_version`, which marks the embedding stale.
   uses a fixed 60 s instead, so a slow batch on a local model is not counted as a failure. The
   client does not retry; the backfill worker's backoff does.
 - **On report:** the new text is embedded synchronously, with a timeout
-  (`EMBEDDING_TIMEOUT`, default 5 s), after redaction and before the create transaction opens. That vector is used for the duplicate check and stored with
-  the row (`embedded_version = embedding_version = 1`). If embedding fails, the row is stored
-  without a vector, so it is stale, and the duplicate check runs without the vector signal.
+  (`EMBEDDING_TIMEOUT`, default 5 s), after redaction and before the create transaction opens.
+  That vector is used for the duplicate check and stored with the row
+  (`embedded_version = embedding_version = 1`). If embedding fails, the row is stored without a
+  vector, so it is stale, and the duplicate check runs without the vector signal.
 - **Backfill worker:** every `EMBEDDING_BACKFILL_INTERVAL` (default 30 s), embeds stale rows in
   batches of 32, with exponential backoff while the embedder is failing: the wait doubles from the
   interval up to 5 minutes and returns to the interval after the first cycle that does not fail.
   - When a batch fails, its rows are retried one at a time in the same cycle, so a row the
     embedder always rejects (for example, text over the model's context window) does not block
-    the rows behind it. A row that fails alone stays stale and is retried on later cycles. Each
-    cycle walks the stale rows once in id order, so the embedder is offered each row at most twice
-    per cycle and a cycle always ends.
+    the rest of its batch. A row that fails alone stays stale and is retried on later cycles.
+  - Each cycle walks the stale rows once in id order, so the embedder is offered each row at most
+    twice per cycle and a cycle always ends. A cycle ends early when every row of a batch fails,
+    even alone, since the embedder is then likely down. The next cycle starts after the last id
+    the previous one reached and wraps around to the lowest id, so a run of always-rejected rows
+    longer than a batch cannot keep the rows behind it stale.
   - Only one worker runs at a time across all `serve` processes. For each cycle the worker acquires
     a connection and opens a transaction on it that does **nothing but** call
     `pg_try_advisory_xact_lock`; a process that doesn't get the lock skips the cycle. That
@@ -1288,13 +1292,13 @@ The `embedding_version` bump on workaround addendums was delivered with 1.5 (#14
 - **2.1 Embedder interface, OpenAI-compatible client, fake, and noop.** ← 0.2. AC: §6.1; doc/query
   prefixes; optional `dimensions` request field; timeout handling; HTTP client tests against a stub
   server; dimension mismatch in the response raises an error.
-- **2.2 Embedding lifecycle.** ← 1.5, 1.6, 2.1, 4.1. AC: synchronous embed on report with fallback to stale;
-  `embedding_version` bumped by workaround addendums (landed with 1.5); a single backfill worker
-  (`pg_try_advisory_xact_lock` in a transaction that does nothing else) with batching, backoff,
-  version-conditional write-backs, each in its own short transaction that takes the shared serve
-  lock first, and graceful stop; tests with fake and failing
-  embedders, including a workaround addendum that lands mid-embed, and a slow embedder during
-  which occurrence writes don't block.
+- **2.2 Embedding lifecycle.** ← 1.5, 1.6, 2.1, 4.1. AC: synchronous embed on report with
+  fallback to stale; `embedding_version` bumped by workaround addendums (landed with 1.5); a
+  single backfill worker (`pg_try_advisory_xact_lock` in a transaction that does nothing else)
+  with batching, backoff, version-conditional write-backs, each in its own short transaction that
+  takes the shared serve lock first, and graceful stop; tests with fake and failing embedders,
+  including a workaround addendum that lands mid-embed, and a slow embedder during which
+  occurrence writes don't block.
 - **2.3 Dimension and model checks, plus `reembed`.** ← 2.2. AC: §6.4 dimension limit in config;
   startup dimension check; rows from another model marked stale and excluded from vector search;
   the serve lock on a dedicated connection, with health checks and re-acquire-or-exit (§6.4), and

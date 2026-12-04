@@ -24,12 +24,13 @@ type Fake struct {
 	model string
 	dims  int
 
-	mu       sync.Mutex
-	failNext int
-	reject   map[string]bool
-	gate     chan struct{} // non-nil while blocked; closed by the release
-	calls    [][]string
-	entered  chan struct{}
+	mu        sync.Mutex
+	failNext  int
+	reject    map[string]bool
+	rejectAll bool
+	gate      chan struct{} // non-nil while blocked; closed by the release
+	calls     [][]string
+	entered   chan struct{}
 }
 
 var _ Embedder = (*Fake)(nil)
@@ -63,18 +64,11 @@ func (f *Fake) Reject(texts ...string) {
 	}
 }
 
-// RejectAll makes every call return ErrFake until Reset.
+// RejectAll makes every later call return ErrFake.
 func (f *Fake) RejectAll() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.reject = nil
-}
-
-// Reset clears FailNext, Reject, and RejectAll.
-func (f *Fake) Reset() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.failNext, f.reject = 0, map[string]bool{}
+	f.rejectAll = true
 }
 
 // Block makes every later call wait, after recording its texts and signaling
@@ -174,7 +168,7 @@ func (f *Fake) call(ctx context.Context, texts []string) error {
 		f.failNext--
 		return ErrFake
 	}
-	if f.reject == nil {
+	if f.rejectAll {
 		return ErrFake
 	}
 	for _, t := range texts {

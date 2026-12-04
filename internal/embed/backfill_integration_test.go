@@ -489,7 +489,8 @@ func TestBackfillCycleLockHoldsNoRowLocks(t *testing.T) {
 	wait(t, done)
 }
 
-// TestBackfillCycleTerminates covers AC6.11.
+// TestBackfillCycleTerminates covers AC6.11: with every call failing, a
+// cycle offers the first batch once together and once row by row, then ends.
 func TestBackfillCycleTerminates(t *testing.T) {
 	e := newEnv(t)
 	for i := range 40 {
@@ -497,16 +498,64 @@ func TestBackfillCycleTerminates(t *testing.T) {
 	}
 	e.fake.RejectAll()
 	r := cycle(t, e.worker(embed.BackfillOptions{}))
-	if r.Embedded != 0 || r.Stale != 40 {
-		t.Errorf("cycle = %+v; want nothing embedded and 40 stale", r)
+	if r.Embedded != 0 || r.Stale != 40 || r.Failed != embed.BatchSize {
+		t.Errorf("cycle = %+v; want nothing embedded, %d failed, and 40 stale", r, embed.BatchSize)
 	}
-	offered := map[string]int{}
-	for _, txt := range e.fake.Texts() {
-		offered[txt]++
+	offered := offeredCounts(e.fake.Texts())
+	if len(offered) != embed.BatchSize {
+		t.Errorf("%d texts offered, want %d (the first batch)", len(offered), embed.BatchSize)
 	}
 	for txt, n := range offered {
+		if n != 2 {
+			t.Errorf("%q was offered %d times, want 2 (once in the batch, once alone)", txt, n)
+		}
+	}
+}
+
+// TestBackfillRejectedRowsDoNotStarve: more always-rejected rows than fit in
+// a batch, at the lowest ids, end a cycle early, but the next cycle resumes
+// after them and embeds the healthy rows behind them.
+func TestBackfillRejectedRowsDoNotStarve(t *testing.T) {
+	e := newEnv(t)
+	var rejected []string
+	for i := range embed.BatchSize + 8 {
+		rejected = append(rejected, e.text(t, e.report(t, fmt.Sprintf("always rejected %02d", i))))
+	}
+	healthy := []int64{e.report(t, "healthy 1"), e.report(t, "healthy 2"), e.report(t, "healthy 3")}
+	e.fake.Reject(rejected...)
+	w := e.worker(embed.BackfillOptions{})
+
+	r := cycle(t, w)
+	if r.Embedded != 0 || r.Stale != len(rejected)+len(healthy) {
+		t.Errorf("first cycle = %+v; want it to end on the first batch with nothing embedded", r)
+	}
+	checkOfferedAtMostTwice(t, e.fake.Texts())
+
+	before := len(e.fake.Texts())
+	r = cycle(t, w)
+	if r.Embedded != len(healthy) || r.Stale != len(rejected) {
+		t.Errorf("second cycle = %+v; want the %d healthy rows embedded and %d stale", r, len(healthy), len(rejected))
+	}
+	checkOfferedAtMostTwice(t, e.fake.Texts()[before:])
+	for _, id := range healthy {
+		e.embeddedFrom(t, id, e.text(t, id))
+	}
+}
+
+func offeredCounts(texts []string) map[string]int {
+	n := map[string]int{}
+	for _, txt := range texts {
+		n[txt]++
+	}
+	return n
+}
+
+// checkOfferedAtMostTwice checks the texts one cycle offered the embedder.
+func checkOfferedAtMostTwice(t *testing.T, texts []string) {
+	t.Helper()
+	for txt, n := range offeredCounts(texts) {
 		if n > 2 {
-			t.Errorf("%q was offered %d times, want at most 2", txt, n)
+			t.Errorf("%q was offered %d times in one cycle, want at most 2", txt, n)
 		}
 	}
 }
