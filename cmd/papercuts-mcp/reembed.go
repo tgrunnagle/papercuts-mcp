@@ -124,18 +124,15 @@ func runReembed(ctx context.Context, cfg *config.Config, log *slog.Logger, newDi
 	return reembedPasses(ctx, st, newEmbedder(cfg.Embedding), log)
 }
 
-// maxEarlyStops is how many passes in a row reembed runs when each ends
-// early, on a batch the embedder failed on row by row, without embedding
-// anything. Each resumes after the last, so a run of rejected rows does not
-// hide the rows behind it, and an embedder that is down still ends the run.
-const maxEarlyStops = 3
-
 // reembedPasses runs backfill passes, without the shared serve lock, until
-// no row is stale or the passes stop making progress: a complete pass, one
-// that offered every stale row, embeds nothing, or maxEarlyStops passes in a
-// row end early without embedding anything. So rows the embedder always
-// rejects cannot hold the exclusive lock forever. It logs one info line per
-// batch and one summary line.
+// no row is stale or the passes stop making progress, so rows the embedder
+// always rejects cannot hold the exclusive lock forever. They stop making
+// progress when a complete pass, one that offered every stale row, embeds
+// nothing, or when passes in a row that each end early without embedding
+// anything have together offered every stale row: each resumes after the
+// last, so the run gives up only once the embedder has failed on every stale
+// row, whether a run of rejected rows or a down embedder. It logs one info
+// line per batch and one summary line.
 func reembedPasses(ctx context.Context, st *store.Store, e embed.Embedder, log *slog.Logger) error {
 	b := embed.NewBackfill(st, e, embed.BackfillOptions{
 		Logger:        log,
@@ -148,7 +145,12 @@ func reembedPasses(ctx context.Context, st *store.Store, e embed.Embedder, log *
 			log.InfoContext(ctx, "reembed batch", attrs...)
 		},
 	})
-	embedded, earlyStops := 0, 0
+	// failedInStreak counts the rows the embedder failed on in the current
+	// run of passes that ended early without embedding anything. Nothing
+	// else writes while reembed holds the serve key exclusively, so those
+	// rows are distinct until the walk wraps, and once they number the stale
+	// rows every stale row has been offered.
+	embedded, failedInStreak := 0, 0
 	for passes := 1; ; passes++ {
 		res, err := b.Pass(ctx)
 		embedded += res.Embedded
@@ -169,18 +171,18 @@ func reembedPasses(ctx context.Context, st *store.Store, e embed.Embedder, log *
 			return nil
 		}
 		if res.Embedded > 0 {
-			earlyStops = 0
+			failedInStreak = 0
 			continue
 		}
+		failedInStreak += res.Failed
 		var why string
 		switch {
 		case res.Complete:
 			why = "a pass that offered every stale row embedded none of them"
-		case earlyStops+1 < maxEarlyStops:
-			earlyStops++
+		case failedInStreak < res.Stale:
 			continue
 		default:
-			why = fmt.Sprintf("the embedder failed on every row of a batch in %d passes in a row", maxEarlyStops)
+			why = "passes in a row that together offered every stale row embedded none of them"
 		}
 		log.WarnContext(ctx, "reembed stopped: "+why,
 			append(summary, slog.Int("stale", res.Stale), slog.String("error", fmt.Sprint(res.EmbedErr)))...)

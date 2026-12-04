@@ -124,8 +124,11 @@ func TestReembedResumes(t *testing.T) {
 	t.Cleanup(func() { shutdownSignal = old })
 	shutdownSignal = func(context.Context) (context.Context, context.CancelFunc) { return sigCtx, func() {} }
 
+	// The first batch goes through; the second call holds until the
+	// interrupt cancels it.
 	f1 := embed.NewFake(defaultModel, 1024)
-	useEmbedder(t, f1)
+	e1 := &holdAt{Fake: f1, n: 2, reached: make(chan struct{})}
+	useEmbedder(t, e1)
 	done := make(chan int, 1)
 	var stderr1 string
 	go func() {
@@ -133,11 +136,13 @@ func TestReembedResumes(t *testing.T) {
 		code, _, stderr1 = runWith([]string{"reembed", "--dims", "1024"}, reembedEnv(s.url, 1024, defaultModel))
 		done <- code
 	}()
-	// Let the first batch through, then hold the second and interrupt.
-	waitEntered(t, f1)
-	release := f1.Block()
-	defer release()
-	waitEntered(t, f1)
+	select {
+	case <-e1.reached:
+	case code := <-done:
+		t.Fatalf("reembed exited %d before its second embedder call: %s", code, stderr1)
+	case <-time.After(time.Minute):
+		t.Fatal("reembed did not make a second embedder call")
+	}
 	interrupt()
 	select {
 	case code := <-done:
@@ -183,14 +188,23 @@ func TestReembedResumes(t *testing.T) {
 	}
 }
 
-// waitEntered waits for the fake's next call to start.
-func waitEntered(t *testing.T, f *embed.Fake) {
-	t.Helper()
-	select {
-	case <-f.Entered():
-	case <-time.After(time.Minute):
-		t.Fatal("the embedder was not called")
+// holdAt is an embedder whose nth call closes reached and then waits until
+// its context is done, without reaching the fake. Every other call goes to
+// the fake.
+type holdAt struct {
+	*embed.Fake
+	n       int64
+	calls   atomic.Int64
+	reached chan struct{}
+}
+
+func (h *holdAt) EmbedDocuments(ctx context.Context, texts []string) ([][]float32, error) {
+	if h.calls.Add(1) == h.n {
+		close(h.reached)
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
+	return h.Fake.EmbedDocuments(ctx, texts)
 }
 
 // TestReembedDimensionChangeIsOneTransaction covers AC3.4. A view on the
@@ -237,6 +251,29 @@ func TestReembedRejectsMismatchedDims(t *testing.T) {
 	if len(f.Calls()) != 0 {
 		t.Errorf("the embedder was called %d times", len(f.Calls()))
 	}
+}
+
+// TestReembedRequiresDimsForMismatchedColumn: plain reembed against a
+// column whose dimension differs from EMBEDDING_DIMENSIONS exits non-zero,
+// points to --dims, and changes nothing.
+func TestReembedRequiresDimsForMismatchedColumn(t *testing.T) {
+	s := seed(t, 768, 3, defaultModel)
+	before := s.rows(t)
+	f := embed.NewFake(defaultModel, 1024)
+	code, stderr := reembedWith(t, s.url, 1024, defaultModel, f)
+	if code == 0 || !strings.Contains(stderr, "reembed --dims 1024") {
+		t.Errorf("plain reembed against vector(768) with EMBEDDING_DIMENSIONS=1024 = %d, stderr %q; want non-zero naming reembed --dims 1024", code, stderr)
+	}
+	if dims, indexed := s.column(t); dims != 768 || !indexed {
+		t.Errorf("column vector(%d), HNSW index %v; want vector(768) unchanged", dims, indexed)
+	}
+	if after := s.rows(t); !reflect.DeepEqual(after, before) {
+		t.Errorf("rows changed:\nbefore %v\nafter  %v", before, after)
+	}
+	if len(f.Calls()) != 0 {
+		t.Errorf("the embedder was called %d times", len(f.Calls()))
+	}
+	lockReleased(t, s.url)
 }
 
 // TestReembedModelChangeAndAll covers AC3.6.
@@ -361,6 +398,48 @@ func TestReembedResumesPastRejectedBatch(t *testing.T) {
 	}
 	if n := embeddedBy(s.rows(t), "model-b"); n != 8 {
 		t.Errorf("%d rows embedded by model-b; want the 8 behind the rejected batch", n)
+	}
+	lockReleased(t, s.url)
+}
+
+// TestReembedResumesPastLongRejectedRun: more than three batches of rows the
+// embedder rejects, in id order, do not end reembed before the rows behind
+// them are offered.
+func TestReembedResumesPastLongRejectedRun(t *testing.T) {
+	s := seed(t, 768, 0, "")
+	ids := s.add(t, 768, 3*embed.BatchSize+4+8, "model-a")
+	f := embed.NewFake("model-b", 768)
+	rejected := ids[:3*embed.BatchSize+4]
+	for _, id := range rejected {
+		f.Reject(s.texts[id])
+	}
+	code, stderr := reembedWith(t, s.url, 768, "model-b", f)
+	if want := strconv.Itoa(len(rejected)) + " rows are still stale"; code == 0 || !strings.Contains(stderr, want) {
+		t.Errorf("reembed = %d, stderr %q; want non-zero and %q", code, stderr, want)
+	}
+	if n := embeddedBy(s.rows(t), "model-b"); n != 8 {
+		t.Errorf("%d rows embedded by model-b; want the 8 behind the rejected rows", n)
+	}
+	lockReleased(t, s.url)
+}
+
+// TestReembedGivesUpOnDownEmbedder: when the embedder fails on every row of
+// more than three batches, reembed stops once its passes have offered every
+// stale row, exits non-zero, and releases the lock.
+func TestReembedGivesUpOnDownEmbedder(t *testing.T) {
+	s := seed(t, 768, 0, "")
+	n := 3*embed.BatchSize + 4
+	s.add(t, 768, n, "model-a")
+	f := embed.NewFake("model-b", 768)
+	f.RejectAll()
+	code, stderr := reembedWith(t, s.url, 768, "model-b", f)
+	if code == 0 || !strings.Contains(stderr, strconv.Itoa(n)+" rows are still stale") ||
+		!strings.Contains(stderr, "passes in a row that together offered every stale row embedded none of them") {
+		t.Errorf("reembed with a down embedder = %d, stderr %q; want non-zero, %d rows still stale, and the give-up reason", code, stderr, n)
+	}
+	// Each row is offered twice, in its batch and alone, in one walk.
+	if got := len(f.Texts()); got != 2*n {
+		t.Errorf("the embedder was offered %d texts, want %d (one walk)", got, 2*n)
 	}
 	lockReleased(t, s.url)
 }

@@ -778,9 +778,10 @@ suggests `EMBEDDING_REQUEST_DIMENSIONS` for models that can shorten their output
     with the shared-lock call skipped, until no stale rows remain. A pass offers every stale row to
     the embedder once, unless it ends early on a batch the embedder failed on row by row (§6.3);
     the next pass resumes after that batch. `reembed` also stops after a full pass that embeds
-    nothing, or after three passes in a row that each end early without embedding anything (the
-    embedder is likely down), so a row the embedder always rejects can't hold the exclusive lock
-    forever, and then exits 1 naming the count of rows still stale. It logs one info line per
+    nothing, or once passes in a row that each end early without embedding anything have together
+    offered every stale row (a long run of rejected rows, or an embedder that is down), so a row
+    the embedder always rejects can't hold the exclusive lock forever, and then exits 1 naming the
+    count of rows still stale. It logs one info line per
     batch of 32 with the remaining stale count, and one summary line.
   - The backfill is driven by the stale state, so rerunning the same command after an
     interruption (SIGINT or SIGTERM, an embedder failure, or rows left stale) resumes where it
