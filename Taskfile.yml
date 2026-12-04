@@ -111,9 +111,19 @@ tasks:
     cmds:
       - '"{{.BASH}}" scripts/deploy.sh list'
 
+  # The e2e suite (build tag e2e) drives a deployed instance over HTTP. It
+  # uses its own instance, <instance name>-e2e, so it never touches one started
+  # with `task deploy`, and removes it afterwards unless KEEP=1.
+  test:e2e:
+    desc: Run the e2e tests against a fresh instance of this checkout (needs Docker; KEEP=1 keeps it)
+    preconditions: [*bash-precondition]
+    cmds:
+      - '"{{.BASH}}" scripts/deploy.sh e2e'
+
   verify:
-    desc: Run every verification tier (lint, test, test:integration), stopping at the first failure
+    desc: Run every verification tier (lint, test, test:integration, test:e2e), stopping at the first failure
     cmds:
       - task: lint
       - task: test
       - task: test:integration
+      - task: test:e2e
