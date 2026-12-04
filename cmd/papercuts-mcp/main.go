@@ -171,9 +171,11 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	default:
 		log.ErrorContext(ctx, "HTTP server failed")
 	}
-	stopWorker()
-	// The pool closes last, after every step that may still use it.
-	closePool(ctx, closeAll, drained, log)
+	workerStopped := stopWorker()
+	// The pool closes last, after every step that may still use it. A worker
+	// that missed its stop timeout may still hold a connection, like an
+	// abandoned request, so the close is bounded then too.
+	closePool(ctx, closeAll, drained && workerStopped, log)
 	if err != nil {
 		return fail(stderr, "serve", err)
 	}
@@ -182,11 +184,12 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 
 // startBackfill starts the embedding backfill worker (docs/design/mvp.md
 // § 6.3) and returns the function that stops it, which waits at most
-// embed.StopTimeout. With EMBEDDING_ENABLED=false there is no worker and the
-// returned function does nothing.
-func startBackfill(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log *slog.Logger) (stop func()) {
+// embed.StopTimeout and reports whether the worker ended. With
+// EMBEDDING_ENABLED=false there is no worker and the returned function only
+// reports true.
+func startBackfill(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log *slog.Logger) (stop func() bool) {
 	if !cfg.Embedding.Enabled {
-		return func() {}
+		return func() bool { return true }
 	}
 	w := embed.NewBackfill(store.New(pool), newEmbedder(cfg.Embedding), embed.BackfillOptions{
 		Interval: cfg.Embedding.BackfillInterval,
@@ -194,21 +197,22 @@ func startBackfill(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, 
 	})
 	stopFn := w.Start(ctx)
 	log.InfoContext(ctx, "embedding backfill worker started", slog.Duration("interval", cfg.Embedding.BackfillInterval))
-	return func() {
+	return func() bool {
 		if err := stopFn(); err != nil {
 			log.WarnContext(ctx, "embedding backfill worker did not stop in time; continuing shutdown",
 				slog.Duration("timeout", embed.StopTimeout))
-			return
+			return false
 		}
 		log.InfoContext(ctx, "embedding backfill worker stopped")
+		return true
 	}
 }
 
-// closePool closes the pool. After an incomplete drain, an abandoned request
-// may still hold a connection, which would block the close, so it waits at
-// most poolCloseTimeout.
-func closePool(ctx context.Context, closeAll closer, drained bool, log *slog.Logger) {
-	if drained {
+// closePool closes the pool. After an incomplete drain, or a worker that did
+// not stop, an abandoned request or the worker may still hold a connection,
+// which would block the close, so it waits at most poolCloseTimeout.
+func closePool(ctx context.Context, closeAll closer, clean bool, log *slog.Logger) {
+	if clean {
 		closeAll()
 		log.InfoContext(ctx, "database pool closed")
 		return
