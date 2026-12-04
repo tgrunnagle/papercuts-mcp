@@ -50,6 +50,7 @@ type running struct {
 	exitCode  chan int
 	stderr    *syncBuffer
 	dbURL     string
+	pool      *pgxpool.Pool // serve's pool, set before serve listens
 }
 
 // finish lets the slow tool return.
@@ -98,6 +99,7 @@ func startServeEnv(t *testing.T, drain time.Duration, extra map[string]string) *
 	listening = func(a net.Addr) { addrc <- a }
 	shutdownTimeout = drain
 	newMCPServer = func(v string, pool *pgxpool.Pool) *mcp.Server {
+		r.pool = pool
 		s := mcpserver.New(v)
 		mcp.AddTool(s, &mcp.Tool{Name: "slow"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			r.entered <- struct{}{}

@@ -59,9 +59,9 @@ var derivedSQL = `
 // changed. Its writes do not use WriteTx, whose shared lock would be refused
 // against its own exclusive one.
 func Reindex(ctx context.Context, conn *pgx.Conn) (ReindexResult, error) {
-	var granted bool
-	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", ServeLockKey).Scan(&granted); err != nil {
-		return ReindexResult{}, fmt.Errorf("take the serve lock: %w", err)
+	granted, err := TryServeLockExclusive(ctx, conn)
+	if err != nil {
+		return ReindexResult{}, err
 	}
 	if !granted {
 		return ReindexResult{}, ErrServerRunning
@@ -72,7 +72,7 @@ func Reindex(ctx context.Context, conn *pgx.Conn) (ReindexResult, error) {
 	}()
 
 	var res ReindexResult
-	err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			WITH d AS (`+derivedSQL+`),
 			u AS (

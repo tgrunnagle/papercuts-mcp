@@ -107,10 +107,11 @@ var (
 )
 
 // serve runs the server. Startup and shutdown are plain ordered calls: open
-// the pool, migrate, check the embedding dimension, mark rows from another
-// model stale, listen, start the backfill worker, serve until a signal; then
-// drain, stop the worker, and close the pool. New steps are
-// added to these sequences as plain calls; there is no hook registry.
+// the pool, migrate, take the serve lock, check the embedding dimension, mark
+// rows from another model stale, listen, start the backfill worker, serve
+// until a signal or until the serve lock is lost; then drain, stop the
+// worker, close the pool, and release the serve lock. New steps are added to
+// these sequences as plain calls; there is no hook registry.
 func serve(args []string, lookup env, stderr io.Writer) int {
 	if code, ok := parseFlags(newFlagSet("serve", stderr), args, 0); !ok {
 		return code
@@ -127,8 +128,9 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, "serve", err)
 	}
-	// Until the server runs, a failed startup step closes the pool here; once
-	// it runs, closePool closes it after the drain.
+	// Until the server runs, a failed startup step closes the pool, and then
+	// releases the serve lock, here; once it runs, closePool closes the pool
+	// after the drain and the lock is released after that.
 	startupCleanup := closeAll
 	defer func() {
 		if startupCleanup != nil {
@@ -138,6 +140,13 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if err := migrateOnStartup(ctx, cfg, runner, log); err != nil {
 		return fail(stderr, "serve", err)
 	}
+	// The serve lock is taken before any other lock (docs/design/mvp.md
+	// § 4.5) and released last, after the pool closes.
+	lock, err := acquireServeLock(ctx, cfg, log)
+	if err != nil {
+		return fail(stderr, "serve", err)
+	}
+	startupCleanup = func() { closeAll(); lock.release(ctx) }
 	if err := checkDimensions(ctx, cfg, pool); err != nil {
 		return fail(stderr, "serve", err)
 	}
@@ -165,10 +174,20 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	// Restore the default signal behavior once the first signal arrives, so
 	// a second one kills the process during the drain and the pool close.
 	context.AfterFunc(sigCtx, stop)
+	// A lost serve lock shuts the server down like a signal.
+	serveCtx, shutdown := context.WithCancel(sigCtx)
+	defer shutdown()
+	go func() {
+		select {
+		case <-lock.Lost():
+			shutdown()
+		case <-serveCtx.Done():
+		}
+	}()
 	stopWorker := startBackfill(ctx, cfg, pool, log)
 	log.InfoContext(ctx, "serving MCP over streamable HTTP", slog.String("addr", ln.Addr().String()))
 	listening(ln.Addr())
-	err = httpserver.Serve(sigCtx, ln, h, shutdownTimeout)
+	err = httpserver.Serve(serveCtx, ln, h, shutdownTimeout)
 	drained := err == nil
 	switch {
 	case drained:
@@ -183,7 +202,11 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	// that missed its stop timeout may still hold a connection, like an
 	// abandoned request, so the close is bounded then too.
 	closePool(ctx, closeAll, drained && workerStopped, log)
+	lock.release(ctx)
 	if err != nil {
+		return fail(stderr, "serve", err)
+	}
+	if err := lock.Err(); err != nil {
 		return fail(stderr, "serve", err)
 	}
 	return exitOK
@@ -338,7 +361,7 @@ func reindex(args []string, lookup env, stderr io.Writer) int {
 		return exitError
 	}
 	ctx := context.Background()
-	conn, err := openConn(ctx, cfg)
+	conn, err := openConn(ctx, cfg, "papercuts-mcp reindex")
 	if err != nil {
 		return fail(stderr, "reindex", err)
 	}
