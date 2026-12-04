@@ -31,7 +31,8 @@ type Service struct {
 	now      func() time.Time
 }
 
-// ServiceOptions configures a Service. A zero field takes its default.
+// ServiceOptions configures a Service. A zero or negative field takes its
+// default.
 type ServiceOptions struct {
 	// DedupVectorThreshold is DEDUP_VECTOR_THRESHOLD (default 0.85).
 	DedupVectorThreshold float64

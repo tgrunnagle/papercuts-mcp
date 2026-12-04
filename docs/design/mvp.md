@@ -92,12 +92,12 @@ flowchart LR
 ```
 cmd/papercuts-mcp/        main: subcommands serve | migrate | reembed | reindex | healthcheck | version
 internal/config/          env parsing + validation
-internal/store/           pgx pool, queries, transactions
+internal/store/           pgx pool, queries, transactions, duplicate-check scoring
 internal/store/migrations/ goose migrations (SQL via go:embed, plus Go migration 0002) and their runner
 internal/testdb/          integration-test helper: a fresh migrated Postgres database per call (build tag `integration`)
 internal/embed/           Embedder interface, OpenAI-compatible client, fake for tests
-internal/search/          FTS / trigram / vector queries, RRF fusion, dedup scoring
-internal/papercuts/       domain types, validation, service (business rules)
+internal/search/          FTS / trigram / vector queries, RRF fusion
+internal/papercuts/       domain types, validation, service (business rules), duplicate-check rule
 internal/redact/          secret redaction (§4.4); depends on nothing else in the module
 internal/mcpserver/       tool/prompt/resource registration + handlers
 internal/skills/          embedded skill markdown + templating
@@ -981,8 +981,9 @@ checked: a new report that matches one is created. Agents see closed papercuts b
 `state=inactive` or `state=any`.
 
 Every `confirm_new: true` report that is created writes one info-level line, so the thresholds can
-be tuned from real use: the new papercut's id, the top matching candidate's id, `match_kind`, and
-its vector, trigram, and full-text scores, or `matched: false` when no candidate matched. The line
+be tuned from real use: the new papercut's id, how many candidates matched, the top matching
+candidate's id, `match_kind`, its vector, trigram, and full-text scores, and how many of the new
+title's non-stop lexemes it shares, or `matched: false` when no candidate matched. The line
 never holds report text. A report without `confirm_new` writes no such line. The thresholds are
 starting points: the title rules are checked by the fixture corpus test, and the vector threshold
 by the opt-in calibration test against a real model (§11).

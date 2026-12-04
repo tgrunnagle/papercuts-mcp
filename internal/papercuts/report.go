@@ -133,8 +133,9 @@ func (s *Service) candidates(ctx context.Context, tx pgx.Tx, matches []DedupScor
 }
 
 // logConfirmNew writes the one info line of a confirm_new report
-// (docs/design/mvp.md § 7.4): the new papercut's id and the top match's id,
-// kind, and scores, or matched=false when nothing matched. It holds no
+// (docs/design/mvp.md § 7.4): the new papercut's id, the number of matches,
+// and the top match's id, kind, scores, and shared lexemes, or matched=false
+// when nothing matched. It holds no
 // report text.
 func (s *Service) logConfirmNew(ctx context.Context, id int64, top *DedupScore, matched int) {
 	attrs := []slog.Attr{slog.Int64("papercut_id", id), slog.Bool("matched", top != nil)}

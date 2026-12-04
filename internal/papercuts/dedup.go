@@ -126,7 +126,8 @@ func MatchDuplicates(scores []DedupScore, th DedupThresholds) []DedupScore {
 
 	var out []DedupScore
 	for _, s := range scores {
-		if s.Vector != nil && *s.Vector >= th.Vector || s.Trigram >= th.Trigram {
+		vectorOutright := s.Vector != nil && *s.Vector >= th.Vector
+		if vectorOutright || s.Trigram >= th.Trigram {
 			out = append(out, s)
 			continue
 		}

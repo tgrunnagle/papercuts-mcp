@@ -131,9 +131,10 @@ func (s *Store) ScoreDuplicates(ctx context.Context, tx pgx.Tx, q papercuts.Dedu
 	return scores, nil
 }
 
-// summaryColumns are the columns scanSummary reads, over summaryFrom. They
-// match the summaries search returns (internal/search). repo_name is read
-// only when it is a string.
+// summaryColumns are the columns SummariesTx scans, over summaryFrom, in its
+// scan order. They mirror summaryColumns in internal/search/engine.go, so a
+// candidate has the same summary fields search returns; change both
+// together. repo_name is read only when it is a string.
 const summaryColumns = `p.id, p.title, m.severity::text, m.active, m.resolution::text, m.resolved_at,
 	m.duplicate_of, s.current_workaround, s.occurrence_count, s.last_seen_at, p.created_at,
 	CASE WHEN jsonb_typeof(p.context->'repo_name') = 'string' THEN p.context->>'repo_name' END`
