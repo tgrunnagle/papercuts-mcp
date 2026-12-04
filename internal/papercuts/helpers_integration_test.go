@@ -35,7 +35,7 @@ func newEnv(t *testing.T) env {
 	t.Helper()
 	pool := testdb.New(t, migrations.Options{})
 	st := store.New(pool)
-	return env{svc: papercuts.NewService(st, redact.New(true)), st: st, pool: pool}
+	return env{svc: papercuts.NewService(st, redact.New(true), nil), st: st, pool: pool}
 }
 
 // report creates a papercut and returns its id.

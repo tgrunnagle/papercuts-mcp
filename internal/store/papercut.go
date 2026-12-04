@@ -26,9 +26,11 @@ var _ papercuts.Store = (*Store)(nil)
 const MaxGetIDs = 20
 
 // Create stores a report: its papercuts, papercut_metadata, and
-// papercut_search rows, in one write transaction. The projection row starts
-// stale (embedding_version 1, embedded_version NULL). It returns the stored
-// record, which has no addendums.
+// papercut_search rows, in one write transaction. The projection row has
+// embedding_version 1; it is embedded (embedded_version 1, with
+// np.Embedding and np.EmbeddingModel) when np.Embedding is set, and stale
+// (embedded_version NULL) otherwise. It returns the stored record, which has
+// no addendums.
 func (s *Store) Create(ctx context.Context, np NewPapercut) (Record, error) {
 	var rec Record
 	err := s.WriteTx(ctx, func(tx pgx.Tx) error {
@@ -72,15 +74,23 @@ func (s *Store) InsertPapercut(ctx context.Context, tx pgx.Tx, np NewPapercut) (
 		return Record{}, fmt.Errorf("insert metadata: %w", err)
 	}
 
+	// With a vector the row starts embedded (embedded_version 1); without
+	// one, stale (docs/design/mvp.md § 6.3).
+	var vec, model *string
+	if np.Embedding != nil {
+		vec, model = new(vectorLiteral(np.Embedding)), &np.EmbeddingModel
+	}
 	var pr papercuts.Projection
 	err = tx.QueryRow(ctx, `
 		INSERT INTO papercut_search
-		  (papercut_id, current_workaround, occurrence_count, last_seen_at, search_tsv, embedding_version, embedded_version)
-		SELECT p.id, p.workaround, 1, p.created_at, `+searchTSVSQL("p.workaround")+`, 1, NULL
+		  (papercut_id, current_workaround, occurrence_count, last_seen_at, search_tsv,
+		   embedding_version, embedded_version, embedding, embedding_model)
+		SELECT p.id, p.workaround, 1, p.created_at, `+searchTSVSQL("p.workaround")+`,
+		       1, CASE WHEN $2::text IS NULL THEN NULL ELSE 1 END, $2::text::vector, $3
 		FROM papercuts p
 		WHERE p.id = $1
 		RETURNING current_workaround, occurrence_count, last_seen_at`,
-		pc.ID,
+		pc.ID, vec, model,
 	).Scan(&pr.CurrentWorkaround, &pr.OccurrenceCount, &pr.LastSeenAt)
 	if err != nil {
 		return Record{}, fmt.Errorf("insert projection: %w", err)

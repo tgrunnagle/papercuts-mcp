@@ -28,7 +28,7 @@ func (s noStore) WriteTx(context.Context, func(pgx.Tx) error) error {
 // TestAddAddendumRejectsServerKinds covers AC1.6: the kind check runs before
 // any store call.
 func TestAddAddendumRejectsServerKinds(t *testing.T) {
-	svc := papercuts.NewService(noStore{t: t}, redact.New(true))
+	svc := papercuts.NewService(noStore{t: t}, redact.New(true), nil)
 	for _, kind := range []papercuts.AddendumKind{papercuts.AddendumOccurrence, papercuts.AddendumStateChange, "bogus"} {
 		_, err := svc.AddAddendum(context.Background(), papercuts.AddendumInput{ID: 1, Kind: kind, Body: "b"})
 		var ve *papercuts.ValidationError
@@ -45,7 +45,7 @@ func TestAddAddendumRejectsServerKinds(t *testing.T) {
 // TestMalformedUpdateTakesNoLock: an update that fails the request checks
 // returns before the transaction.
 func TestMalformedUpdateTakesNoLock(t *testing.T) {
-	svc := papercuts.NewService(noStore{t: t}, redact.New(true))
+	svc := papercuts.NewService(noStore{t: t}, redact.New(true), nil)
 	for _, r := range []papercuts.UpdateRequest{
 		{ID: 1},
 		{ID: 1, Active: papercuts.Null[bool]()},
