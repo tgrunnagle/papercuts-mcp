@@ -50,6 +50,7 @@ type running struct {
 	exitCode  chan int
 	stderr    *syncBuffer
 	dbURL     string
+	pool      *pgxpool.Pool // serve's pool, set before serve listens
 }
 
 // finish lets the slow tool return.
@@ -65,7 +66,8 @@ func startServe(t *testing.T, drain time.Duration) *running {
 	return startServeEnv(t, drain, nil)
 }
 
-// startServeEnv is startServe with extra environment variables.
+// startServeEnv is startServe with extra environment variables. When extra
+// sets PAPERCUTS_DATABASE_URL, serve uses that database.
 func startServeEnv(t *testing.T, drain time.Duration, extra map[string]string) *running {
 	t.Helper()
 	r := &running{
@@ -97,6 +99,7 @@ func startServeEnv(t *testing.T, drain time.Duration, extra map[string]string) *
 	listening = func(a net.Addr) { addrc <- a }
 	shutdownTimeout = drain
 	newMCPServer = func(v string, pool *pgxpool.Pool) *mcp.Server {
+		r.pool = pool
 		s := mcpserver.New(v)
 		mcp.AddTool(s, &mcp.Tool{Name: "slow"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			r.entered <- struct{}{}
@@ -116,7 +119,12 @@ func startServeEnv(t *testing.T, drain time.Duration, extra map[string]string) *
 		return s
 	}
 
-	r.dbURL = testdb.EmptyURL(t)
+	// extra may name a database the test prepared; otherwise serve gets a
+	// fresh, empty one.
+	r.dbURL = extra["PAPERCUTS_DATABASE_URL"]
+	if r.dbURL == "" {
+		r.dbURL = testdb.EmptyURL(t)
+	}
 	kv := map[string]string{
 		"PAPERCUTS_DATABASE_URL": r.dbURL,
 		"PAPERCUTS_HTTP_ADDR":    ln.Addr().String(),
@@ -262,7 +270,12 @@ func TestServeBindFailureExits(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("serve on an occupied port exited 0")
 	}
-	if out := stderr.String(); !strings.Contains(out, "cannot listen on "+addr) {
+	out := stderr.String()
+	if !strings.Contains(out, "cannot listen on "+addr) {
 		t.Errorf("stderr %q does not name the address %s", out, addr)
+	}
+	// The worker starts before the listener, so a failed bind stops it.
+	if started, stopped := strings.Index(out, "embedding backfill worker started"), strings.Index(out, "embedding backfill worker stopped"); started < 0 || stopped < started {
+		t.Errorf("want the worker started and then stopped:\n%s", out)
 	}
 }

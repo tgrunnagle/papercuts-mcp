@@ -61,6 +61,49 @@ func (s *Store) CountStale(ctx context.Context) (int, error) {
 	return n, nil
 }
 
+// MarkOtherModelStale marks stale every row embedded by a model other than
+// model (docs/design/mvp.md § 6.4): it sets embedded_version to NULL where
+// embedding_model is non-NULL and differs, and keeps the vector until the
+// backfill replaces it. It returns the number of rows it marked; a row that
+// is stale already is not counted.
+//
+// With serveLock true the update is a WriteTx, which takes the serve key
+// shared first and returns ErrMaintenance while reindex or reembed holds it.
+// reembed, which holds the key exclusively itself, passes false.
+func (s *Store) MarkOtherModelStale(ctx context.Context, model string, serveLock bool) (int64, error) {
+	const update = `
+		UPDATE papercut_search SET embedded_version = NULL
+		WHERE embedding_model IS NOT NULL AND embedding_model <> $1 AND embedded_version IS NOT NULL`
+	return s.markStale(ctx, serveLock, update, model)
+}
+
+// MarkAllStale marks every row stale, so the backfill re-embeds it (reembed
+// --all). It returns the number of rows it marked. It does not take the
+// serve key: only reembed calls it, holding the key exclusively.
+func (s *Store) MarkAllStale(ctx context.Context) (int64, error) {
+	return s.markStale(ctx, false, `UPDATE papercut_search SET embedded_version = NULL WHERE embedded_version IS NOT NULL`)
+}
+
+func (s *Store) markStale(ctx context.Context, serveLock bool, update string, args ...any) (int64, error) {
+	if !serveLock {
+		tag, err := s.pool.Exec(ctx, update, args...)
+		if err != nil {
+			return 0, fmt.Errorf("mark rows stale: %w", err)
+		}
+		return tag.RowsAffected(), nil
+	}
+	var n int64
+	err := s.WriteTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, update, args...)
+		if err != nil {
+			return fmt.Errorf("mark rows stale: %w", err)
+		}
+		n = tag.RowsAffected()
+		return nil
+	})
+	return n, err
+}
+
 // TryBackfillLock takes the backfill cycle lock (docs/design/mvp.md § 6.3)
 // without waiting. On success it returns ok true and release, which ends the
 // lock's transaction and frees the lock; the caller must call it. ok false

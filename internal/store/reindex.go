@@ -8,10 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ErrServerRunning is returned by Reindex when it cannot take the serve key
-// exclusively: a serve process holds it shared, or another reindex or
-// reembed holds it.
-var ErrServerRunning = errors.New("a papercuts-mcp server (or another reindex or reembed) is running against this database; stop it and retry")
+// ErrServerRunning is returned by Reindex, and by reembed, when it cannot
+// take the serve key exclusively: a serve process holds it shared, or
+// another reindex or reembed holds it.
+var ErrServerRunning = errors.New("a papercuts-mcp server is running; stop it first (or wait for the reembed or reindex that holds the serve lock)")
 
 // ReindexResult counts what one reindex changed.
 type ReindexResult struct {
@@ -59,20 +59,17 @@ var derivedSQL = `
 // changed. Its writes do not use WriteTx, whose shared lock would be refused
 // against its own exclusive one.
 func Reindex(ctx context.Context, conn *pgx.Conn) (ReindexResult, error) {
-	var granted bool
-	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", ServeLockKey).Scan(&granted); err != nil {
-		return ReindexResult{}, fmt.Errorf("take the serve lock: %w", err)
+	granted, err := TryServeLockExclusive(ctx, conn)
+	if err != nil {
+		return ReindexResult{}, err
 	}
 	if !granted {
 		return ReindexResult{}, ErrServerRunning
 	}
-	defer func() {
-		// On a lost connection the server has released the lock already.
-		_, _ = conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", ServeLockKey)
-	}()
+	defer UnlockServeLockExclusive(context.WithoutCancel(ctx), conn)
 
 	var res ReindexResult
-	err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			WITH d AS (`+derivedSQL+`),
 			u AS (

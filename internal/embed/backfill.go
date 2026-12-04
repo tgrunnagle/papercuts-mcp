@@ -51,6 +51,18 @@ type BackfillOptions struct {
 	// reembed sets it, because it holds the serve key exclusively itself
 	// (docs/design/mvp.md § 6.4).
 	SkipServeLock bool
+	// OnBatch, when set, is called by Pass after each batch it embeds and
+	// writes back, with that batch's counts. reembed logs a line from it.
+	OnBatch func(ctx context.Context, batch BatchResult)
+}
+
+// BatchResult counts what one batch of a pass did.
+type BatchResult struct {
+	// Rows is the number of rows in the batch.
+	Rows int
+	// Embedded, Skipped, and Failed count the batch's rows as PassResult
+	// does.
+	Embedded, Skipped, Failed int
 }
 
 // Backfill is the backfill worker (docs/design/mvp.md § 6.3): it embeds the
@@ -67,6 +79,7 @@ type Backfill struct {
 	interval  time.Duration
 	log       *slog.Logger
 	serveLock bool
+	onBatch   func(context.Context, BatchResult)
 	// cursor is the id after which the next pass starts; 0 is the lowest.
 	cursor int64
 
@@ -83,7 +96,7 @@ func NewBackfill(st BackfillStore, e Embedder, o BackfillOptions) *Backfill {
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Backfill{
-		store: st, embedder: e, interval: o.Interval, log: log, serveLock: !o.SkipServeLock,
+		store: st, embedder: e, interval: o.Interval, log: log, serveLock: !o.SkipServeLock, onBatch: o.OnBatch,
 		batchSize: BatchSize, now: time.Now, sleep: sleep,
 	}
 }
@@ -101,6 +114,11 @@ type PassResult struct {
 	Stale int
 	// EmbedErr is the last embedder error of the pass, or nil.
 	EmbedErr error
+	// Complete is true when the pass offered every row that was stale when
+	// it reached it: it walked to its end, or it ended early on the walk's
+	// final batch. It is false when it ended early with rows not yet
+	// offered, which the next pass resumes with.
+	Complete bool
 }
 
 // Pass walks the stale rows once, in id order, and embeds and writes back
@@ -135,6 +153,9 @@ func (b *Backfill) Pass(ctx context.Context) (PassResult, error) {
 		if err != nil {
 			return res, err
 		}
+		// final is true when this batch ends the walk: the last leg returned
+		// fewer rows than asked for, or reached the start id.
+		final := last && len(rows) < b.batchSize
 		end := false
 		if last && start > 0 {
 			if i := slices.IndexFunc(rows, func(r store.StaleRow) bool { return r.PapercutID > start }); i >= 0 {
@@ -144,22 +165,33 @@ func (b *Backfill) Pass(ctx context.Context) (PassResult, error) {
 		if len(rows) == 0 {
 			if last {
 				b.cursor = 0
+				res.Complete = true
 				break
 			}
 			after, last = 0, true
 			continue
 		}
 		after = rows[len(rows)-1].PapercutID
+		final = final || end || (last && start > 0 && after >= start)
+		before := res
 		stop, err := b.batch(ctx, rows, &res)
 		if err != nil {
 			return res, err
 		}
+		if b.onBatch != nil {
+			b.onBatch(ctx, BatchResult{
+				Rows: len(rows), Embedded: res.Embedded - before.Embedded,
+				Skipped: res.Skipped - before.Skipped, Failed: res.Failed - before.Failed,
+			})
+		}
 		if stop {
 			b.cursor = after
+			res.Complete = final
 			break
 		}
 		if end {
 			b.cursor = 0
+			res.Complete = true
 			break
 		}
 	}

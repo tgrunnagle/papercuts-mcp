@@ -302,3 +302,45 @@ func TestBackfillPassWraps(t *testing.T) {
 		t.Error("row 4 was not embedded by the resumed pass")
 	}
 }
+
+// TestBackfillOnBatch: Pass reports each batch's counts to OnBatch.
+func TestBackfillOnBatch(t *testing.T) {
+	s := newRowsStore(5)
+	var got []BatchResult
+	b := NewBackfill(s, NewFake("m", 4), BackfillOptions{
+		OnBatch: func(_ context.Context, br BatchResult) { got = append(got, br) },
+	})
+	b.batchSize = 3
+	pass(t, b, s, 2)
+	want := []BatchResult{{Rows: 3, Embedded: 2, Failed: 1}, {Rows: 2, Embedded: 2}}
+	if !slices.Equal(got, want) {
+		t.Errorf("OnBatch got %+v, want %+v", got, want)
+	}
+}
+
+// TestBackfillPassComplete: a pass is complete when it offered every stale
+// row, including when it stopped on the walk's final batch, and incomplete
+// when it stopped with rows not yet offered.
+func TestBackfillPassComplete(t *testing.T) {
+	cases := []struct {
+		name     string
+		cursor   int64
+		rejected []int64
+		want     bool
+	}{
+		{"every row embedded", 0, nil, true},
+		{"stopped on the first of three batches", 0, []int64{1, 2, 3}, false},
+		{"stopped on the final, short batch", 0, []int64{7}, true},
+		{"stopped on the wrapped batch that reaches the start id", 3, []int64{1, 2, 3}, true},
+	}
+	for _, tc := range cases {
+		s := newRowsStore(7)
+		b := NewBackfill(s, NewFake("m", 4), BackfillOptions{})
+		b.batchSize = 3
+		b.cursor = tc.cursor
+		res, _ := pass(t, b, s, tc.rejected...)
+		if res.Complete != tc.want {
+			t.Errorf("%s: Complete = %v, want %v (%+v)", tc.name, res.Complete, tc.want, res)
+		}
+	}
+}

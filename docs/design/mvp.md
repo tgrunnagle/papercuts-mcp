@@ -126,8 +126,15 @@ CLAUDE.md                 imports AGENTS.md for Claude Code
 - `papercuts-mcp migrate [up|down|status]`. Explicit migration control: `up` applies every pending
   migration, `down` rolls back exactly one, and `status` prints one line per embedded migration
   with its version, name, and `applied` or `pending` state.
-- `papercuts-mcp reembed [--dims N]`. Re-embeds every papercut, for example after changing the
-  model. With `--dims`, it first changes the vector column dimension (see §6.4).
+- `papercuts-mcp reembed [--dims N] [--all]`. Re-embeds papercuts under the exclusive serve lock,
+  so it refuses to run while `serve` is up (§6.4). Plain `reembed` embeds the stale rows and the
+  rows whose `embedding_model` differs from `EMBEDDING_MODEL`, for example after changing the
+  model; rows already embedded by the configured model keep their vectors, so a rerun resumes.
+  `--all` marks every row stale first, for a same-named model whose build changed (§10) or a
+  changed prefix. With `--dims N`, which must equal `EMBEDDING_DIMENSIONS`, it first changes the
+  vector column dimension (see §6.4). It exits 1 when `EMBEDDING_ENABLED=false`, and when it stops
+  with rows still stale, naming their count: it stops when no row is stale, or when its passes
+  stop making progress (§6.4), for example because the embedder is down or rejects the rows left.
 - `papercuts-mcp reindex`. Rebuilds `papercut_search` from `papercuts` and `addendums`, except the
   vectors, which are kept and marked stale only where the embedded text changed (§4.6). Like
   `reembed`, it refuses to run while `serve` is up.
@@ -734,8 +741,8 @@ suggests `EMBEDDING_REQUEST_DIMENSIONS` for models that can shorten their output
     rebuildable: after the next `up`, the backfill worker re-embeds every row.
   - A later `up` creates the column with the dimension configured at that time.
 - **Changing the dimension later.** At startup, `serve` compares `EMBEDDING_DIMENSIONS` with the
-  column's dimension. If they differ, it refuses to start and points to
-  `papercuts-mcp reembed --dims N`.
+  column's dimension, whether or not embeddings are enabled. If they differ, it refuses to start
+  and points to `papercuts-mcp reembed --dims N`.
 - **The serve lock.** Every `serve` process holds a shared Postgres session advisory lock for its
   lifetime; `reembed` and `reindex` take the same lock exclusively and fail fast if a server is
   running. A session lock belongs to one backend connection, so each holder takes it on a
@@ -758,18 +765,32 @@ suggests `EMBEDDING_REQUEST_DIMENSIONS` for models that can shorten their output
     maintenance ends and the server is restarted.
   - `reembed`'s own backfill loop (below) runs while `reembed` holds the key exclusively, so its
     write-backs skip the shared-lock call, which would always fail against `reembed`'s own lock.
-- **`reembed --dims N`** requires `serve` to be stopped (it takes the serve lock exclusively). If
-  the column is not already `vector(N)`, it runs **one transaction** that sets `embedding`,
-  `embedding_model`, and `embedded_version` to NULL on every row, drops the HNSW index, alters the
-  column to `vector(N)`, and recreates the index (fast, since the column is empty). If the column
-  is already `vector(N)`, it skips that step. Either way it then runs the backfill loop until no
-  stale rows remain. The backfill is driven by the stale state, so rerunning the same command
-  after an interruption resumes where it stopped instead of discarding finished vectors.
+- **`reembed --dims N`** requires `serve` to be stopped (it takes the serve lock exclusively, on
+  a dedicated connection, and exits 1 with "a papercuts-mcp server is running; stop it first"
+  when it can't). `N` must equal `EMBEDDING_DIMENSIONS`, because the embedder client rejects
+  vectors of any other length; otherwise it exits 1 before changing anything. If the column is
+  not already `vector(N)`, it runs **one transaction** that sets `embedding`, `embedding_model`,
+  and `embedded_version` to NULL on every row, drops the HNSW index, alters the column to
+  `vector(N)`, and recreates the index (fast, since the column is empty). If the column is already
+  `vector(N)`, it skips that step. Without `--dims`, it exits 1 when the column's dimension
+  differs from `EMBEDDING_DIMENSIONS`, pointing to `--dims`.
+  - It then marks rows from another model stale (every row, with `--all`) and runs backfill passes,
+    with the shared-lock call skipped, until no stale rows remain. A pass offers every stale row to
+    the embedder once, unless it ends early on a batch the embedder failed on row by row (§6.3);
+    the next pass resumes after that batch. `reembed` also stops after a full pass that embeds
+    nothing, or once passes in a row that each end early without embedding anything have together
+    offered every stale row (a long run of rejected rows, or an embedder that is down), so a row
+    the embedder always rejects can't hold the exclusive lock forever, and then exits 1 naming the
+    count of rows still stale. It logs one info line per
+    batch of 32 with the remaining stale count, and one summary line.
+  - The backfill is driven by the stale state, so rerunning the same command after an
+    interruption (SIGINT or SIGTERM, an embedder failure, or rows left stale) resumes where it
+    stopped instead of discarding finished vectors.
 
 **Model.** The vector list and the duplicate check only compare against rows whose
 `embedding_model` equals the configured model, so vectors from different models are never mixed.
-At startup, `serve` marks rows with a different `embedding_model` stale (it sets their
-`embedded_version` to NULL), and the backfill worker re-embeds them. Until it does, those rows
+At startup, with embeddings enabled, `serve` marks rows with a different `embedding_model` stale
+(it sets their `embedded_version` to NULL), and the backfill worker re-embeds them. Until it does, those rows
 appear only in the full-text and trigram lists.
 
 ---
@@ -1342,16 +1363,17 @@ The `embedding_version` bump on workaround addendums was delivered with 1.5 (#14
   takes the shared serve lock first, and graceful stop; tests with fake and failing embedders,
   including a workaround addendum that lands mid-embed, and a slow embedder during which
   occurrence writes don't block.
-- **2.3 Dimension and model checks, plus `reembed`.** ← 2.2. AC: §6.4 dimension limit in config;
-  startup dimension check; rows from another model marked stale and excluded from vector search;
-  the serve lock on a dedicated connection, with health checks and re-acquire-or-exit (§6.4), and
-  a test that kills that connection and checks `serve` re-acquires the lock; the per-write shared
-  transaction lock as each write's first statement and the store's maintenance error (both landed
-  with 1.5, tested at the store), with a test that tool writes are refused with
-  `code: "maintenance"` while `reindex` holds the lock; `reembed --dims` in one transaction,
-  refused while `serve` holds its lock, and resumable by rerunning the same command without
-  discarding finished vectors; an integration test that changes the dimension on a populated table
-  and checks that `reembed` finishes with no stale rows.
+- **2.3 Dimension and model checks, plus `reembed`.** ← 2.2. AC: startup dimension check (run
+  whether or not embeddings are enabled); rows from another model marked stale at startup; the
+  serve lock on a dedicated connection, with health checks and re-acquire-or-exit (§6.4), and a
+  test that kills that connection and checks `serve` re-acquires the lock; `reembed --dims` in one
+  transaction, refused while `serve` holds its lock, and resumable by rerunning the same command
+  without discarding finished vectors; plain `reembed` and `--all`; a stop after a pass that
+  embeds nothing; an integration test that changes the dimension on a populated table and checks
+  that `reembed` finishes with no stale rows. Not in 2.3: the dimension limit in config (0.2), the
+  per-write shared transaction lock, the store's maintenance error, and the tool-level
+  `code: "maintenance"` test (1.5, which owns the write path), and excluding rows from another
+  model in vector search and the duplicate check (3.2, 3.4).
 
 ### Epic 3 — Search and dedup
 Items 3.1 and 3.2 land as one issue, after items 1.5 and 2.2.

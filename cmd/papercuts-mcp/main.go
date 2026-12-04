@@ -38,12 +38,13 @@ const (
 const usage = `usage: papercuts-mcp [command]
 
 Commands:
-  serve                     run the MCP server (the default)
-  migrate up|down|status    apply, roll back, or show database migrations
-  reembed [--dims N]        re-embed every papercut, optionally changing the vector dimension
-  reindex                   rebuild the search projection
-  healthcheck               check that a local server answers /healthz
-  version                   print the version
+  serve                       run the MCP server (the default)
+  migrate up|down|status      apply, roll back, or show database migrations
+  reembed [--dims N] [--all]  re-embed stale papercuts and those from another model (--all: every
+                              papercut), first changing the vector dimension to N with --dims
+  reindex                     rebuild the search projection
+  healthcheck                 check that a local server answers /healthz
+  version                     print the version
 
 Configuration comes from environment variables; see docs/design/mvp.md § 9.
 Exit codes: 0 success, 1 runtime or configuration failure, 2 usage error.
@@ -107,9 +108,11 @@ var (
 )
 
 // serve runs the server. Startup and shutdown are plain ordered calls: open
-// the pool, migrate, listen, start the backfill worker, serve until a
-// signal; then drain, stop the worker, and close the pool. New steps are
-// added to these sequences as plain calls; there is no hook registry.
+// the pool, migrate, take the serve lock, check the embedding dimension, mark
+// rows from another model stale, start the backfill worker, listen, serve
+// until a signal or until the serve lock is lost; then drain, stop the
+// worker, close the pool, and release the serve lock. New steps are added to
+// these sequences as plain calls; there is no hook registry.
 func serve(args []string, lookup env, stderr io.Writer) int {
 	if code, ok := parseFlags(newFlagSet("serve", stderr), args, 0); !ok {
 		return code
@@ -126,8 +129,8 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, "serve", err)
 	}
-	// Until the server runs, a failed startup step closes the pool here; once
-	// it runs, closePool closes it after the drain.
+	// Each startup step extends startupCleanup with what it must undo; it is
+	// cleared once the server runs.
 	startupCleanup := closeAll
 	defer func() {
 		if startupCleanup != nil {
@@ -135,6 +138,19 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 		}
 	}()
 	if err := migrateOnStartup(ctx, cfg, runner, log); err != nil {
+		return fail(stderr, "serve", err)
+	}
+	// The serve lock is taken before any other lock (docs/design/mvp.md
+	// § 4.5) and released last, after the pool closes.
+	lock, err := acquireServeLock(ctx, cfg, log)
+	if err != nil {
+		return fail(stderr, "serve", err)
+	}
+	startupCleanup = func() { closeAll(); lock.release(ctx) }
+	if err := checkDimensions(ctx, cfg, pool); err != nil {
+		return fail(stderr, "serve", err)
+	}
+	if err := markOtherModelStale(ctx, cfg, pool, log); err != nil {
 		return fail(stderr, "serve", err)
 	}
 	h, err := httpserver.NewHandler(httpserver.Options{
@@ -147,6 +163,10 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, "serve", err)
 	}
+	// The worker starts after the startup checks and before the listener
+	// (docs/design/mvp.md § 6.3); a failed listen stops it again.
+	stopWorker := startBackfill(ctx, cfg, pool, log)
+	startupCleanup = func() { stopWorker(); closeAll(); lock.release(ctx) }
 	ln, err := listen("tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fail(stderr, "serve", fmt.Errorf("cannot listen on %s (%s): %w", cfg.HTTPAddr, config.EnvHTTPAddr, err))
@@ -158,10 +178,19 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	// Restore the default signal behavior once the first signal arrives, so
 	// a second one kills the process during the drain and the pool close.
 	context.AfterFunc(sigCtx, stop)
-	stopWorker := startBackfill(ctx, cfg, pool, log)
+	// A lost serve lock shuts the server down like a signal.
+	serveCtx, shutdown := context.WithCancel(sigCtx)
+	defer shutdown()
+	go func() {
+		select {
+		case <-lock.Lost():
+			shutdown()
+		case <-serveCtx.Done():
+		}
+	}()
 	log.InfoContext(ctx, "serving MCP over streamable HTTP", slog.String("addr", ln.Addr().String()))
 	listening(ln.Addr())
-	err = httpserver.Serve(sigCtx, ln, h, shutdownTimeout)
+	err = httpserver.Serve(serveCtx, ln, h, shutdownTimeout)
 	drained := err == nil
 	switch {
 	case drained:
@@ -176,7 +205,11 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	// that missed its stop timeout may still hold a connection, like an
 	// abandoned request, so the close is bounded then too.
 	closePool(ctx, closeAll, drained && workerStopped, log)
+	lock.release(ctx)
 	if err != nil {
+		return fail(stderr, "serve", err)
+	}
+	if err := lock.Err(); err != nil {
 		return fail(stderr, "serve", err)
 	}
 	return exitOK
@@ -304,21 +337,6 @@ func formatStatus(st migrations.Status) string {
 	}
 }
 
-func reembed(args []string, lookup env, stderr io.Writer) int {
-	fs := newFlagSet("reembed", stderr)
-	dims := fs.Int("dims", 0, fmt.Sprintf("change the vector column to `N` dimensions (1 to %d) before re-embedding", config.MaxEmbeddingDimensions))
-	if code, ok := parseFlags(fs, args, 0); !ok {
-		return code
-	}
-	if isSet(fs, "dims") && (*dims < 1 || *dims > config.MaxEmbeddingDimensions) {
-		return usageError(stderr, "reembed: --dims must be from 1 to %d, got %d", config.MaxEmbeddingDimensions, *dims)
-	}
-	if _, _, ok := setup(config.ScopeFull, lookup, stderr); !ok {
-		return exitError
-	}
-	return notImplemented(stderr, "reembed")
-}
-
 // reindex rebuilds the search projection (docs/design/mvp.md § 4.6) on a
 // dedicated connection that holds the serve key exclusively until it exits.
 // It logs one summary line.
@@ -331,7 +349,7 @@ func reindex(args []string, lookup env, stderr io.Writer) int {
 		return exitError
 	}
 	ctx := context.Background()
-	conn, err := openConn(ctx, cfg)
+	conn, err := openConn(ctx, cfg, "papercuts-mcp reindex")
 	if err != nil {
 		return fail(stderr, "reindex", err)
 	}

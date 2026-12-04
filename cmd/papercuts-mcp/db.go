@@ -55,13 +55,16 @@ func openPool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
 }
 
 // openConn opens a dedicated connection, outside any pool, for a command
-// that holds a session advisory lock (docs/design/mvp.md § 6.4). Its error
-// names the connection failure and never contains the password.
-func openConn(ctx context.Context, cfg *config.Config) (*pgx.Conn, error) {
+// that holds a session advisory lock (docs/design/mvp.md § 6.4). appName is
+// its application_name, so pg_stat_activity shows which backend holds the
+// lock. Its error names the connection failure and never contains the
+// password.
+func openConn(ctx context.Context, cfg *config.Config, appName string) (*pgx.Conn, error) {
 	ccfg, err := pgx.ParseConfig(cfg.DatabaseURL.Reveal())
 	if err != nil {
 		return nil, parseError(cfg)
 	}
+	ccfg.RuntimeParams["application_name"] = appName
 	cctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 	conn, err := pgx.ConnectConfig(cctx, ccfg)
