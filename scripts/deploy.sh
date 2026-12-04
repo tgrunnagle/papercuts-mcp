@@ -93,19 +93,23 @@ compose() {
 	MSYS_NO_PATHCONV=1 docker compose -p "$project" -f "$compose_file" "$@"
 }
 
+# print_logs prints the logs of the given services, or of every service when
+# none is given, to stderr.
 print_logs() {
-	printf '\n--- papercuts logs (%s) ---\n' "$project" >&2
-	compose logs --no-color papercuts >&2 || true
-	printf -- '--- end of papercuts logs ---\n\n' >&2
+	local what=${*:-all services}
+	printf '\n--- %s logs (%s) ---\n' "$what" "$project" >&2
+	compose logs --no-color "$@" >&2 || true
+	printf -- '--- end of %s logs ---\n\n' "$what" >&2
 }
 
 # up builds the image, (re)starts the instance, and waits for /readyz. It sets
-# url on success. On failure it prints the server logs, leaves the instance up
+# url on success. On failure it prints the logs, leaves the instance up
 # for inspection, and returns 1.
 up() {
 	printf 'Deploying instance %s (compose project %s)\n' "$instance" "$project"
 	if ! compose up -d --build --force-recreate; then
 		err "docker compose up failed for $project"
+		# Postgres may be what failed, before the server container started.
 		print_logs
 		return 1
 	fi
@@ -114,7 +118,7 @@ up() {
 	while :; do
 		if [ -z "$(compose ps -q --status running papercuts)" ]; then
 			err "the papercuts container of $project is not running"
-			print_logs
+			print_logs papercuts
 			return 1
 		fi
 		if [ -z "$addr" ]; then
@@ -125,7 +129,7 @@ up() {
 		fi
 		if [ "$SECONDS" -ge "$deadline" ]; then
 			err "timed out after ${ready_timeout}s waiting for GET /readyz to return 200${addr:+ at http://$addr}"
-			print_logs
+			print_logs papercuts
 			return 1
 		fi
 		sleep 1
@@ -147,7 +151,7 @@ e2e() {
 	if [ "$status" -eq 0 ]; then
 		PAPERCUTS_E2E_URL=$url go test -count=1 -tags e2e ./test/e2e/... || status=$?
 		if [ "$status" -ne 0 ]; then
-			print_logs
+			print_logs papercuts
 		fi
 	fi
 	if [ "${KEEP:-}" = 1 ]; then
