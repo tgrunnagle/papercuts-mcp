@@ -32,19 +32,18 @@ func (s *Store) LockDuplicateCheck(ctx context.Context, tx pgx.Tx) error {
 // $4 the new report's vector as a pgvector literal (NULL when it has none),
 // and $5 the model that made it.
 //
-// The full-text query ORs the new title's lexemes, stop words removed. Each
-// lexeme is written as a quoted tsquery operand, with its backslashes and
-// quotes escaped, so no lexeme can be read as tsquery syntax. A title with
-// no lexeme left gives a NULL query, which ranks every candidate 0.
+// The full-text query ORs every lexeme of the new title. Each lexeme is
+// written as a quoted tsquery operand, with its backslashes and quotes
+// escaped, so no lexeme can be read as tsquery syntax. A title with no
+// lexeme gives a NULL query, which ranks every candidate 0. The stop words
+// are removed only from content, the lexemes the shared-lexeme count
+// compares.
 const scoreDuplicatesSQL = `
 	WITH title_lexemes AS MATERIALIZED (
-	  SELECT ARRAY(
-	    SELECT l FROM unnest(tsvector_to_array(to_tsvector('simple', $1::text))) AS l
-	    WHERE l <> ALL ($2::text[])
-	  ) AS lexemes
+	  SELECT tsvector_to_array(to_tsvector('simple', $1::text)) AS lexemes
 	),
 	title_query AS MATERIALIZED (
-	  SELECT lexemes,
+	  SELECT ARRAY(SELECT l FROM unnest(lexemes) AS l WHERE l <> ALL ($2::text[])) AS content,
 	         (SELECT string_agg('''' || replace(replace(l, '\', '\\'), '''', '''''') || '''', ' | ')
 	          FROM unnest(lexemes) AS l)::tsquery AS q
 	  FROM title_lexemes
@@ -77,7 +76,7 @@ const scoreDuplicatesSQL = `
 	       cardinality(ARRAY(
 	         SELECT unnest(tsvector_to_array(c.search_tsv))
 	         INTERSECT
-	         SELECT unnest(t.lexemes)))
+	         SELECT unnest(t.content)))
 	FROM pools c CROSS JOIN title_query t`
 
 // ScoreDuplicates scores every papercut of the duplicate check's two pools
@@ -92,9 +91,9 @@ const scoreDuplicatesSQL = `
 // The vector score is the cosine similarity to q.Embedding, present only
 // when q has a vector and the candidate has one from q.EmbeddingModel. The
 // trigram score is similarity() of the whole titles. The full-text score is
-// ts_rank_cd of the candidate's search_tsv against q.Title's lexemes, with
-// q.StopWords removed, combined with OR; SharedLexemes counts those lexemes
-// that the search_tsv holds. tx should come from WriteTx, after
+// ts_rank_cd of the candidate's search_tsv against q.Title's lexemes
+// combined with OR; SharedLexemes counts the lexemes of q.Title, q.StopWords
+// removed, that the search_tsv holds. tx should come from WriteTx, after
 // LockDuplicateCheck.
 func (s *Store) ScoreDuplicates(ctx context.Context, tx pgx.Tx, q papercuts.DedupQuery) ([]papercuts.DedupScore, error) {
 	var vector *string

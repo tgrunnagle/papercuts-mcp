@@ -100,8 +100,8 @@ func TestScoreDuplicatePools(t *testing.T) {
 }
 
 // TestScoreDuplicateSignals: trigram is whole-title similarity, full-text
-// ranks the title's lexemes ORed with stop words removed, and shared
-// lexemes counts only non-stop lexemes.
+// ranks every title lexeme ORed, and shared lexemes counts only non-stop
+// lexemes.
 func TestScoreDuplicateSignals(t *testing.T) {
 	s, _ := newStore(t)
 	id := create(t, s, "go test hangs when Docker is not running", nil).Papercut.ID
@@ -119,10 +119,11 @@ func TestScoreDuplicateSignals(t *testing.T) {
 		t.Errorf("unrelated candidate scores %+v, want no full-text match", o)
 	}
 
-	// Stop words alone share nothing and rank nothing.
+	// Stop words rank (the issue ORs every title lexeme) but share
+	// nothing toward the floor.
 	got = scoreAll(t, s, papercuts.DedupQuery{Title: "when is it not the"})
-	if c := got[id]; c.FullText != 0 || c.SharedLexemes != 0 {
-		t.Errorf("stop-word title scores %+v, want no full-text match", c)
+	if c := got[id]; c.FullText <= 0 || c.SharedLexemes != 0 {
+		t.Errorf("stop-word title scores %+v, want a full-text rank and no shared lexemes", c)
 	}
 	identical := scoreAll(t, s, papercuts.DedupQuery{Title: "go test hangs when Docker is not running"})
 	if tg := identical[id].Trigram; tg != 1 {

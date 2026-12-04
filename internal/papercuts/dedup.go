@@ -83,7 +83,7 @@ type DedupScore struct {
 	// title.
 	Trigram float64
 	// FullText is ts_rank_cd of the candidate's search_tsv against the new
-	// title's lexemes, stop words removed, combined with OR.
+	// title's lexemes combined with OR.
 	FullText float64
 	// SharedLexemes is how many of the new title's lexemes, stop words
 	// removed, the candidate's search_tsv holds.

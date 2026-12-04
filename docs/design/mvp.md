@@ -913,10 +913,10 @@ The check uses three signals. Each is computed only from the new report's text:
 - **Vector:** cosine similarity between the embedding of the new report (title, description, and
   workaround, as in §6.2) and each candidate's embedding.
 - **Trigram:** `similarity(title, $new_title)`, whole title against whole title.
-- **Full-text:** the new report's **title** lexemes, with the stop words below removed, combined with
-  OR (not AND, which would require a candidate to contain every word), ranked by `ts_rank_cd` against
-  the candidate's `search_tsv`. Each lexeme is a quoted operand, so no title text is read as tsquery
-  syntax.
+- **Full-text:** the new report's **title** lexemes combined with OR (not AND, which would require a
+  candidate to contain every word), ranked by `ts_rank_cd` against the candidate's `search_tsv`.
+  Each lexeme is a quoted operand, so no title text is read as tsquery syntax. The stop words below
+  apply only to the floor.
 
 A candidate matches if any of these holds:
 
