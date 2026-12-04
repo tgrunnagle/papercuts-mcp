@@ -82,6 +82,13 @@ func TestRequestLogOnePerRequest(t *testing.T) {
 		want{method: "tools/call", tool: "echo", err: "invalid_arguments"})
 	send(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"missing"}}`,
 		want{method: "tools/call", tool: "missing", err: "invalid_params"})
+	long := strings.Repeat("x", 500)
+	send(`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"`+long+`"}}`,
+		want{method: "tools/call", tool: long[:maxNameLen], err: "invalid_params"})
+	send(`{"jsonrpc":"2.0","id":7,"method":"`+long+`"}`,
+		want{method: long[:maxNameLen], err: "invalid_request"})
+	send(` [{"jsonrpc":"2.0","id":8,"method":"tools/list"},{"jsonrpc":"2.0","id":9,"method":"tools/list"}]`,
+		want{err: "batch_not_supported"})
 
 	req, _ := http.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(legacyInitialize))
 	req.Header.Set("Origin", "https://evil.example")
@@ -183,6 +190,20 @@ func TestRequestLogOmitsArguments(t *testing.T) {
 		gotErr, _ := l["error"].(string)
 		if l["method"] != w.method || name != w.name || gotErr != w.err {
 			t.Errorf("line %d = %v; want method %q, name %q, error %q", i, l, w.method, w.name, w.err)
+		}
+	}
+}
+
+func TestBoundName(t *testing.T) {
+	ascii := strings.Repeat("a", maxNameLen)
+	for in, want := range map[string]string{
+		"tools/call":                     "tools/call",
+		ascii:                            ascii,
+		ascii + "b":                      ascii,
+		ascii[:maxNameLen-1] + "é" + "z": ascii[:maxNameLen-1], // é would straddle the limit
+	} {
+		if got := boundName(in); got != want {
+			t.Errorf("boundName(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -885,7 +885,10 @@ calibrated by the search integration tests (§11).
 
 - `POST /mcp`, served by the SDK's `StreamableHTTPHandler` with `Stateless: true`. `GET` and
   `DELETE /mcp` return 405, from the mux itself, so the endpoint stays POST-only whatever the SDK
-  version answers. No response sets `Mcp-Session-Id`.
+  version answers. No response sets `Mcp-Session-Id`. A JSON-RPC batch gets a 400 before it
+  reaches the SDK: protocol 2025-06-18 removed batching, and the request log describes one message
+  per request. An MCP handler's context is cancelled when its HTTP request ends early (the client
+  disconnects, or the shutdown drain times out).
 - **Origin validation.** Requests to `/mcp` with an `Origin` header not in
   `PAPERCUTS_ALLOWED_ORIGINS` (default: `http://localhost:*`, `http://127.0.0.1:*`) get a 403 and
   never reach the MCP handler. This defends against DNS rebinding, which the MCP spec requires for
@@ -906,8 +909,10 @@ calibrated by the search integration tests (§11).
   request failed. Tool and prompt arguments are **not** logged, and the request body is never
   re-read: the SDK's request-summary hook and a receiving middleware supply the fields. `error` is
   a class, never a message (for example `invalid_arguments`, `invalid_params`, `parse_error`,
-  `tool_error`, `forbidden_origin`), because SDK schema-validation and JSON-decode messages can
-  quote the offending value and this logging runs before the service redacts anything.
+  `tool_error`, `forbidden_origin`, `batch_not_supported`), because SDK schema-validation and
+  JSON-decode messages can quote the offending value and this logging runs before the service
+  redacts anything. `method`, `tool`, and `prompt` are client-chosen even when unknown, so each is
+  cut to 64 bytes.
   `/healthz` and `/readyz` requests log at debug only, because the Docker `HEALTHCHECK` polls
   `/healthz` continuously.
 

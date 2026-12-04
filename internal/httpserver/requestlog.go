@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -17,10 +18,14 @@ import (
 // request: method, tool or prompt name, HTTP status, duration, and an error
 // class when the request failed. It never reads the request body or the
 // arguments. The fields come from the SDK: OnRequestSummary gives the method
-// of every decoded message, and a receiving middleware gives the tool or
-// prompt name and the outcome of every dispatched one. Error messages are
-// never logged: SDK decode and schema-validation messages can quote the
-// offending value, and this runs before the service redacts anything.
+// of a decoded message, and a receiving middleware gives the tool or prompt
+// name and the outcome of a dispatched one. A request carries exactly one
+// message, because refuseBatches turns JSON-RPC batches away before the SDK
+// (the SDK skips OnRequestSummary for batches). Error messages are never
+// logged: SDK decode and schema-validation messages can quote the offending
+// value, and this runs before the service redacts anything. Method, tool, and
+// prompt names are client-chosen, even for unknown ones, so they are cut to
+// maxNameLen bytes.
 
 // requestRecord collects one /mcp request's log fields. The SDK can fill it
 // from its own goroutines, hence the mutex.
@@ -34,6 +39,22 @@ type requestRecord struct {
 }
 
 type recordKey struct{}
+
+// maxNameLen bounds the method, tool, and prompt names logged.
+const maxNameLen = 64
+
+// boundName cuts s to at most maxNameLen bytes, at a UTF-8 character
+// boundary.
+func boundName(s string) string {
+	if len(s) <= maxNameLen {
+		return s
+	}
+	i := maxNameLen
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
 
 func recordFrom(ctx context.Context) *requestRecord {
 	rec, _ := ctx.Value(recordKey{}).(*requestRecord)
@@ -59,7 +80,7 @@ func summarize(ctx context.Context, s mcp.StreamableHTTPRequestSummary) {
 		rec.mu.Lock()
 		rec.summarized = true
 		if rec.method == "" {
-			rec.method = s.Method
+			rec.method = boundName(s.Method)
 		}
 		rec.mu.Unlock()
 	}
@@ -88,13 +109,13 @@ func recordOutcome(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		rec.mu.Lock()
 		if rec.method == "" {
-			rec.method = method
+			rec.method = boundName(method)
 		}
 		if rec.tool == "" {
-			rec.tool = tool
+			rec.tool = boundName(tool)
 		}
 		if rec.prompt == "" {
-			rec.prompt = prompt
+			rec.prompt = boundName(prompt)
 		}
 		if c := errorClass(res, err); c != "" && rec.errClass == "" {
 			rec.errClass = c

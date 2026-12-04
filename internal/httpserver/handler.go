@@ -1,9 +1,11 @@
 package httpserver
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -37,7 +39,8 @@ type Options struct {
 //     mode, behind the request log and the origin check. Other methods get
 //     405 from the mux, whatever the SDK would answer, because letting
 //     requests without an Origin header through is safe only on a POST-only
-//     endpoint. An MCP handler's context is cancelled when its HTTP
+//     endpoint. JSON-RPC batches get 400 before the SDK sees them. An MCP
+//     handler's context is cancelled when its HTTP
 //     request's is: when the client disconnects or Serve's drain times out.
 //   - GET /healthz: 200 while the process serves.
 //   - GET /readyz: 200 when the database answers a ping and the migrations
@@ -63,10 +66,42 @@ func NewHandler(o Options) (http.Handler, error) {
 	})
 
 	mux := http.NewServeMux()
-	mux.Handle("POST /mcp", logMCP(o.Logger, checkOrigin(policy, withRequestContext(mcpHandler))))
+	mux.Handle("POST /mcp", logMCP(o.Logger, checkOrigin(policy, refuseBatches(withRequestContext(mcpHandler)))))
 	mux.Handle("GET /healthz", logHealth(o.Logger, http.HandlerFunc(healthz)))
 	mux.Handle("GET /readyz", logHealth(o.Logger, readyz(o.Ping, o.Migrations)))
 	return mux, nil
+}
+
+// refuseBatches answers a JSON-RPC batch (a body whose first non-whitespace
+// byte is '[') with 400. Protocol 2025-06-18 and later have no batches, but
+// the SDK still dispatches one sent without an Mcp-Protocol-Version header,
+// and the request log describes one message per request. It reads only the
+// leading whitespace and the first byte; the SDK reads the rest.
+func refuseBatches(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		br := bufio.NewReader(r.Body)
+		for {
+			b, err := br.ReadByte()
+			if err != nil {
+				break // empty or unreadable: the SDK reports it
+			}
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+				continue
+			}
+			_ = br.UnreadByte()
+			if b == '[' {
+				markError(r.Context(), "batch_not_supported")
+				writeText(w, http.StatusBadRequest, "JSON-RPC batches are not supported")
+				return
+			}
+			break
+		}
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{br, r.Body}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func healthz(w http.ResponseWriter, _ *http.Request) {

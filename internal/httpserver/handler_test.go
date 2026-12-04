@@ -217,3 +217,22 @@ func TestReadyzStates(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchRefused(t *testing.T) {
+	base := newTestServer(t, stubServer(), slog.New(slog.DiscardHandler))
+	for _, body := range []string{
+		`[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]`,
+		" \r\n\t[" + `{"jsonrpc":"2.0","id":1,"method":"tools/list"}]`,
+	} {
+		resp := post(t, base, body)
+		got := drain(t, resp)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(got, "batches are not supported") {
+			t.Errorf("batch %q: status %d, body %q; want 400 refusing the batch", body, resp.StatusCode, got)
+		}
+	}
+	// Leading whitespace before a single message is still served.
+	resp := post(t, base, "\n  "+`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if got := drain(t, resp); resp.StatusCode != http.StatusOK || !strings.Contains(got, `"tools"`) {
+		t.Errorf("single message after whitespace: status %d, body %q; want served", resp.StatusCode, got)
+	}
+}

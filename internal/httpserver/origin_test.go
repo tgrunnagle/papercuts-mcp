@@ -15,18 +15,43 @@ var defaultOrigins = []string{"http://localhost:*", "http://127.0.0.1:*"}
 // handler ran.
 func originStatus(t *testing.T, allowed []string, origin string) (status int, invoked bool) {
 	t.Helper()
+	var values []string
+	if origin != "" {
+		values = []string{origin}
+	}
+	return originHeaders(t, allowed, values)
+}
+
+// originHeaders is originStatus with one Origin header per value; nil sends
+// none, and []string{""} sends one that is empty.
+func originHeaders(t *testing.T, allowed, values []string) (status int, invoked bool) {
+	t.Helper()
 	p, err := newOriginPolicy(allowed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := checkOrigin(p, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { invoked = true }))
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}"))
-	if origin != "" {
-		req.Header.Set("Origin", origin)
+	for _, v := range values {
+		req.Header.Add("Origin", v)
 	}
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 	return rr.Code, invoked
+}
+
+func TestOriginMalformedHeaders(t *testing.T) {
+	for _, values := range [][]string{
+		{""},
+		{"http://localhost:5173", "http://localhost:5173"},
+		{"http://localhost:5173", "https://evil.example"},
+		{"https://evil.example", "http://localhost:5173"},
+		{"", "http://localhost:5173"},
+	} {
+		if status, invoked := originHeaders(t, defaultOrigins, values); status != http.StatusForbidden || invoked {
+			t.Errorf("Origin headers %q: status %d, handler invoked %v; want 403 and not invoked", values, status, invoked)
+		}
+	}
 }
 
 func TestOriginAllowedDefaults(t *testing.T) {
