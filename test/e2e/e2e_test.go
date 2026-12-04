@@ -171,13 +171,16 @@ func TestWriteTools(t *testing.T) {
 		}
 		return out
 	}
-	// A title unique to this run, so a kept instance can run the test again.
 	report := map[string]any{
 		"title":       "e2e write tools " + time.Now().UTC().Format(time.RFC3339Nano),
 		"description": "reported by the e2e suite",
 	}
 
-	first := callOK("papercuts_report", report)
+	// confirm_new creates the first report even when the instance is kept
+	// from an earlier run, whose papercut it would otherwise match.
+	first := callOK("papercuts_report", map[string]any{
+		"title": report["title"], "description": report["description"], "confirm_new": true,
+	})
 	papercut, _ := first["papercut"].(map[string]any)
 	if first["status"] != "created" || papercut == nil {
 		t.Fatalf("first report = %v, want created", first)
@@ -189,8 +192,14 @@ func TestWriteTools(t *testing.T) {
 	if repeat["status"] != "possible_duplicates" || len(cands) == 0 {
 		t.Fatalf("repeat report = %v, want possible_duplicates", repeat)
 	}
-	if c, _ := cands[0].(map[string]any); c["id"] != id || c["match_kind"] != "duplicate" {
-		t.Fatalf("first candidate = %v, want papercut %v as a duplicate", cands[0], id)
+	found := false
+	for _, c := range cands {
+		if c, _ := c.(map[string]any); c["id"] == id && c["match_kind"] == "duplicate" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("candidates = %v, want papercut %v as a duplicate", cands, id)
 	}
 
 	occ := callOK("papercuts_record_occurrence", map[string]any{"id": id})
