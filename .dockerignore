@@ -1,0 +1,13 @@
+# The build context is the repository root, and deploy/Dockerfile needs only
+# the Go sources. Everything else is left out: .git, bin/, worktrees/ (other
+# checkouts nested under the main one), .spec-issue/, .dev-workflow/,
+# deploy/.env, and every other .env file.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+
+# Re-exclude secrets that could sit under the allowed directories.
+**/.env
+**/.env.*
