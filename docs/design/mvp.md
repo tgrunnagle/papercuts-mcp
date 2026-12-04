@@ -140,7 +140,10 @@ CLAUDE.md                 imports AGENTS.md for Claude Code
   `migrate up`, and `reembed` validate all of them. A configuration error prints one line per
   invalid variable on stderr and exits 1.
 - Graceful shutdown on SIGINT/SIGTERM: stop accepting connections, drain in-flight requests
-  (15 s timeout), stop the worker, close the pool.
+  (15 s timeout), stop the worker, close the pool. A second signal during shutdown kills the
+  process at once. If requests are still running when the drain times out, `serve` cancels their
+  contexts (MCP tool handlers included), closes their connections, waits at most 5 s for the pool
+  to close, and exits 1, because it abandoned requests. A complete drain exits 0.
 
 ---
 
@@ -880,20 +883,43 @@ calibrated by the search integration tests (§11).
 
 ### 8.1 Transport
 
-- `POST /mcp` (and `GET`/`DELETE` as the spec requires; in stateless mode these return 405), served
-  by the SDK's `StreamableHTTPHandler` with `Stateless: true`.
-- **Origin validation.** Requests with an `Origin` header not in `PAPERCUTS_ALLOWED_ORIGINS`
-  (default: `http://localhost:*`, `http://127.0.0.1:*`) get a 403. This defends against DNS
-  rebinding, which the MCP spec requires for local servers. Requests without an `Origin` header
-  (CLI clients) are allowed.
+- `POST /mcp`, served by the SDK's `StreamableHTTPHandler` with `Stateless: true`. `GET` and
+  `DELETE /mcp` return 405, from the mux itself, so the endpoint stays POST-only whatever the SDK
+  version answers. No response sets `Mcp-Session-Id`. A JSON-RPC batch gets a 400 before it
+  reaches the SDK: protocol 2025-06-18 removed batching, and the request log describes one message
+  per request. An MCP handler's context is cancelled when its HTTP request ends early (the client
+  disconnects, or the shutdown drain times out).
+- **Origin validation.** Requests to `/mcp` with an `Origin` header not in
+  `PAPERCUTS_ALLOWED_ORIGINS` (default: `http://localhost:*`, `http://127.0.0.1:*`) get a 403 and
+  never reach the MCP handler. This defends against DNS rebinding, which the MCP spec requires for
+  local servers. Requests without an `Origin` header (CLI clients) are allowed; that is safe only
+  because `/mcp` is POST-only. Matching is exact on scheme and host (case-insensitive). An entry
+  without a port matches the origin without one and the origin with the scheme's default port (443
+  for `https`, 80 for `http`), because browsers omit a default port. `*` is accepted only as the
+  whole port, and then matches any port or none; no other wildcard form exists. `Origin: null` is
+  refused.
 - `GET /healthz` (process alive) and `GET /readyz` (DB ping succeeds and migrations are current).
   Migrations are **current** when no embedded migration is pending and the database is not ahead
   of the binary (it has no applied version the binary does not embed). The migration runner's
-  `Current` check answers this without applying anything or taking the migration lock.
-- Structured request logging with `log/slog`: method, tool name, duration, and error. Tool arguments
-  are **not** logged.
+  `Current` check answers this without applying anything or taking the migration lock. A 503 from
+  `/readyz` has a body naming the cause (the failed ping, or the pending or unknown migration
+  versions) without quoting the database error.
+- Structured request logging with `log/slog`: one info line per MCP request with `method`,
+  `status`, `duration`, `tool` for `tools/call` (`prompt` for `prompts/get`), and `error` when the
+  request failed. Tool and prompt arguments are **not** logged, and the request body is never
+  re-read: the SDK's request-summary hook and a receiving middleware supply the fields. `error` is
+  a class, never a message (for example `invalid_arguments`, `invalid_params`, `parse_error`,
+  `tool_error`, `forbidden_origin`, `batch_not_supported`), because SDK schema-validation and
+  JSON-decode messages can quote the offending value and this logging runs before the service
+  redacts anything. `method`, `tool`, and `prompt` are client-chosen even when unknown, so each is
+  cut to 64 bytes.
+  `/healthz` and `/readyz` requests log at debug only, because the Docker `HEALTHCHECK` polls
+  `/healthz` continuously.
 
-### 8.2 Server instructions (returned at initialize)
+### 8.2 Server instructions (returned in the handshake)
+
+Clients on protocol 2026-07-28 or later (the go-sdk client from v1.9.0) receive the instructions
+through `server/discover`; legacy clients receive them through `initialize`.
 
 > Known gotchas, workarounds, known issues, and flaky tools for this workflow ("papercuts").
 > Before non-trivial work, call `papercuts_search` with your context (e.g. `repo_name`) to learn
@@ -902,7 +928,7 @@ calibrated by the search integration tests (§11).
 > secrets. For detailed guidance use the `papercuts-*` skills or prompts.
 
 Constraints: the text has a budget of **2,000 characters**, well under the 4,096 at which Claude
-Code truncates server instructions (a unit test enforces the budget; see work item 4.5 in §12). It
+Code truncates server instructions (a unit test enforces the budget; see work item 4.1 in §12). It
 also leads with the words agents and tool search are likely to match on ("gotcha", "workaround",
 "known issue", "flaky"), because tool search loads only tool names and server instructions up front.
 Keep the tool count at six `papercuts_`-prefixed tools with typed schemas rather than one tool with
@@ -1285,9 +1311,13 @@ Items 1.4 and 1.7 landed together as one issue (#13) as pure packages (`internal
   fixture corpus test of the thresholds, with results recorded in the PR.
 
 ### Epic 4 — MCP server
-- **4.1 HTTP server and transport.** ← 0.3. AC: stateless streamable HTTP at `/mcp`; origin
-  middleware with tests; `/healthz` and `/readyz` (which reports pending migrations through the
-  runner's `Current` check, §8.1); request logging without arguments; graceful shutdown.
+Items 4.1 and 4.5 landed together as one issue (#21).
+
+- **4.1 HTTP server, transport, and server instructions.** ← 0.3, 1.1. AC: stateless streamable
+  HTTP at `/mcp`; origin middleware with tests; `/healthz` and `/readyz` (which reports pending
+  migrations through the runner's `Current` check, §8.1); request logging without arguments;
+  graceful shutdown; the §8.2 instructions returned on both the `server/discover` and the legacy
+  `initialize` paths, with a unit test holding them to the 2,000-character budget.
 - **4.2 Read tools: `papercuts_search` and `papercuts_get`.** ← 3.3, 4.1. AC: §8.3 schemas and
   annotations; summaries with `workaround_truncated` and without full contexts; on `get`, the
   `addendum_limit` caps (200 with one id, 50 with several, `isError` above), the `addendum_kinds`
@@ -1301,8 +1331,7 @@ Items 1.4 and 1.7 landed together as one issue (#13) as pure packages (`internal
   semantics for `context_patch`, with validation on the merged document; `redacted` in responses;
   `destructiveHint: true`; E2E lifecycle test (resolve, repeat the resolve as a no-op, reactivate
   and check the `state_change` addendums, mark a duplicate of a fixed papercut).
-- **4.5 Server instructions.** ← 4.1. AC: §8.2 text returned at initialize; a unit test asserts it
-  stays within the §8.2 budget of 2,000 characters.
+- **4.5 Server instructions.** Shipped with 4.1 (#21).
 
 ### Epic 5 — Skills
 - **5.0 Spike: Skills extension support in the Go SDK.** ← none. AC: a short write-up of whether

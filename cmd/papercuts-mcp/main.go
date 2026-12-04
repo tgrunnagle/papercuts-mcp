@@ -8,10 +8,18 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/config"
 	"github.com/tgrunnagle/papercuts-mcp/internal/httpserver"
+	"github.com/tgrunnagle/papercuts-mcp/internal/mcpserver"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store/migrations"
 )
@@ -74,6 +82,31 @@ func run(args []string, lookup env, stdout, stderr io.Writer) int {
 	}
 }
 
+// Test seams for serve.
+var (
+	// shutdownTimeout is how long serve drains in-flight requests after a
+	// shutdown signal (docs/design/mvp.md § 3.2).
+	shutdownTimeout = 15 * time.Second
+	// poolCloseTimeout bounds the pool close after a drain that timed out,
+	// when abandoned requests may still hold connections.
+	poolCloseTimeout = 5 * time.Second
+	// shutdownSignal returns a context that is done on SIGINT or SIGTERM.
+	shutdownSignal = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	}
+	// newMCPServer builds the MCP server /mcp serves, given the pool its
+	// handlers may use.
+	newMCPServer = func(version string, _ *pgxpool.Pool) *mcp.Server { return mcpserver.New(version) }
+	// listen opens the listener serve serves on.
+	listen = net.Listen
+	// listening is told the address serve listens on.
+	listening = func(net.Addr) {}
+)
+
+// serve runs the server. Startup and shutdown are plain ordered calls: open
+// the pool, migrate, listen, serve until a signal; then drain and close the
+// pool. New steps are added to these sequences as plain calls; there is no
+// hook registry.
 func serve(args []string, lookup env, stderr io.Writer) int {
 	if code, ok := parseFlags(newFlagSet("serve", stderr), args, 0); !ok {
 		return code
@@ -86,15 +119,79 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if n, ok := httpserver.BindNotice(cfg.HTTPAddr, cfg.PublishHost); ok {
 		log.Log(ctx, n.Level, n.Message, slog.String("addr", cfg.HTTPAddr))
 	}
-	_, runner, closeAll, err := openRunner(ctx, cfg, migrations.Options{EmbeddingDimensions: cfg.Embedding.Dimensions})
+	pool, runner, closeAll, err := openRunner(ctx, cfg, migrations.Options{EmbeddingDimensions: cfg.Embedding.Dimensions})
 	if err != nil {
 		return fail(stderr, "serve", err)
 	}
-	defer closeAll()
+	// Until the server runs, a failed startup step closes the pool here; once
+	// it runs, closePool closes it after the drain.
+	startupCleanup := closeAll
+	defer func() {
+		if startupCleanup != nil {
+			startupCleanup()
+		}
+	}()
 	if err := migrateOnStartup(ctx, cfg, runner, log); err != nil {
 		return fail(stderr, "serve", err)
 	}
-	return notImplemented(stderr, "serve")
+	h, err := httpserver.NewHandler(httpserver.Options{
+		MCP:            newMCPServer(version, pool),
+		AllowedOrigins: cfg.AllowedOrigins,
+		Logger:         log,
+		Ping:           pool.Ping,
+		Migrations:     runner.State,
+	})
+	if err != nil {
+		return fail(stderr, "serve", err)
+	}
+	ln, err := listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		return fail(stderr, "serve", fmt.Errorf("cannot listen on %s (%s): %w", cfg.HTTPAddr, config.EnvHTTPAddr, err))
+	}
+	startupCleanup = nil
+
+	sigCtx, stop := shutdownSignal(ctx)
+	defer stop()
+	// Restore the default signal behavior once the first signal arrives, so
+	// a second one kills the process during the drain and the pool close.
+	context.AfterFunc(sigCtx, stop)
+	log.InfoContext(ctx, "serving MCP over streamable HTTP", slog.String("addr", ln.Addr().String()))
+	listening(ln.Addr())
+	err = httpserver.Serve(sigCtx, ln, h, shutdownTimeout)
+	drained := err == nil
+	switch {
+	case drained:
+		log.InfoContext(ctx, "HTTP server drained")
+	case errors.Is(err, httpserver.ErrDrainTimeout):
+		log.WarnContext(ctx, "HTTP server stopped with requests still in flight", slog.Duration("timeout", shutdownTimeout))
+	default:
+		log.ErrorContext(ctx, "HTTP server failed")
+	}
+	// The pool closes last, after every step that may still use it.
+	closePool(ctx, closeAll, drained, log)
+	if err != nil {
+		return fail(stderr, "serve", err)
+	}
+	return exitOK
+}
+
+// closePool closes the pool. After an incomplete drain, an abandoned request
+// may still hold a connection, which would block the close, so it waits at
+// most poolCloseTimeout.
+func closePool(ctx context.Context, closeAll closer, drained bool, log *slog.Logger) {
+	if drained {
+		closeAll()
+		log.InfoContext(ctx, "database pool closed")
+		return
+	}
+	done := make(chan struct{})
+	go func() { closeAll(); close(done) }()
+	select {
+	case <-done:
+		log.InfoContext(ctx, "database pool closed")
+	case <-time.After(poolCloseTimeout):
+		log.WarnContext(ctx, "database pool did not close in time; exiting anyway", slog.Duration("timeout", poolCloseTimeout))
+	}
 }
 
 func migrate(args []string, lookup env, stdout, stderr io.Writer) int {
