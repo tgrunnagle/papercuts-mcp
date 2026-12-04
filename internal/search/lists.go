@@ -40,11 +40,11 @@ var limitClause = " LIMIT " + strconv.Itoa(ListLimit)
 
 // FullText returns the ids of the papercuts whose search_tsv matches query,
 // ranked by ts_rank_cd (docs/design/mvp.md § 7.1 item 1). The query is read
-// by websearch_to_tsquery with the simple configuration (§ 2 D11). A query
-// with no lexemes, such as "!!!", matches nothing.
+// by websearch_to_tsquery with the simple configuration (§ 2 D11), after
+// StripNegation. A query with no lexemes, such as "!!!", matches nothing.
 func (l *Lists) FullText(ctx context.Context, query string, f Filter) ([]int64, error) {
 	var a args
-	q := a.add(query)
+	q := a.add(StripNegation(query))
 	where, err := f.where(&a)
 	if err != nil {
 		return nil, err
