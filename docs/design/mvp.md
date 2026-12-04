@@ -741,8 +741,8 @@ suggests `EMBEDDING_REQUEST_DIMENSIONS` for models that can shorten their output
     rebuildable: after the next `up`, the backfill worker re-embeds every row.
   - A later `up` creates the column with the dimension configured at that time.
 - **Changing the dimension later.** At startup, `serve` compares `EMBEDDING_DIMENSIONS` with the
-  column's dimension. If they differ, it refuses to start and points to
-  `papercuts-mcp reembed --dims N`.
+  column's dimension, whether or not embeddings are enabled. If they differ, it refuses to start
+  and points to `papercuts-mcp reembed --dims N`.
 - **The serve lock.** Every `serve` process holds a shared Postgres session advisory lock for its
   lifetime; `reembed` and `reindex` take the same lock exclusively and fail fast if a server is
   running. A session lock belongs to one backend connection, so each holder takes it on a
@@ -789,8 +789,8 @@ suggests `EMBEDDING_REQUEST_DIMENSIONS` for models that can shorten their output
 
 **Model.** The vector list and the duplicate check only compare against rows whose
 `embedding_model` equals the configured model, so vectors from different models are never mixed.
-At startup, `serve` marks rows with a different `embedding_model` stale (it sets their
-`embedded_version` to NULL), and the backfill worker re-embeds them. Until it does, those rows
+At startup, with embeddings enabled, `serve` marks rows with a different `embedding_model` stale
+(it sets their `embedded_version` to NULL), and the backfill worker re-embeds them. Until it does, those rows
 appear only in the full-text and trigram lists.
 
 ---

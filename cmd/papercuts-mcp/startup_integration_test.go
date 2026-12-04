@@ -77,7 +77,8 @@ func TestServeMarksOtherModelStale(t *testing.T) {
 func TestServeKeepsSameModelRows(t *testing.T) {
 	s := seed(t, 768, 3, defaultModel)
 	before := s.rows(t)
-	useEmbedder(t, embed.NewFake(defaultModel, 768))
+	f := embed.NewFake(defaultModel, 768)
+	useEmbedder(t, f)
 	for i := range 2 {
 		r := startServeEnv(t, 30*time.Second, map[string]string{"PAPERCUTS_DATABASE_URL": s.url})
 		r.signal()
@@ -90,6 +91,11 @@ func TestServeKeepsSameModelRows(t *testing.T) {
 	}
 	if after := s.rows(t); !reflect.DeepEqual(after, before) {
 		t.Errorf("rows changed across a restart with the same model:\nbefore %v\nafter  %v", before, after)
+	}
+	// Re-embedding would write the same vectors, so the embedder's calls
+	// are what show the rows were left alone.
+	if calls := f.Calls(); len(calls) != 0 {
+		t.Errorf("the embedder was called across the restarts: %q", calls)
 	}
 }
 

@@ -188,8 +188,10 @@ func TestServeReacquiresLock(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	// The watcher takes this tick only after it has logged the re-acquire
-	// and looped back; its ping succeeds.
+	// The watcher takes the first tick only after it has logged the
+	// re-acquire and looped back, and the second only after the ping on the
+	// new connection has finished, so a failed ping would show below.
+	ticks <- time.Now()
 	ticks <- time.Now()
 	select {
 	case code := <-r.exitCode:
