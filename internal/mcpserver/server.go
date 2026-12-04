@@ -17,8 +17,7 @@ const Instructions = "Known gotchas, workarounds, known issues, and flaky tools 
 
 // New returns the papercuts MCP server, reporting version as its build
 // version. It advertises the tools capability, without list-changed
-// notifications because a stateless server cannot send them. Tools,
-// prompts, and resources are registered here as later issues add them.
+// notifications because a stateless server cannot send them.
 func New(version string) *mcp.Server {
 	return mcp.NewServer(&mcp.Implementation{Name: Name, Version: version}, &mcp.ServerOptions{
 		Instructions: Instructions,

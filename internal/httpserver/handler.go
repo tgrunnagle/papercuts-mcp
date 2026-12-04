@@ -37,12 +37,14 @@ type Options struct {
 //     mode, behind the request log and the origin check. Other methods get
 //     405 from the mux, whatever the SDK would answer, because letting
 //     requests without an Origin header through is safe only on a POST-only
-//     endpoint.
+//     endpoint. An MCP handler's context is cancelled when its HTTP
+//     request's is: when the client disconnects or Serve's drain times out.
 //   - GET /healthz: 200 while the process serves.
 //   - GET /readyz: 200 when the database answers a ping and the migrations
 //     are current, otherwise 503 with a body naming the cause.
 //
-// It adds the request log's receiving middleware to o.MCP.
+// It adds the request log's and the cancellation's receiving middleware to
+// o.MCP.
 func NewHandler(o Options) (http.Handler, error) {
 	if o.MCP == nil || o.Logger == nil || o.Ping == nil || o.Migrations == nil {
 		return nil, errors.New("httpserver: Options.MCP, Logger, Ping, and Migrations are required")
@@ -51,23 +53,31 @@ func NewHandler(o Options) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	o.MCP.AddReceivingMiddleware(recordOutcome)
-	srv := o.MCP
-	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+	o.MCP.AddReceivingMiddleware(recordOutcome, cancelWithRequest)
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return o.MCP }, &mcp.StreamableHTTPOptions{
 		Stateless:        true,
 		OnRequestSummary: summarize,
+		// Covers 2026-07-28 clients inside the SDK; cancelWithRequest covers
+		// every protocol version.
+		PropagateRequestCancellation: true,
 	})
 
 	mux := http.NewServeMux()
-	mux.Handle("POST /mcp", logMCP(o.Logger, checkOrigin(policy, mcpHandler)))
+	mux.Handle("POST /mcp", logMCP(o.Logger, checkOrigin(policy, withRequestContext(mcpHandler))))
 	mux.Handle("GET /healthz", logHealth(o.Logger, http.HandlerFunc(healthz)))
 	mux.Handle("GET /readyz", logHealth(o.Logger, readyz(o.Ping, o.Migrations)))
 	return mux, nil
 }
 
 func healthz(w http.ResponseWriter, _ *http.Request) {
+	writeText(w, http.StatusOK, "ok")
+}
+
+// writeText writes a one-line plain-text response.
+func writeText(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = fmt.Fprintln(w, "ok")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintln(w, body)
 }
 
 // readyz reports readiness. Its bodies name the cause but never quote a
@@ -76,10 +86,8 @@ func readyz(ping func(context.Context) error, state func(context.Context) (migra
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
 		defer cancel()
-		notReady := func(format string, args ...any) {
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = fmt.Fprintf(w, "not ready: "+format+"\n", args...)
+		notReady := func(cause string) {
+			writeText(w, http.StatusServiceUnavailable, "not ready: "+cause)
 		}
 		if err := ping(ctx); err != nil {
 			notReady("the database does not answer a ping")
@@ -99,11 +107,10 @@ func readyz(ping func(context.Context) error, state func(context.Context) (migra
 				causes = append(causes, "the database has migration version(s) "+joinVersions(st.Unknown)+
 					" applied, which this binary does not include")
 			}
-			notReady("%s", strings.Join(causes, "; "))
+			notReady(strings.Join(causes, "; "))
 			return
 		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = fmt.Fprintln(w, "ready")
+		writeText(w, http.StatusOK, "ready")
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/mcpserver"
@@ -40,47 +41,69 @@ func (s *syncBuffer) String() string {
 
 // running is a serve started by startServe.
 type running struct {
-	addr     string
-	signal   context.CancelFunc // stands in for SIGTERM
-	entered  chan struct{}      // receives when the slow tool starts
-	release  chan struct{}      // closed by finish to let the slow tool return
-	once     sync.Once
-	exitCode chan int
-	stderr   *syncBuffer
+	addr      string
+	signal    context.CancelFunc // stands in for SIGTERM
+	entered   chan struct{}      // receives when the slow tool starts
+	release   chan struct{}      // closed by finish to let the slow tool return
+	cancelled chan struct{}      // receives when the slow tool's context is cancelled
+	once      sync.Once
+	exitCode  chan int
+	stderr    *syncBuffer
 }
 
 // finish lets the slow tool return.
 func (r *running) finish() { r.once.Do(func() { close(r.release) }) }
 
 // startServe runs serve on a loopback port over a fresh database, with a
-// test tool, slow, that blocks until release is closed. It replaces serve's
-// signal, listen, and MCP server seams for the rest of the test.
+// test tool, slow, that blocks until release is closed or its context is
+// cancelled, then queries the database through serve's pool. It replaces
+// serve's signal, listen, listening, and MCP server seams for the rest of
+// the test.
 func startServe(t *testing.T, drain time.Duration) *running {
 	t.Helper()
 	r := &running{
-		entered:  make(chan struct{}, 1),
-		release:  make(chan struct{}),
-		exitCode: make(chan int, 1),
-		stderr:   &syncBuffer{},
+		entered:   make(chan struct{}, 1),
+		release:   make(chan struct{}),
+		cancelled: make(chan struct{}, 1),
+		exitCode:  make(chan int, 1),
+		stderr:    &syncBuffer{},
 	}
 	t.Cleanup(r.finish)
 
 	sigCtx, trigger := context.WithCancel(context.Background())
 	r.signal = trigger
+	// The test binds the port itself, so no other process can take it
+	// between choosing it and serve listening on it.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
 	addrc := make(chan net.Addr, 1)
-	oldSignal, oldListening, oldNew, oldDrain := shutdownSignal, listening, newMCPServer, shutdownTimeout
+	oldSignal, oldListen, oldListening, oldNew, oldDrain := shutdownSignal, listen, listening, newMCPServer, shutdownTimeout
 	t.Cleanup(func() {
 		trigger()
-		shutdownSignal, listening, newMCPServer, shutdownTimeout = oldSignal, oldListening, oldNew, oldDrain
+		shutdownSignal, listen, listening, newMCPServer, shutdownTimeout = oldSignal, oldListen, oldListening, oldNew, oldDrain
 	})
 	shutdownSignal = func(context.Context) (context.Context, context.CancelFunc) { return sigCtx, func() {} }
+	listen = func(string, string) (net.Listener, error) { return ln, nil }
 	listening = func(a net.Addr) { addrc <- a }
 	shutdownTimeout = drain
-	newMCPServer = func(v string) *mcp.Server {
+	newMCPServer = func(v string, pool *pgxpool.Pool) *mcp.Server {
 		s := mcpserver.New(v)
-		mcp.AddTool(s, &mcp.Tool{Name: "slow"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		mcp.AddTool(s, &mcp.Tool{Name: "slow"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			r.entered <- struct{}{}
-			<-r.release
+			select {
+			case <-r.release:
+			case <-ctx.Done():
+				r.cancelled <- struct{}{}
+				return nil, nil, ctx.Err()
+			}
+			// A pool closed before the drain ended fails this query.
+			var one int
+			if err := pool.QueryRow(ctx, "SELECT 1").Scan(&one); err != nil {
+				return nil, nil, fmt.Errorf("query after release: %w", err)
+			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow done"}}}, nil, nil
 		})
 		return s
@@ -88,7 +111,7 @@ func startServe(t *testing.T, drain time.Duration) *running {
 
 	kv := map[string]string{
 		"PAPERCUTS_DATABASE_URL": testdb.EmptyURL(t),
-		"PAPERCUTS_HTTP_ADDR":    fmt.Sprintf("127.0.0.1:%d", closedPort(t)),
+		"PAPERCUTS_HTTP_ADDR":    ln.Addr().String(),
 	}
 	go func() { r.exitCode <- run([]string{"serve"}, lookupOf(kv), io.Discard, r.stderr) }()
 	select {
@@ -202,6 +225,11 @@ func TestServeShutdownTimeout(t *testing.T) {
 	}
 	if !strings.Contains(log, "database pool closed") {
 		t.Errorf("want the pool closed after the timeout:\n%s", log)
+	}
+	select {
+	case <-r.cancelled:
+	case <-time.After(10 * time.Second):
+		t.Error("the abandoned tool call's context was not cancelled")
 	}
 	if res := <-inFlight; res.err == nil && strings.Contains(res.body, "slow done") {
 		t.Errorf("the abandoned request completed normally: %q", res.body)

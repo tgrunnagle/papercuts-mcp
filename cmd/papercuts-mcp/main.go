@@ -14,6 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/tgrunnagle/papercuts-mcp/internal/config"
 	"github.com/tgrunnagle/papercuts-mcp/internal/httpserver"
 	"github.com/tgrunnagle/papercuts-mcp/internal/mcpserver"
@@ -91,15 +94,19 @@ var (
 	shutdownSignal = func(ctx context.Context) (context.Context, context.CancelFunc) {
 		return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	}
-	// newMCPServer builds the MCP server /mcp serves.
-	newMCPServer = mcpserver.New
+	// newMCPServer builds the MCP server /mcp serves, given the pool its
+	// handlers may use.
+	newMCPServer = func(version string, _ *pgxpool.Pool) *mcp.Server { return mcpserver.New(version) }
+	// listen opens the listener serve serves on.
+	listen = net.Listen
 	// listening is told the address serve listens on.
 	listening = func(net.Addr) {}
 )
 
 // serve runs the server. Startup and shutdown are plain ordered calls: open
 // the pool, migrate, listen, serve until a signal; then drain and close the
-// pool. Later startup and shutdown steps are inserted into these sequences.
+// pool. New steps are added to these sequences as plain calls; there is no
+// hook registry.
 func serve(args []string, lookup env, stderr io.Writer) int {
 	if code, ok := parseFlags(newFlagSet("serve", stderr), args, 0); !ok {
 		return code
@@ -116,29 +123,38 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, "serve", err)
 	}
+	// Until the server runs, a failed startup step closes the pool here; once
+	// it runs, closePool closes it after the drain.
+	startupCleanup := closeAll
+	defer func() {
+		if startupCleanup != nil {
+			startupCleanup()
+		}
+	}()
 	if err := migrateOnStartup(ctx, cfg, runner, log); err != nil {
-		closeAll()
 		return fail(stderr, "serve", err)
 	}
 	h, err := httpserver.NewHandler(httpserver.Options{
-		MCP:            newMCPServer(version),
+		MCP:            newMCPServer(version, pool),
 		AllowedOrigins: cfg.AllowedOrigins,
 		Logger:         log,
 		Ping:           pool.Ping,
 		Migrations:     runner.State,
 	})
 	if err != nil {
-		closeAll()
 		return fail(stderr, "serve", err)
 	}
-	ln, err := net.Listen("tcp", cfg.HTTPAddr)
+	ln, err := listen("tcp", cfg.HTTPAddr)
 	if err != nil {
-		closeAll()
 		return fail(stderr, "serve", fmt.Errorf("cannot listen on %s (%s): %w", cfg.HTTPAddr, config.EnvHTTPAddr, err))
 	}
+	startupCleanup = nil
 
 	sigCtx, stop := shutdownSignal(ctx)
 	defer stop()
+	// Restore the default signal behavior once the first signal arrives, so
+	// a second one kills the process during the drain and the pool close.
+	context.AfterFunc(sigCtx, stop)
 	log.InfoContext(ctx, "serving MCP over streamable HTTP", slog.String("addr", ln.Addr().String()))
 	listening(ln.Addr())
 	err = httpserver.Serve(sigCtx, ln, h, shutdownTimeout)

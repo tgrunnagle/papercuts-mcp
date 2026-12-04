@@ -140,7 +140,10 @@ CLAUDE.md                 imports AGENTS.md for Claude Code
   `migrate up`, and `reembed` validate all of them. A configuration error prints one line per
   invalid variable on stderr and exits 1.
 - Graceful shutdown on SIGINT/SIGTERM: stop accepting connections, drain in-flight requests
-  (15 s timeout), stop the worker, close the pool.
+  (15 s timeout), stop the worker, close the pool. A second signal during shutdown kills the
+  process at once. If requests are still running when the drain times out, `serve` cancels their
+  contexts (MCP tool handlers included), closes their connections, waits at most 5 s for the pool
+  to close, and exits 1, because it abandoned requests. A complete drain exits 0.
 
 ---
 

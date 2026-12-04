@@ -14,15 +14,20 @@ import (
 var ErrDrainTimeout = errors.New("in-flight requests did not finish before the drain timeout")
 
 // readHeaderTimeout bounds how long a client may take to send its request
-// headers. There is no write timeout: event streams stay open for as long as
-// a request runs.
-const readHeaderTimeout = 10 * time.Second
+// headers, and idleTimeout how long a keep-alive connection may sit between
+// requests. There is no read or write timeout: event streams stay open for as
+// long as a request runs.
+const (
+	readHeaderTimeout = 10 * time.Second
+	idleTimeout       = 120 * time.Second
+)
 
 // Serve serves h on ln until ctx is done, then shuts down
 // (docs/design/mvp.md § 3.2): it stops accepting connections and waits up to
 // drain for in-flight requests to finish. It returns nil after a complete
 // drain. When the timeout runs out it cancels the remaining requests'
-// contexts, closes their connections, and returns an error wrapping
+// contexts, which NewHandler's handler passes on to the MCP handlers it is
+// running, closes their connections, and returns an error wrapping
 // ErrDrainTimeout. If the server fails before ctx is done, it returns that
 // error. Serve closes ln.
 func Serve(ctx context.Context, ln net.Listener, h http.Handler, drain time.Duration) error {
@@ -31,6 +36,7 @@ func Serve(ctx context.Context, ln net.Listener, h http.Handler, drain time.Dura
 	srv := &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
 		BaseContext:       func(net.Listener) context.Context { return base },
 	}
 	var serveErr error
