@@ -1,0 +1,59 @@
+# The papercuts-mcp stack (docs/design/mvp.md § 10): Postgres with pgvector
+# and the server. Ollama and the embeddings profile arrive with #26.
+#
+# `docker compose up` uses the project name below. The Taskfile's deploy
+# targets pass `-p papercuts-<instance name>` instead, so each checkout gets
+# its own containers, network, volume, and image (AGENTS.md, "Instances").
+# No service sets container_name, which would collide across projects.
+name: papercuts
+
+services:
+  postgres:
+    # The same pinned image as internal/testdb.Image: change both together.
+    image: pgvector/pgvector:0.8.4-pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-papercuts}
+      POSTGRES_DB: ${POSTGRES_DB:-papercuts}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required; set it in the environment or in deploy/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # Probe over TCP: on an empty volume the entrypoint first runs a
+    # temporary socket-only server, which a socket probe reports as ready.
+    # No host port is published.
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${POSTGRES_USER:-papercuts}", "-d", "${POSTGRES_DB:-papercuts}"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+      start_interval: 1s
+
+  papercuts:
+    # No image: key, so compose names the image <project>-papercuts.
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        VERSION: ${PAPERCUTS_VERSION:-dev}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # The password stays out of the URL, so it needs no URL encoding.
+      PAPERCUTS_DATABASE_URL: postgres://${POSTGRES_USER:-papercuts}@postgres:5432/${POSTGRES_DB:-papercuts}?sslmode=disable
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required; set it in the environment or in deploy/.env}
+      # The same value as the port mapping below, so the server knows how it
+      # is published (§ 9).
+      PAPERCUTS_PUBLISH_HOST: ${PAPERCUTS_PUBLISH_HOST:-127.0.0.1}
+      PAPERCUTS_LOG_LEVEL: ${PAPERCUTS_LOG_LEVEL:-info}
+      PAPERCUTS_LOG_FORMAT: ${PAPERCUTS_LOG_FORMAT:-json}
+      EMBEDDING_ENABLED: ${EMBEDDING_ENABLED:-true}
+    # Loopback by default, because the server has no auth. To publish
+    # elsewhere change PAPERCUTS_PUBLISH_HOST rather than adding a ports
+    # entry in an override, which compose would append. PAPERCUTS_HOST_PORT=0
+    # lets Docker pick a free port (the deploy targets do this).
+    ports:
+      - "${PAPERCUTS_PUBLISH_HOST:-127.0.0.1}:${PAPERCUTS_HOST_PORT:-8080}:8080"
+
+volumes:
+  pgdata:
