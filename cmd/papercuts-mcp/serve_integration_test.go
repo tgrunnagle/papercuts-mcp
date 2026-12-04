@@ -65,7 +65,8 @@ func startServe(t *testing.T, drain time.Duration) *running {
 	return startServeEnv(t, drain, nil)
 }
 
-// startServeEnv is startServe with extra environment variables.
+// startServeEnv is startServe with extra environment variables. When extra
+// sets PAPERCUTS_DATABASE_URL, serve uses that database.
 func startServeEnv(t *testing.T, drain time.Duration, extra map[string]string) *running {
 	t.Helper()
 	r := &running{
@@ -116,7 +117,12 @@ func startServeEnv(t *testing.T, drain time.Duration, extra map[string]string) *
 		return s
 	}
 
-	r.dbURL = testdb.EmptyURL(t)
+	// extra may name a database the test prepared; otherwise serve gets a
+	// fresh, empty one.
+	r.dbURL = extra["PAPERCUTS_DATABASE_URL"]
+	if r.dbURL == "" {
+		r.dbURL = testdb.EmptyURL(t)
+	}
 	kv := map[string]string{
 		"PAPERCUTS_DATABASE_URL": r.dbURL,
 		"PAPERCUTS_HTTP_ADDR":    ln.Addr().String(),

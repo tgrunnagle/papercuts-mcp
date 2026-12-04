@@ -107,8 +107,9 @@ var (
 )
 
 // serve runs the server. Startup and shutdown are plain ordered calls: open
-// the pool, migrate, listen, start the backfill worker, serve until a
-// signal; then drain, stop the worker, and close the pool. New steps are
+// the pool, migrate, check the embedding dimension, mark rows from another
+// model stale, listen, start the backfill worker, serve until a signal; then
+// drain, stop the worker, and close the pool. New steps are
 // added to these sequences as plain calls; there is no hook registry.
 func serve(args []string, lookup env, stderr io.Writer) int {
 	if code, ok := parseFlags(newFlagSet("serve", stderr), args, 0); !ok {
@@ -135,6 +136,12 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 		}
 	}()
 	if err := migrateOnStartup(ctx, cfg, runner, log); err != nil {
+		return fail(stderr, "serve", err)
+	}
+	if err := checkDimensions(ctx, cfg, pool); err != nil {
+		return fail(stderr, "serve", err)
+	}
+	if err := markOtherModelStale(ctx, cfg, pool, log); err != nil {
 		return fail(stderr, "serve", err)
 	}
 	h, err := httpserver.NewHandler(httpserver.Options{
