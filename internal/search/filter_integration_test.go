@@ -129,6 +129,7 @@ func TestFilterValuesAreBound(t *testing.T) {
 		f := Filter{State: StateAny, ContextFilter: cf}
 		assertSet(t, "full-text with "+mustJSON(t, cf), e.fullText(t, "widget", f))
 		assertSet(t, "trigram with "+mustJSON(t, cf), e.trigram(t, "widget", f))
+		assertSet(t, "vector with "+mustJSON(t, cf), hitIDs(e.vector(t, queryVec, f)))
 	}
 	for _, q := range []string{hostile, `"` + hostile, `'); DROP TABLE papercuts; --`} {
 		assertSet(t, "full-text query "+q, e.fullText(t, q, anyState))
@@ -151,5 +152,5 @@ func TestFilterValuesAreBound(t *testing.T) {
 	if n := e.count(t, "SELECT count(*) FROM papercuts"); n != 1 {
 		t.Errorf("papercuts rows = %d, want 1", n)
 	}
-	assertSet(t, "full-text with a/b afterwards", e.fullText(t, "widget", Filter{State: StateAny, ContextFilter: repo("a/b")}), id)
+	assertSet(t, "vector with a/b afterwards", hitIDs(e.vector(t, queryVec, Filter{State: StateAny, ContextFilter: repo("a/b")})), id)
 }

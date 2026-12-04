@@ -779,25 +779,44 @@ appear only in the full-text and trigram lists.
 ### 7.1 Retrieval lists
 
 Each list applies the same filters (`state`, `resolution`, `context_filter`, `severity_min`,
-`seen_since`, `resolved_since`; see §8.3) and returns up to 50 candidate IDs, in rank order:
+`seen_since`, `resolved_since`; see §8.3) and returns up to 50 candidate IDs, in rank order. One
+builder turns the filters into a WHERE clause over `papercuts`, `papercut_metadata`, and
+`papercut_search`, with every value a bound parameter. `context_filter` matches when the report's
+context, the metadata context, or the context of an addendum whose kind is not `state_change`
+contains it (`@>`, §4.3); `severity_min` follows the enum order `low < medium < high`;
+`seen_since` compares `last_seen_at` and `resolved_since` compares `resolved_at`, both inclusive.
 
-1. **Full-text:** `search_tsv @@ websearch_to_tsquery('simple', $q)`, ranked by `ts_rank_cd`.
-2. **Trigram:** `$q <% title`, ranked by `word_similarity($q, title)`, with
-   `pg_trgm.word_similarity_threshold` set per transaction to `SEARCH_TRIGRAM_THRESHOLD` (default
-   0.3). Word similarity compares the query against the best-matching part of the title, so short
+1. **Full-text:** `search_tsv @@ websearch_to_tsquery('simple', $q)`, ranked by `ts_rank_cd`, then
+   by id descending. Before the query is parsed, every `-` that begins a token outside a quoted
+   phrase is removed, so `-race` becomes `race` and `--no-verify` becomes `no-verify`:
+   `websearch_to_tsquery` reads a leading `-` as NOT, and agents search for command-line flags far
+   more often than they mean to exclude a word. A hyphen inside a word is kept. Quoted phrases and
+   `OR` keep their meaning; agents cannot negate a term in v1.
+2. **Trigram:** `$q <% title`, ranked by `word_similarity($q, title)`, then by id descending, with
+   `pg_trgm.word_similarity_threshold` set to `SEARCH_TRIGRAM_THRESHOLD` (default 0.3) in the
+   list's own transaction by `set_config('pg_trgm.word_similarity_threshold', $1, true)`.
+   `SET LOCAL` takes no bind parameters; `set_config` with `is_local` has the same transaction
+   scope, so the setting never stays on a pooled connection. Word similarity compares the query against the best-matching part of the title, so short
    queries (`docker`) and substitution typos (`dicker`, about 0.4 against "…Docker…") match long
    titles. Transpositions in short words score lower (`dokcer` is about 0.29) and are not a goal of
    the trigram list; lowering the threshold to catch them would add noise to every query. Loose
    matches only add a candidate to one list, and fusion ranks it. Whole-string `similarity()` is
    used only to compare title with title in the duplicate check (§7.4).
 3. **Vector:** `embedding <=> $qvec`, ranked by cosine distance, restricted to rows whose
-   `embedding_model` is the configured model. Filtered queries run with
+   `embedding_model` is the configured model; a stale row that still holds a vector from that
+   model takes part with it. The list takes a vector, not text, so the caller decides what to do
+   when embedding fails (§7.2), and it checks the vector's length against `EMBEDDING_DIMENSIONS`
+   before any SQL runs. Every call runs in its own transaction with
    `SET LOCAL hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search = 100` (pgvector 0.8 or
-   later), so selective filters still return enough rows. Results are re-sorted by distance in Go,
-   because relaxed order can return them slightly out of order.
+   later), so selective filters still return enough rows: every call is filtered, by model and
+   `state` at least. Results are re-sorted by distance in Go, then by id descending, because
+   relaxed order can return them slightly out of order.
 
 An integration test runs each list with a selective filter (for example, a single repo) and checks
-that it still returns every matching row.
+that it still returns every matching row. On a test-sized corpus the planner scans the vector
+list's tables exactly rather than through the HNSW index, which is right in production, so the
+vector test forces the index plan (`enable_seqscan` and `enable_sort` off), asserts it, and checks
+that the same query without the iterative-scan settings misses rows.
 
 ### 7.2 Fusion
 
@@ -1333,6 +1352,8 @@ The `embedding_version` bump on workaround addendums was delivered with 1.5 (#14
   and checks that `reembed` finishes with no stale rows.
 
 ### Epic 3 — Search and dedup
+Items 3.1 and 3.2 land as one issue, after items 1.5 and 2.2.
+
 - **3.1 Full-text and trigram retrieval.** ← 1.5. AC: queries with every §8.3 filter (`state`,
   `resolution`, `resolved_since`, …); word-similarity trigram matching, with a short-query test
   and a typo test (`dicker` finds a title containing "Docker"; the threshold is calibrated

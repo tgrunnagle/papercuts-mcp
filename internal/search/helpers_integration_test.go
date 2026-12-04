@@ -198,6 +198,23 @@ func (e env) trigram(t *testing.T, q string, f Filter) []int64 {
 	return ids
 }
 
+func (e env) vector(t *testing.T, v []float32, f Filter) []VectorHit {
+	t.Helper()
+	hits, err := e.lists.Vector(ctx, v, testModel, testDims, f)
+	if err != nil {
+		t.Fatalf("vector: %v", err)
+	}
+	return hits
+}
+
+func hitIDs(hits []VectorHit) []int64 {
+	ids := make([]int64, len(hits))
+	for i, h := range hits {
+		ids[i] = h.ID
+	}
+	return ids
+}
+
 // assertSet fails unless got holds exactly want, in any order.
 func assertSet(t *testing.T, what string, got []int64, want ...int64) {
 	t.Helper()
