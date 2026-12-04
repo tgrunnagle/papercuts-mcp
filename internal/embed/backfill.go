@@ -51,6 +51,18 @@ type BackfillOptions struct {
 	// reembed sets it, because it holds the serve key exclusively itself
 	// (docs/design/mvp.md § 6.4).
 	SkipServeLock bool
+	// OnBatch, when set, is called by Pass after each batch it embeds and
+	// writes back, with that batch's counts. reembed logs a line from it.
+	OnBatch func(ctx context.Context, batch BatchResult)
+}
+
+// BatchResult counts what one batch of a pass did.
+type BatchResult struct {
+	// Rows is the number of rows in the batch.
+	Rows int
+	// Embedded, Skipped, and Failed count the batch's rows as PassResult
+	// does.
+	Embedded, Skipped, Failed int
 }
 
 // Backfill is the backfill worker (docs/design/mvp.md § 6.3): it embeds the
@@ -67,6 +79,7 @@ type Backfill struct {
 	interval  time.Duration
 	log       *slog.Logger
 	serveLock bool
+	onBatch   func(context.Context, BatchResult)
 	// cursor is the id after which the next pass starts; 0 is the lowest.
 	cursor int64
 
@@ -83,7 +96,7 @@ func NewBackfill(st BackfillStore, e Embedder, o BackfillOptions) *Backfill {
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Backfill{
-		store: st, embedder: e, interval: o.Interval, log: log, serveLock: !o.SkipServeLock,
+		store: st, embedder: e, interval: o.Interval, log: log, serveLock: !o.SkipServeLock, onBatch: o.OnBatch,
 		batchSize: BatchSize, now: time.Now, sleep: sleep,
 	}
 }
@@ -150,9 +163,16 @@ func (b *Backfill) Pass(ctx context.Context) (PassResult, error) {
 			continue
 		}
 		after = rows[len(rows)-1].PapercutID
+		before := res
 		stop, err := b.batch(ctx, rows, &res)
 		if err != nil {
 			return res, err
+		}
+		if b.onBatch != nil {
+			b.onBatch(ctx, BatchResult{
+				Rows: len(rows), Embedded: res.Embedded - before.Embedded,
+				Skipped: res.Skipped - before.Skipped, Failed: res.Failed - before.Failed,
+			})
 		}
 		if stop {
 			b.cursor = after

@@ -38,12 +38,13 @@ const (
 const usage = `usage: papercuts-mcp [command]
 
 Commands:
-  serve                     run the MCP server (the default)
-  migrate up|down|status    apply, roll back, or show database migrations
-  reembed [--dims N]        re-embed every papercut, optionally changing the vector dimension
-  reindex                   rebuild the search projection
-  healthcheck               check that a local server answers /healthz
-  version                   print the version
+  serve                       run the MCP server (the default)
+  migrate up|down|status      apply, roll back, or show database migrations
+  reembed [--dims N] [--all]  re-embed stale papercuts and those from another model (--all: every
+                              papercut), first changing the vector dimension to N with --dims
+  reindex                     rebuild the search projection
+  healthcheck                 check that a local server answers /healthz
+  version                     print the version
 
 Configuration comes from environment variables; see docs/design/mvp.md § 9.
 Exit codes: 0 success, 1 runtime or configuration failure, 2 usage error.
@@ -332,21 +333,6 @@ func formatStatus(st migrations.Status) string {
 	default:
 		return fmt.Sprintf("%04d  %-20s  pending", st.Version, st.Name)
 	}
-}
-
-func reembed(args []string, lookup env, stderr io.Writer) int {
-	fs := newFlagSet("reembed", stderr)
-	dims := fs.Int("dims", 0, fmt.Sprintf("change the vector column to `N` dimensions (1 to %d) before re-embedding", config.MaxEmbeddingDimensions))
-	if code, ok := parseFlags(fs, args, 0); !ok {
-		return code
-	}
-	if isSet(fs, "dims") && (*dims < 1 || *dims > config.MaxEmbeddingDimensions) {
-		return usageError(stderr, "reembed: --dims must be from 1 to %d, got %d", config.MaxEmbeddingDimensions, *dims)
-	}
-	if _, _, ok := setup(config.ScopeFull, lookup, stderr); !ok {
-		return exitError
-	}
-	return notImplemented(stderr, "reembed")
 }
 
 // reindex rebuilds the search projection (docs/design/mvp.md § 4.6) on a

@@ -117,10 +117,6 @@ func TestStubCommands(t *testing.T) {
 		args []string
 		name string
 	}{
-		{[]string{"reembed"}, "reembed"},
-		{[]string{"reembed", "--dims", "1"}, "reembed"},
-		{[]string{"reembed", "--dims", "1536"}, "reembed"},
-		{[]string{"reembed", "--dims", "2000"}, "reembed"},
 		{[]string{"healthcheck"}, "healthcheck"},
 	}
 	for _, tc := range cases {
@@ -186,5 +182,35 @@ func TestServeBindNotice(t *testing.T) {
 	_, _, stderr = runWith([]string{"serve"}, validEnv())
 	if strings.Contains(stderr, `"level":"WARN"`) || strings.Contains(stderr, `"level":"INFO"`) {
 		t.Errorf("loopback bind logged a notice: %q", stderr)
+	}
+}
+
+// TestReembedChecksBeforeConnecting: reembed refuses a --dims that differs
+// from EMBEDDING_DIMENSIONS, and disabled embeddings, before it connects, and
+// otherwise reaches the database.
+func TestReembedChecksBeforeConnecting(t *testing.T) {
+	with := func(kv map[string]string) map[string]string {
+		env := validEnv()
+		for k, v := range kv {
+			env[k] = v
+		}
+		return env
+	}
+	cases := []struct {
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{[]string{"reembed", "--dims", "1024"}, validEnv(), "--dims 1024 differs from EMBEDDING_DIMENSIONS=768"},
+		{[]string{"reembed", "--dims", "2000"}, with(map[string]string{"EMBEDDING_DIMENSIONS": "1024"}), "--dims 2000 differs from EMBEDDING_DIMENSIONS=1024"},
+		{[]string{"reembed"}, with(map[string]string{"EMBEDDING_ENABLED": "false"}), "embeddings are disabled"},
+		{[]string{"reembed", "--all"}, validEnv(), "cannot connect to the database"},
+		{[]string{"reembed", "--dims", "768"}, validEnv(), "cannot connect to the database"},
+	}
+	for _, tc := range cases {
+		code, stdout, stderr := runWith(tc.args, tc.env)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%q = %d, stdout %q, stderr %q; want exit 1 with %q", tc.args, code, stdout, stderr, tc.want)
+		}
 	}
 }

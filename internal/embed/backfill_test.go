@@ -302,3 +302,18 @@ func TestBackfillPassWraps(t *testing.T) {
 		t.Error("row 4 was not embedded by the resumed pass")
 	}
 }
+
+// TestBackfillOnBatch: Pass reports each batch's counts to OnBatch.
+func TestBackfillOnBatch(t *testing.T) {
+	s := newRowsStore(5)
+	var got []BatchResult
+	b := NewBackfill(s, NewFake("m", 4), BackfillOptions{
+		OnBatch: func(_ context.Context, br BatchResult) { got = append(got, br) },
+	})
+	b.batchSize = 3
+	pass(t, b, s, 2)
+	want := []BatchResult{{Rows: 3, Embedded: 2, Failed: 1}, {Rows: 2, Embedded: 2}}
+	if !slices.Equal(got, want) {
+		t.Errorf("OnBatch got %+v, want %+v", got, want)
+	}
+}
