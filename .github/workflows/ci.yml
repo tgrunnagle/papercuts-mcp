@@ -4,7 +4,8 @@ name: CI
 # for review and rerun on each push to it; merges to main run them again.
 # The integration and e2e suites run on pull requests too
 # (docs/design/mvp.md § 11); the e2e job builds the Docker image and runs the
-# suite against a deployed instance.
+# suite against a deployed instance. The docker job checks the image itself,
+# and the smoke job runs the compose stack as a user would.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -113,3 +114,18 @@ jobs:
           version: ${{ env.TASK_VERSION }}
       - run: task docker:build IMAGE=papercuts-mcp:ci VERSION=ci-test
       - run: scripts/ci-image.sh papercuts-mcp:ci ci-test
+
+  # The container smoke test (docs/design/mvp.md § 11): scripts/ci-smoke.sh
+  # checks the resolved compose config, runs the stack from
+  # deploy/.env.example with COMPOSE_PROFILES= and EMBEDDING_ENABLED=false (no
+  # Ollama, no model pull), waits for /readyz, sends one MCP tools/list, and
+  # always removes the stack, printing its logs on failure.
+  smoke:
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci-smoke.sh
