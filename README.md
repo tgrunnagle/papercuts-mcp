@@ -365,6 +365,9 @@ Builds and tests run through [Task](https://taskfile.dev) targets on macOS, Linu
   Postgres container started with testcontainers-go, the image `deploy/docker-compose.yml` pins. It
   needs a reachable Docker daemon and fails without one.
 - `task test:e2e` deploys a throwaway instance of the stack and runs the e2e tests against it.
+- `task test:e2e:vector` does the same with the `embeddings` profile, so semantic search runs
+  against the real Ollama model. The first run on a host downloads the model into the shared
+  Docker volume `papercuts-ollama-models`; `AGENTS.md` says how to remove it.
 - `task lint` runs golangci-lint, including the gofmt check.
 - `task docker:build` builds the server image.
 - `task verify` runs lint, unit, integration, and e2e tests, stopping at the first failure.

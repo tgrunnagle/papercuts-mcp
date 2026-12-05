@@ -1,11 +1,22 @@
 #!/usr/bin/env bash
 # Deploys and tears down isolated instances of deploy/docker-compose.yml, for
-# the Taskfile's deploy, deploy:down, deploy:list, and test:e2e targets.
+# the Taskfile's deploy, deploy:down, deploy:list, test:e2e, and
+# test:e2e:vector targets.
 #
-#   deploy.sh up      build the image and start this checkout's instance
-#   deploy.sh down    remove the instance's containers, network, volume, image
-#   deploy.sh list    list every instance on the host, from every checkout
-#   deploy.sh e2e     run test/e2e against a fresh <instance name>-e2e instance
+#   deploy.sh up          build the image and start this checkout's instance
+#   deploy.sh down        remove the instance's containers, network, volumes,
+#                         and image
+#   deploy.sh list        list every instance on the host, from every checkout
+#   deploy.sh e2e         run the e2e tier (build tag e2e) against a fresh
+#                         <instance name>-e2e instance, with embeddings off
+#   deploy.sh e2e-vector  run the vector tier (build tag e2e_vector) against a
+#                         fresh <instance name>-e2e-vector instance, which runs
+#                         the embeddings profile: Ollama with the pinned model
+#
+# The vector tier's Ollama reads the model from the model volume,
+# papercuts-ollama-models, which every vector-tier instance on the host mounts
+# read-only, through the override test/e2e/compose.vector.yml. e2e-vector fills
+# the volume first when it does not hold the model; nothing here removes it.
 #
 # An instance is the compose project papercuts-<instance name>. The instance
 # name is PAPERCUTS_INSTANCE when set, otherwise the checkout directory's base
@@ -26,15 +37,21 @@ cd "$(dirname "$0")/.."
 readonly ready_timeout=120
 readonly compose_file=deploy/docker-compose.yml
 readonly name_pattern='^[a-z0-9][a-z0-9-]{0,39}$'
-# test:e2e appends -e2e to a valid name, so its instance names can reach 44
-# characters. PAPERCUTS_INSTANCE accepts them too, so that
-# PAPERCUTS_INSTANCE=<name>-e2e task deploy:down removes a kept e2e instance.
-readonly e2e_name_pattern='^[a-z0-9][a-z0-9-]{0,39}-e2e$'
+# test:e2e appends -e2e to a valid name, and test:e2e:vector -e2e-vector, so
+# their instance names can reach 51 characters. PAPERCUTS_INSTANCE accepts them
+# too, so that PAPERCUTS_INSTANCE=<name>-e2e task deploy:down (or
+# <name>-e2e-vector) removes a kept e2e instance.
+readonly e2e_name_pattern='^[a-z0-9][a-z0-9-]{0,39}-e2e(-vector)?$'
+# The vector tier's override, and the host-wide volume holding the model, with
+# the fixed name of the one-shot container that fills it.
+readonly vector_override=test/e2e/compose.vector.yml
+readonly model_volume=papercuts-ollama-models
+readonly fill_container=papercuts-ollama-models-fill
 
 err() { printf 'error: %s\n' "$*" >&2; }
 
 usage() {
-	printf 'usage: %s up|down|list|e2e\n' "$0" >&2
+	printf 'usage: %s up|down|list|e2e|e2e-vector\n' "$0" >&2
 	exit 2
 }
 
@@ -45,7 +62,7 @@ instance_name() {
 	if [ -n "${PAPERCUTS_INSTANCE+set}" ]; then
 		name=$PAPERCUTS_INSTANCE
 		if ! [[ $name =~ $name_pattern || $name =~ $e2e_name_pattern ]]; then
-			err "PAPERCUTS_INSTANCE='$name' is not a valid instance name: it must match $name_pattern (lowercase letters, digits, and -, starting with a letter or digit, at most 40 characters; an e2e instance name, such a name followed by -e2e, is accepted too)"
+			err "PAPERCUTS_INSTANCE='$name' is not a valid instance name: it must match $name_pattern (lowercase letters, digits, and -, starting with a letter or digit, at most 40 characters; an e2e instance name, such a name followed by -e2e or -e2e-vector, is accepted too)"
 			return 1
 		fi
 	else
@@ -97,7 +114,10 @@ readonly instance_unset_vars=(
 # a 0.0.0.0 publish bypasses host firewalls. PAPERCUTS_HOST_PORT=0 makes Docker
 # assign a free port (an empty value would fall back to 8080). The password is
 # a fixed local-only one: the database is reachable only from the instance's
-# own network. COMPOSE_PROFILES is cleared in case the caller's shell sets it.
+# own network. COMPOSE_PROFILES is cleared in case the caller's shell sets it,
+# and EMBEDDING_ENABLED is false, so up and e2e run without Ollama; e2e-vector
+# then turns the embeddings profile on, leaving every other embedding variable
+# unset, so the vector tier runs the shipped defaults.
 set_instance_env() {
 	unset "${instance_unset_vars[@]}"
 	export PAPERCUTS_PUBLISH_HOST=127.0.0.1
@@ -120,12 +140,16 @@ make_empty_env_file() {
 	env_file="$(cd "$env_dir" && { pwd -W 2>/dev/null || pwd; })/empty.env"
 }
 
+# compose_files are the compose files of the current instance: the shipped
+# one, and for e2e-vector the vector tier's override after it.
+compose_files=(-f "$compose_file")
+
 # compose runs docker compose on the current instance's project, with the
 # empty env file instead of deploy/.env.
 # MSYS_NO_PATHCONV keeps Git Bash from rewriting arguments that look like POSIX
 # paths. It is set only for docker: curl's -o /dev/null needs the rewrite.
 compose() {
-	MSYS_NO_PATHCONV=1 docker compose -p "$project" -f "$compose_file" --env-file "$env_file" "$@"
+	MSYS_NO_PATHCONV=1 docker compose -p "$project" "${compose_files[@]}" --env-file "$env_file" "$@"
 }
 
 # print_logs prints the logs of the given services, or of every service when
@@ -173,18 +197,31 @@ up() {
 	printf '\nInstance: %s\nURL:      %s\nMCP:      %s/mcp\n' "$instance" "$url" "$url"
 }
 
+# down removes the instance with every profile of the compose files active:
+# compose treats the services of an inactive profile as disabled, not as
+# orphans, so a down without the embeddings profile would leave a vector-tier
+# instance's ollama and ollama-pull containers, and the network they hold. The
+# model volume is external to every instance, so down -v never removes it.
 down() {
-	compose down -v --remove-orphans --rmi local
+	local profile profiles=()
+	while IFS= read -r profile; do
+		profile=${profile%$'\r'}
+		[ -z "$profile" ] || profiles+=(--profile "$profile")
+	done < <(compose config --profiles)
+	compose "${profiles[@]}" down -v --remove-orphans --rmi local
 	printf 'Removed instance %s (compose project %s)\n' "$instance" "$project"
 }
 
-e2e() {
+# run_e2e deploys a fresh instance and runs the e2e tests of the build tag $1
+# against it, then removes it unless KEEP=1.
+run_e2e() {
+	local tag=$1
 	# Clear whatever a killed run left behind, then start fresh.
 	down
 	local status=0
 	up || status=$?
 	if [ "$status" -eq 0 ]; then
-		PAPERCUTS_E2E_URL=$url go test -count=1 -tags e2e ./test/e2e/... || status=$?
+		PAPERCUTS_E2E_URL=$url go test -count=1 -tags "$tag" ./test/e2e/... || status=$?
 		if [ "$status" -ne 0 ]; then
 			print_logs papercuts
 		fi
@@ -201,6 +238,97 @@ e2e() {
 	return "$status"
 }
 
+e2e() {
+	run_e2e e2e
+}
+
+# model_manifest prints the path, inside the model volume mounted at /models,
+# of the manifest Ollama writes when a pull of the model $1 completes:
+# manifests/<host>/<namespace>/<model>/<tag>. A first path segment holding a
+# . or a : is the registry host (hf.co, localhost:5000), registry.ollama.ai
+# otherwise; the namespace defaults to library and the tag to latest. The tag
+# follows a : in the last path segment only, so a host's port is not one.
+model_manifest() {
+	local name=$1 tag=latest host=registry.ollama.ai
+	if [[ ${name##*/} == *:* ]]; then
+		tag=${name##*:}
+		name=${name%:*}
+	fi
+	if [[ $name == */* && ${name%%/*} == *[.:]* ]]; then
+		host=${name%%/*}
+		name=${name#*/}
+	fi
+	[[ $name == */* ]] || name=library/$name
+	printf '/models/manifests/%s/%s/%s\n' "$host" "$name" "$tag"
+}
+
+# model_present reports whether the model volume holds the model $2, checked
+# with the Ollama image $1.
+model_present() {
+	MSYS_NO_PATHCONV=1 docker run --rm --entrypoint /bin/sh -v "$model_volume:/models:ro" "$1" \
+		-c 'test -f "$1"' sh "$(model_manifest "$2")" >/dev/null 2>&1
+}
+
+# ensure_model makes sure the model volume holds the model $2, pulling it with
+# the Ollama image $1 when it does not. The pull runs in a one-shot container
+# with the volume mounted read-write and a fixed name, so when another
+# checkout is filling the volume at the same moment, this run's container
+# fails to start, and it waits for that one to finish instead of writing the
+# same blobs. Three attempts cover a fill that fails or vanishes mid-wait.
+ensure_model() {
+	local image=$1 model=$2 attempt
+	for attempt in 1 2 3; do
+		if model_present "$image" "$model"; then
+			printf 'Model %s is in volume %s\n' "$model" "$model_volume"
+			return 0
+		fi
+		printf 'Pulling model %s into volume %s (attempt %d of 3)\n' "$model" "$model_volume" "$attempt"
+		# The server needs no model to start; the pull fails if it never
+		# answers within 60 seconds.
+		if MSYS_NO_PATHCONV=1 docker run --rm --name "$fill_container" --entrypoint /bin/sh \
+			-e OLLAMA_MODELS=/models -v "$model_volume:/models" "$image" -c '
+				ollama serve >/dev/null 2>&1 &
+				i=0
+				until ollama list >/dev/null 2>&1; do
+					i=$((i + 1))
+					[ "$i" -lt 60 ] || { echo "ollama serve did not start" >&2; exit 1; }
+					sleep 1
+				done
+				ollama pull "$1"' sh "$model"; then
+			continue
+		fi
+		if docker container inspect "$fill_container" >/dev/null 2>&1; then
+			printf 'Waiting for container %s, which another run started, to fill volume %s\n' \
+				"$fill_container" "$model_volume"
+			docker wait "$fill_container" >/dev/null 2>&1 || true
+		fi
+	done
+	if model_present "$image" "$model"; then
+		printf 'Model %s is in volume %s\n' "$model" "$model_volume"
+		return 0
+	fi
+	err "could not fill volume $model_volume with model $model; see the output above"
+	return 1
+}
+
+# e2e_vector runs the vector tier. The model and the Ollama image are read
+# from the shipped compose file (the papercuts service's EMBEDDING_MODEL
+# default and the ollama service's image), so their pins stay there only.
+e2e_vector() {
+	local model image
+	model=$(compose config papercuts | sed -n 's/^ *EMBEDDING_MODEL: *//p' | tr -d '\r')
+	image=$(compose --profile embeddings config --images ollama | tr -d '\r')
+	if [ -z "$model" ] || [ -z "$image" ]; then
+		err "cannot read the embedding model and the ollama image from $compose_file"
+		return 1
+	fi
+	export PAPERCUTS_E2E_MODEL=$model
+	ensure_model "$image" "$model"
+	compose_files+=(-f "$vector_override")
+	export COMPOSE_PROFILES=embeddings EMBEDDING_ENABLED=true
+	run_e2e e2e_vector
+}
+
 [ $# -eq 1 ] || usage
 cmd=$1
 
@@ -210,19 +338,20 @@ list)
 	MSYS_NO_PATHCONV=1 docker compose ls -a --filter name=papercuts-
 	exit 0
 	;;
-up | down | e2e) ;;
+up | down | e2e | e2e-vector) ;;
 *) usage ;;
 esac
 
 instance=$(instance_name)
-if [ "$cmd" = e2e ]; then
-	instance=$instance-e2e
-fi
+case "$cmd" in
+e2e) instance=$instance-e2e ;;
+e2e-vector) instance=$instance-e2e-vector ;;
+esac
 project=papercuts-$instance
 url=""
 
 require_docker
-if [ "$cmd" = e2e ] && ! command -v go >/dev/null 2>&1; then
+if [[ $cmd == e2e* ]] && ! command -v go >/dev/null 2>&1; then
 	err "go is required to run the e2e tests"
 	exit 1
 fi
@@ -236,4 +365,6 @@ env_dir=""
 trap '[ -z "$env_dir" ] || rm -rf "$env_dir"' EXIT
 make_empty_env_file
 
-"$cmd"
+# Each command runs the function of its name, with - as _ (e2e-vector runs
+# e2e_vector).
+"${cmd//-/_}"

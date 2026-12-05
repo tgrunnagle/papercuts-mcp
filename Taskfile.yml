@@ -134,6 +134,18 @@ tasks:
     cmds:
       - '"{{.BASH}}" scripts/deploy.sh e2e'
 
+  # The vector tier (build tag e2e_vector) drives an instance running the
+  # embeddings profile, <instance name>-e2e-vector, whose Ollama reads the
+  # pinned model from the host-wide volume papercuts-ollama-models; the first
+  # run on a host fills it. Not part of verify, to keep it fast; CI runs it.
+  test:e2e:vector:
+    desc: Run the e2e vector tier against a fresh instance with the real embedder (needs Docker; KEEP=1 keeps it)
+    preconditions: [*bash-precondition]
+    env:
+      KEEP: '{{.KEEP}}'
+    cmds:
+      - '"{{.BASH}}" scripts/deploy.sh e2e-vector'
+
   verify:
     desc: Run every verification tier (lint, test, test:integration, test:e2e), stopping at the first failure
     cmds:
