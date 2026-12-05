@@ -104,12 +104,15 @@ internal/mcpserver/       tool/prompt/resource registration + handlers
 internal/skills/          embedded skill markdown + templating
 internal/httpserver/      mux, /mcp, /healthz, /readyz, origin middleware, shutdown
 test/e2e/                 e2e tests against a deployed instance over HTTP (build tag `e2e`; run by `task test:e2e`)
+test/e2e/harness/         the e2e tiers' shared client: tool calls, run tags, cleanup
+test/e2e/vector/          the e2e vector tier (build tag `e2e_vector`; run by `task test:e2e:vector`)
+test/e2e/compose.vector.yml  the vector tier's compose override: the shared read-only model volume
 deploy/                   Dockerfile, docker-compose.yml
 .dockerignore             limits the image build context to the Go sources
 .github/                  CI workflow (ci.yml), Dependabot config
 scripts/                  shell scripts the Taskfile runs through Git Bash or bash (check-prereqs.sh, deploy.sh)
-Taskfile.yml              setup, build, test, test:integration, test:e2e, lint, fmt, verify, deploy, deploy:down,
-                          deploy:list; pins golangci-lint
+Taskfile.yml              setup, build, test, test:integration, test:e2e, test:e2e:vector, lint, fmt, verify,
+                          deploy, deploy:down, deploy:list; pins golangci-lint
 AGENTS.md                 targets, prerequisites, and the verification a change owes
 CLAUDE.md                 imports AGENTS.md for Claude Code
 ```
@@ -1469,10 +1472,31 @@ non-zero with a clear message if any are invalid.
 - **e2e (deployed instance):** Go tests under `test/e2e/` with the `e2e` build tag drive a deployed
   instance over HTTP, so they cover the image, the compose file, and the configuration as shipped.
   They differ from the in-process MCP tests above, which serve the handler on `httptest`.
-  `task test:e2e` removes any leftover `<instance name>-e2e` instance, deploys a fresh one with
-  embeddings off, runs the suite with `PAPERCUTS_E2E_URL` set to its URL, prints the server logs if
-  a test fails, and removes the instance (`task test:e2e KEEP=1` keeps it). Without `PAPERCUTS_E2E_URL` every
-  test fails rather than skips. `task verify` runs the tier after `task test:integration`.
+  There are two tiers, sharing a harness (`test/e2e/harness`) that connects, calls tools, and fails
+  a test with the tool's message on an unexpected `isError`. Each test writes under `repo_name`
+  values built from a run tag unique to one run of the suite and filters on them, and resolves every
+  papercut it created as `invalid` when it ends, so reruns against a kept instance neither see nor
+  match earlier runs' papercuts (the duplicate check spans every repo, §7.4, but checks no
+  `invalid` papercut). Seed reports pass `confirm_new: true`; tests run sequentially.
+  - The **default tier** (`e2e` tag): `task test:e2e` removes any leftover `<instance name>-e2e`
+    instance, deploys a fresh one with embeddings off, runs the suite with `PAPERCUTS_E2E_URL` set
+    to its URL, prints the server logs if a test fails, and removes the instance
+    (`task test:e2e KEEP=1` keeps it). It covers the protocol surface (instructions, tools and
+    annotations, prompts, resources, origin validation, `/healthz`) and checks that every search
+    reports `degraded: ["vector"]`. `task verify` runs it after `task test:integration`.
+  - The **vector tier** (`e2e_vector` tag, `test/e2e/vector/`): `task test:e2e:vector` does the
+    same with an `<instance name>-e2e-vector` instance running the `embeddings` profile at its
+    shipped settings. Its Ollama reads the pinned model from `papercuts-ollama-models`, a host-wide
+    volume filled once and mounted read-only through `test/e2e/compose.vector.yml`. Its `TestMain`
+    repeats a query-mode search until the response has no `degraded`, for at most 120 s, because
+    `/readyz` checks only the database and the first embed on a CPU can outlast
+    `EMBEDDING_TIMEOUT`. It then checks that a paraphrase sharing no word with a seeded papercut
+    finds it first with `match: ["vector"]`. A vector test fails when a search still carries
+    `degraded`, so the tier never passes against an embeddings-off instance. `task verify` does not
+    run it.
+
+  Without `PAPERCUTS_E2E_URL` every test in either tier fails rather than skips, naming its task
+  target.
 - **Container smoke test (CI):** `docker compose up` with `COMPOSE_PROFILES=` (empty, so Ollama
   and the model pull are skipped) and `EMBEDDING_ENABLED=false`, wait for `/readyz`, run one MCP
   `tools/list` (`scripts/ci-smoke.sh`, the `smoke` job). It also checks the resolved compose config:
@@ -1480,9 +1504,10 @@ non-zero with a clear message if any are invalid.
 - **Image checks (CI):** the `docker` job builds `deploy/Dockerfile` and runs
   `scripts/ci-image.sh`: multi-arch digest pins, size under 30 MB, non-root user and no shell, the
   environment and version stamp, and a container beside pgvector reaching Docker health `healthy`.
-- **CI (GitHub Actions):** `gofmt`/`golangci-lint` (with the `integration`
-  and `e2e` tags, so the integration and e2e tests are linted too), `task test`,
-  `task test:integration`, and `task test:e2e`, which builds the image. To keep CI cheap, draft
+- **CI (GitHub Actions):** `gofmt`/`golangci-lint` (with the `integration`,
+  `e2e`, and `e2e_vector` tags, so the integration tests and both e2e tiers are linted too), `task test`,
+  `task test:integration`, `task test:e2e`, which builds the image, and `task test:e2e:vector` (the
+  `e2e-vector` job, which first frees the runner's disk for the Ollama image). To keep CI cheap, draft
   pull requests run nothing; the checks run when a PR is ready for review and on pushes to `main`.
   The integration and e2e suites run on pull requests too.
 
