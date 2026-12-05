@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -352,4 +354,10 @@ func Object(t testing.TB, m map[string]any, key string) map[string]any {
 		t.Fatalf("%s = %v, want an object", key, m[key])
 	}
 	return o
+}
+
+// Num returns n as the go-sdk decodes a number in structuredContent, a
+// json.Number, so a test can compare an output's count with ==.
+func Num(n int) json.Number {
+	return json.Number(strconv.Itoa(n))
 }
