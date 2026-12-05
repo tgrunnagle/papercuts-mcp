@@ -1,6 +1,6 @@
 # papercuts-mcp — Design (v1 / MVP)
 
-Status: draft for review · Last updated: 2026-12-04
+Status: v1 implemented (#10 and its sub-issues; packaging and docs in #26) · Last updated: 2026-12-04
 
 ## 1. Summary
 
@@ -40,7 +40,8 @@ for local deployment.
   out for the MCP Skills extension, and as MCP **prompts** (§8.4).
 - **Basic secret redaction on write.** Reports and addendums can't be edited, so a leaked token
   would otherwise be permanent.
-- One-command local deployment: `docker compose up`.
+- One-command local deployment: after a one-time `cp deploy/.env.example deploy/.env`,
+  `docker compose -f deploy/docker-compose.yml up`.
 
 ### 1.2 Non-goals (v1)
 
@@ -1373,32 +1374,40 @@ non-zero with a clear message if any are invalid.
   `CGO_ENABLED=0` and `-trimpath -ldflags "-s -w -X main.version=…"`. The runtime stage is
   `gcr.io/distroless/static:nonroot`, pinned by digest. Sets `PAPERCUTS_HTTP_ADDR=0.0.0.0:8080` (but
   not `PAPERCUTS_PUBLISH_HOST`) and exposes 8080. Its `HEALTHCHECK` runs
-  `papercuts-mcp healthcheck`, a tiny subcommand that GETs `/healthz`, because distroless has no
-  curl; the `HEALTHCHECK` arrives with that subcommand (#26), and until then readiness is polled
-  from the host. The build context is the repository root, and `.dockerignore` admits only
+  `papercuts-mcp healthcheck` in exec form by absolute path, a tiny subcommand that GETs
+  `/healthz`, because distroless has no curl or shell. `healthcheck` reads only
+  `PAPERCUTS_HTTP_ADDR`; for an empty or unspecified host (`:8080`, `0.0.0.0`, `[::]`) it dials
+  `127.0.0.1`, otherwise the configured host. It gives up after 3 s, prints nothing on success and
+  one line on failure, and exits 1 on any failure (Docker reserves 2). The `HEALTHCHECK` probes
+  every second during a 30 s start period, so a healthy server is marked within seconds. The build
+  context is the repository root, and `.dockerignore` admits only
   `go.mod`, `go.sum`, `cmd/`, and `internal/`.
 - **docker-compose.yml:** sets the top-level `name: papercuts`, so a bare `docker compose up`
   uses the project `papercuts`. No service sets `container_name`, and `papercuts` sets no `image:`,
   so every network, volume, container, and image name derives from the project, and the
   per-checkout instances of `task deploy` (project `papercuts-<instance name>`, see `AGENTS.md`)
-  run beside it without colliding. The `ollama` and `ollama-pull` services, the `embeddings`
-  profile, and `.env` (with its documented local-only default password) arrive with #26; the
-  bullets below describe them as planned.
+  run beside it without colliding. Compose reads `deploy/.env`, next to the compose file (a root
+  `.env` is not read); it is created once from the committed `deploy/.env.example` with
+  `cp deploy/.env.example deploy/.env`, and is ignored by git. Every command runs from the
+  repository root as `docker compose -f deploy/docker-compose.yml …`. The services are `postgres`,
+  `ollama`, `ollama-pull`, and `papercuts`:
   - `postgres`: `pgvector/pgvector:<pgvector 0.8.x>-pg17`, pinned (iterative scans need 0.8; §7.1).
     Named volume, `pg_isready -h 127.0.0.1` healthcheck (over TCP: on an empty volume the entrypoint
     first runs a temporary socket-only server, which a socket probe would report as ready).
-    `POSTGRES_USER` and `POSTGRES_DB` default to `papercuts`. `POSTGRES_PASSWORD` has no default:
-    compose fails naming it when it is unset, and the deploy targets pass a fixed local-only value.
-    Once #26 adds `.env`, all three come from it, with a documented local-only default password.
+    `POSTGRES_USER` and `POSTGRES_DB` default to `papercuts`; all three come from `deploy/.env`,
+    whose example holds a documented local-only default password. `POSTGRES_PASSWORD` has no
+    default in the compose file: compose fails naming it when it is unset, and the deploy targets
+    pass a fixed local-only value.
     **No host port is published.** The postgres image applies `POSTGRES_PASSWORD` only when it initializes an empty
     volume, so the README says to set it in `.env` before the first `up`, and gives the steps to
     change it later (`ALTER USER … PASSWORD …` inside the container, then update `.env`; or remove
     the volume, losing the data).
-  - `ollama`: `ollama/ollama`, pinned to a version, named volume for models, healthcheck. In the
-    `embeddings` profile. No host port is published.
+  - `ollama`: `ollama/ollama`, pinned to a version, named volume for models, healthcheck running
+    `ollama list` (the image has no curl or wget). In the `embeddings` profile. No host port is
+    published.
   - `ollama-pull`: one-shot `ollama pull nomic-embed-text:<pinned tag>`, with
     `OLLAMA_HOST=http://ollama:11434` and `depends_on: ollama (healthy)`. In the `embeddings`
-    profile.
+    profile. The tag appears only here and in the `papercuts` service's default `EMBEDDING_MODEL`.
   - `papercuts`: `PAPERCUTS_DATABASE_URL` built from the `.env` user and database, without the
     password, which is passed separately as `PGPASSWORD`, so a password containing `@`, `/`, `:`,
     or `#` needs no URL encoding. Depends on postgres (healthy) and on ollama-pull (completed,
@@ -1408,7 +1417,12 @@ non-zero with a clear message if any are invalid.
     targets use), and the same `PAPERCUTS_PUBLISH_HOST` value is passed into the container, so changing
     the published address brings the warning back. The README's override guidance says to change
     `PAPERCUTS_PUBLISH_HOST` rather than add a `ports` entry, which compose would append (§9).
-  - `.env` sets `COMPOSE_PROFILES=embeddings`, so `docker compose up` includes Ollama by default.
+    `EMBEDDING_ENABLED` defaults to `true` and `EMBEDDING_MODEL` to the pulled tag; every other §9
+    variable except `PAPERCUTS_HTTP_ADDR` passes through from `deploy/.env` or the shell when set
+    there. `stop_grace_period: 20s`, because the server drains for up to 15 s and Docker's default
+    grace is 10 s.
+  - `deploy/.env.example` sets `COMPOSE_PROFILES=embeddings`, so `up` includes Ollama by default;
+    `COMPOSE_PROFILES=` in the shell overrides it. The deploy targets clear it.
 - **Pinned versions.** Images are pinned by version or digest, and the model by tag, because a new
   Ollama or model build can change vectors and make stored embeddings incomparable without any
   error. Dependabot (or Renovate) proposes updates for images, Go modules, and Actions; a model
@@ -1431,9 +1445,9 @@ non-zero with a clear message if any are invalid.
   a separate database per call, migrated with the production runner. Integration tests and the
   helper carry the `integration` build tag and run with `task test:integration`; `task test` stays
   unit-only and needs no Docker. Without a reachable Docker daemon the helper fails the test
-  rather than skipping it. The image reference is a constant in `internal/testdb` and is repeated
-  in `deploy/docker-compose.yml`, so changing one means changing both; #26 makes the helper read
-  it from the compose file, so a Dependabot bump updates both. Covers migrations up and down, the
+  rather than skipping it. The helper starts the exact image of the `postgres` service in
+  `deploy/docker-compose.yml`, read by `internal/deployfiles` (no build tag, so its tests run under
+  `task test`), so a Dependabot bump updates both; a missing file or key fails the tests. Covers migrations up and down, the
   immutability triggers, the metadata CHECK constraints, migration 0002 down and up again (with a
   different dimension) leaving every row stale, `reindex` producing the same projection as
   incremental writes and refusing to run while a server holds its lock, context containment
@@ -1461,7 +1475,11 @@ non-zero with a clear message if any are invalid.
   test fails rather than skips. `task verify` runs the tier after `task test:integration`.
 - **Container smoke test (CI):** `docker compose up` with `COMPOSE_PROFILES=` (empty, so Ollama
   and the model pull are skipped) and `EMBEDDING_ENABLED=false`, wait for `/readyz`, run one MCP
-  `tools/list`.
+  `tools/list` (`scripts/ci-smoke.sh`, the `smoke` job). It also checks the resolved compose config:
+  pins, the one loopback port, the publish host, and the password kept out of the URL.
+- **Image checks (CI):** the `docker` job builds `deploy/Dockerfile` and runs
+  `scripts/ci-image.sh`: multi-arch digest pins, size under 30 MB, non-root user and no shell, the
+  environment and version stamp, and a container beside pgvector reaching Docker health `healthy`.
 - **CI (GitHub Actions):** `gofmt`/`golangci-lint` (with the `integration`
   and `e2e` tags, so the integration and e2e tests are linted too), `task test`,
   `task test:integration`, and `task test:e2e`, which builds the image. To keep CI cheap, draft
@@ -1479,8 +1497,8 @@ Each **epic** is a parent issue and each numbered item is a child issue. Depende
 Items 0.1, 0.2, and 0.3 landed together as one issue (#11).
 
 - **0.1 Repo layout, Taskfile, lint, CI.** AC: the §3.1 directory skeleton; `task build test lint`;
-  a GitHub Actions workflow running lint and unit tests. The Docker build job lands with the
-  Dockerfile (6.1).
+  a GitHub Actions workflow running lint and unit tests. The Docker build job landed with the
+  `HEALTHCHECK` in #26 (6.1).
 - **0.2 Config and logging.** ← 0.1. AC: every §9 variable parsed and validated, with typed errors;
   loopback default address and a warning on non-loopback binds (an info line instead only when
   `PAPERCUTS_PUBLISH_HOST` is a loopback address); slog setup; unit tests.
@@ -1672,7 +1690,11 @@ Items 5.1, 5.2, and 5.3 landed together as one issue (#25), after 5.0.
   E2E tests; the resources and prompts appear in Claude Code.
 
 ### Epic 6 — Packaging and docs
-- **6.1 Dockerfile.** ← 0.3. AC: §10 image, with base images pinned by digest; non-root;
+Items 6.1 to 6.4 landed together as one issue (#26), after 4.1 (`healthcheck` needs `/healthz`) and
+the six tools, which the README's example and the smoke test call. #32 added the Dockerfile without
+`HEALTHCHECK` and the compose file with `postgres` and `papercuts` earlier, for the e2e tier.
+
+- **6.1 Dockerfile.** ← 4.1. AC: §10 image, with base images pinned by digest; non-root;
   `HEALTHCHECK`; under 30 MB; a CI job that builds the image.
 - **6.2 docker-compose stack.** ← 6.1, 2.1. AC: §10 services, credentials from `.env` (password
   passed as `PGPASSWORD`, tested with a password containing `@` and `/`), and the

@@ -1,8 +1,356 @@
 # papercuts-mcp
 
-An [MCP](https://modelcontextprotocol.io) server written in Go.
+An [MCP](https://modelcontextprotocol.io) server that AI agents use to **record** and **retrieve**
+workflow papercuts: gotchas, recurring workarounds, flaky tools, misleading docs, and other friction
+that keeps costing time across sessions.
 
-Status: design phase — see [`docs/`](docs/).
+An agent uses the retrieved papercuts in one of two ways, depending on why the session exists:
+
+- **Workaround mode.** At the start of a task, or on hitting an error, the agent searches for known
+  papercuts that match its context and applies the documented workarounds instead of rediscovering
+  them.
+- **Fix mode.** In a session meant to pay down friction, the agent lists the highest-impact active
+  papercuts, plans fixes, links issues and PRs, and resolves papercuts once they are fixed.
+
+A papercut is one **report** (title, description, optional workaround, and context such as the
+repository) plus **addendums**: each **occurrence** of it, later notes and workarounds, and state
+changes. Reports and addendums are never edited or deleted; status, severity, and links are
+metadata that can be. The server stores everything in Postgres with pgvector and searches it with
+full-text, trigram, and semantic vector matching. Embeddings come from any OpenAI-compatible
+embeddings API, by default a local Ollama.
+
+> **Local use only.** v1 has no authentication: anyone who can reach the port can read and write
+> every papercut. It is meant to run on your own machine. The compose stack publishes the server's
+> port on the loopback address `127.0.0.1` only, by default, and nothing else in the stack is
+> published. Keep it that way unless you understand the trade-off (see
+> [Publishing on another address](#publishing-on-another-address)).
+
+The design, with every decision behind it, is in [`docs/design/mvp.md`](docs/design/mvp.md).
+
+## Quickstart
+
+**Prerequisites:** Docker with **Docker Compose 2.20 or later** (`docker compose -f deploy/docker-compose.yml version` prints it), which
+the stack needs to start without Ollama. Run every command below from the repository root.
+
+1. Create the environment file from the example. Compose reads `deploy/.env`, the file next to
+   the compose file; a `.env` at the repository root is not read. `deploy/.env` is ignored by git.
+
+   ```sh
+   cp deploy/.env.example deploy/.env
+   ```
+
+2. **Set the Postgres password now, before the first `up`.** Edit `POSTGRES_PASSWORD` in
+   `deploy/.env`. The postgres image applies the password only when it initializes an empty data
+   volume, so changing the file afterwards does not change the database's password (see
+   [Changing the Postgres password](#changing-the-postgres-password)). The example's value is a
+   local-only default; the database is not published outside the stack's network either way.
+
+3. Start the stack: Postgres, Ollama, a one-shot container that pulls the embedding model, and the
+   server. The first `up` builds the server image and downloads the model, a few hundred
+   megabytes.
+
+   ```sh
+   docker compose -f deploy/docker-compose.yml up -d
+   ```
+
+4. Check that the server is ready:
+
+   ```sh
+   curl http://localhost:8080/readyz
+   ```
+
+   It prints `ready` once the database is reachable and migrated. `GET /healthz` says only that the
+   process is alive. The MCP endpoint is `http://localhost:8080/mcp`.
+
+Other everyday commands:
+
+```sh
+docker compose -f deploy/docker-compose.yml ps -a              # what is running, and health
+docker compose -f deploy/docker-compose.yml logs -f papercuts  # the server's JSON logs
+docker compose -f deploy/docker-compose.yml down               # stop; the data volumes stay
+```
+
+### Changing the Postgres password
+
+The password in `deploy/.env` is applied to the database only once, when the `postgres` container
+initializes its empty volume. To change it later, pick one:
+
+- **Keep the data.** Change the password inside the database, then update `deploy/.env` to match
+  and recreate the containers:
+
+  ```sh
+  docker compose -f deploy/docker-compose.yml exec postgres psql -U papercuts -d papercuts -c "ALTER USER papercuts PASSWORD 'new-password'"
+  # edit POSTGRES_PASSWORD=new-password in deploy/.env, then:
+  docker compose -f deploy/docker-compose.yml up -d
+  ```
+
+  Use your `POSTGRES_USER` and `POSTGRES_DB` if you changed them.
+
+- **Start over.** Remove the stack with its volumes, set the new password in `deploy/.env`, and
+  start again. **This deletes every papercut**, and the downloaded model, which the next `up`
+  pulls again.
+
+  ```sh
+  docker compose -f deploy/docker-compose.yml down -v
+  docker compose -f deploy/docker-compose.yml up -d
+  ```
+
+The server receives the password as `PGPASSWORD`, separately from `PAPERCUTS_DATABASE_URL`, so any
+character works in it without URL encoding.
+
+### Running without Ollama
+
+To skip Ollama and the model download, start the stack with the `embeddings` profile off and
+embeddings disabled, either for one command:
+
+```sh
+COMPOSE_PROFILES= EMBEDDING_ENABLED=false docker compose -f deploy/docker-compose.yml up -d
+```
+
+or for good, by setting `COMPOSE_PROFILES=` (empty) and adding `EMBEDDING_ENABLED=false` in
+`deploy/.env`. A value set in the shell overrides `deploy/.env`. Only `postgres` and `papercuts`
+start.
+
+Search then uses **full-text and trigram matching only**: it still finds papercuts that share words
+or close spellings with the query, but no longer ones that mean the same thing in other words, and
+the duplicate check on a new report relies on title matches alone. If you leave
+`EMBEDDING_ENABLED=true` without Ollama, the server still starts and stores reports without
+vectors, and each search says `"degraded": ["vector"]`. Once an embedder is reachable, the server's
+background worker embeds every papercut it skipped.
+
+## Connect a client
+
+**Claude Code:**
+
+```sh
+claude mcp add --transport http papercuts http://localhost:8080/mcp
+```
+
+**Any other client** that supports streamable HTTP takes this server entry, under whatever key the
+client uses for its MCP servers (for example `"mcpServers": {"papercuts": …}`):
+
+```json
+{"type": "http", "url": "http://localhost:8080/mcp"}
+```
+
+The client then offers:
+
+- **Six tools.**
+
+  | Tool | Use it to |
+  |---|---|
+  | `papercuts_search` | Find papercuts by query and context, or browse them by state, severity, and recency |
+  | `papercuts_get` | Read papercuts in full, with their addendums |
+  | `papercuts_report` | Report a new papercut; it returns `possible_duplicates` instead when one already exists |
+  | `papercuts_record_occurrence` | Record that you hit a known papercut again (`reopen: true` for a fixed one that came back) |
+  | `papercuts_add_addendum` | Add a better workaround or a note |
+  | `papercuts_update` | Change severity, resolve, reactivate, or link issues and PRs |
+
+- **Four prompts** with the usage guidance agents need: `papercuts-overview` (what a papercut is,
+  and the two modes), `papercuts-check` (the task-start search), `papercuts-filing` (when and how to
+  report), and `papercuts-fix` (planning and resolving fixes). Claude Code offers each one as a
+  slash command, for example `/mcp__papercuts__papercuts-check`. The same guidance is readable as
+  resources at `skill://<name>/SKILL.md`, laid out for the MCP Skills extension (SEP-2640), together
+  with the context-keys reference. v1 does not declare that extension, so
+  clients list these as prompts and resources.
+
+The server's instructions, sent in the MCP handshake, tell agents to search before non-trivial work
+and to report friction that cost them time.
+
+**Never put secrets in papercuts**: no tokens, passwords, keys, or credentials, in any field,
+context, or search query. Reports and addendums can't be edited or deleted. The server redacts
+likely secrets on every write (`PAPERCUTS_REDACT=true`) and says what it replaced, but redaction is
+a safety net, not a guarantee.
+
+### Worked example
+
+An agent starts a task in `acme/web` and checks for known papercuts (workaround mode):
+
+```json
+papercuts_search {"query": "make dev port 5432 already allocated", "context_prefer": {"repo_name": "acme/web"}}
+→ {"results": []}
+```
+
+Nothing is known yet. `make dev` then fails because a Postgres on the host holds port 5432.
+After getting past it, the agent reports the papercut:
+
+```json
+papercuts_report {
+  "title": "make dev fails: port 5432 is already allocated",
+  "description": "Running make dev in acme/web fails with \"Bind for 0.0.0.0:5432 failed: port is already allocated\" when a Postgres installed on the host is running.",
+  "workaround": "Stop the host Postgres (brew services stop postgresql) before make dev.",
+  "severity": "medium",
+  "context": {"repo_name": "acme/web", "tool": "make"}
+}
+→ {"status": "created", "papercut": {"id": 1, "occurrence_count": 1, "current_workaround": "Stop the host Postgres …", …}}
+```
+
+A later session hits the same thing and tries to report it again. The server finds the existing
+papercut and creates nothing:
+
+```json
+papercuts_report {
+  "title": "make dev: port 5432 already allocated",
+  "description": "make dev failed because port 5432 was taken by a local Postgres.",
+  "context": {"repo_name": "acme/web", "tool": "make"}
+}
+→ {"status": "possible_duplicates", "candidates": [{"id": 1, "match_kind": "duplicate", …}], "next_steps": {…}}
+```
+
+So the agent records an occurrence on papercut 1 instead:
+
+```json
+papercuts_record_occurrence {"id": 1, "body": "Hit again on a fresh laptop with Postgres.app running.", "context": {"repo_name": "acme/web"}}
+→ {"papercut": {"id": 1, "occurrence_count": 2, …}}
+```
+
+Later, in a session meant to fix friction (fix mode), an agent browses the repository's papercuts
+by how often they happen, reads the top one, fixes it, and resolves it once the fix merges:
+
+```json
+papercuts_search {"context_filter": {"repo_name": "acme/web"}, "sort": "occurrences"}
+→ {"results": [{"id": 1, "occurrence_count": 2, …}]}
+
+papercuts_get {"ids": [1]}
+→ {"papercuts": [{"id": 1, "report": {…}, "addendums": [{"kind": "occurrence", …}], …}]}
+
+papercuts_update {
+  "id": 1,
+  "active": false,
+  "resolution": "fixed",
+  "resolution_note": "The dev Postgres now listens on 5433 (acme/web#123).",
+  "context_patch": {"github": {"pr_url": "https://github.com/acme/web/pull/123"}}
+}
+→ {"metadata": {"active": false, "resolution": "fixed", …}, "papercut": {…}}
+```
+
+If the problem comes back, `papercuts_record_occurrence` with `"reopen": true` records the
+regression and reactivates the papercut.
+
+## Configuration
+
+The server reads only environment variables, validates them at startup, and exits with a message
+naming each invalid one. Only an unset variable takes its default; one set to the empty string is
+validated as empty.
+
+With the compose stack, set them in `deploy/.env`. The stack sets `PAPERCUTS_DATABASE_URL`,
+`PGPASSWORD`, and `PAPERCUTS_PUBLISH_HOST` itself from the values below them in this list, uses
+`nomic-embed-text:v1.5` as the default `EMBEDDING_MODEL`, and passes every other variable in the
+table through from `deploy/.env` (or the shell) when it is set there. The image fixes
+`PAPERCUTS_HTTP_ADDR` at `0.0.0.0:8080`.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `PAPERCUTS_HTTP_ADDR` | `127.0.0.1:8080` | `host:port` to listen on. The Docker image sets `0.0.0.0:8080`. `serve` logs a warning on a non-loopback bind, unless `PAPERCUTS_PUBLISH_HOST` is a loopback address. |
+| `PAPERCUTS_PUBLISH_HOST` | unset | The host address the container's port is published on, an IP literal (`127.0.0.1`, not `localhost`). Compose uses it for the port mapping and passes it to the server; the stack's default is `127.0.0.1`. |
+| `PAPERCUTS_DATABASE_URL` | — (required) | A `postgres://` URL or libpq keyword/value string. Keep the password out of it and pass it as `PGPASSWORD`. |
+| `PAPERCUTS_AUTO_MIGRATE` | `true` | Apply pending database migrations when `serve` starts. |
+| `PAPERCUTS_ALLOWED_ORIGINS` | `http://localhost:*,http://127.0.0.1:*` | Browser origins allowed to call `/mcp`; requests without an `Origin` header are always allowed. Empty allows none. |
+| `PAPERCUTS_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. Logs go to stderr. |
+| `PAPERCUTS_LOG_FORMAT` | `json` | `json` or `text`. |
+| `EMBEDDING_ENABLED` | `true` | `false` turns semantic search off; search uses full-text and trigram matching only. |
+| `EMBEDDING_BASE_URL` | `http://ollama:11434/v1` | An OpenAI-compatible embeddings API. The default is the stack's Ollama. |
+| `EMBEDDING_MODEL` | `nomic-embed-text` | The compose stack sets `nomic-embed-text:v1.5`, the tag it pulls. |
+| `EMBEDDING_DIMENSIONS` | `768` | 1 to 2000. Must match the model's output; see [Changing the embedding model or dimension](#changing-the-embedding-model-or-dimension). |
+| `EMBEDDING_REQUEST_DIMENSIONS` | `false` | Send `dimensions` in embedding requests, for models that shorten their output on request (OpenAI `text-embedding-3-*`). |
+| `EMBEDDING_API_KEY` | empty | Sent as a bearer token. Never logged. |
+| `EMBEDDING_DOCUMENT_PREFIX` | `search_document: ` | Prepended to embedded papercut text. Set it empty for OpenAI models. |
+| `EMBEDDING_QUERY_PREFIX` | `search_query: ` | Prepended to embedded search queries. Set it empty for OpenAI models. |
+| `EMBEDDING_TIMEOUT` | `5s` | Per embedding request, a Go duration. |
+| `EMBEDDING_BACKFILL_INTERVAL` | `30s` | How often the background worker embeds papercuts that have no current vector. |
+| `SEARCH_TRIGRAM_THRESHOLD` | `0.3` | Word-similarity threshold for the search trigram list, in (0, 1]. |
+| `DEDUP_VECTOR_THRESHOLD` | `0.85` | Vector similarity at which a new report is an outright duplicate, in (0, 1]. |
+| `DEDUP_TRIGRAM_THRESHOLD` | `0.6` | Title similarity at which a new report is an outright duplicate, in (0, 1]. |
+| `DEDUP_REGRESSION_WINDOW_DAYS` | `90` | How many days back fixed papercuts are checked for regressions. |
+| `PAPERCUTS_REDACT` | `true` | Redact likely secrets on every write. A safety net, not a guarantee. |
+
+**Where papercut text goes.** The embedder receives the text of every papercut (title,
+description, and current workaround) and every search query, after redaction. With the default
+Ollama setup it never leaves your machine. With a hosted `EMBEDDING_BASE_URL`, such as OpenAI's
+`https://api.openai.com/v1`, it is sent to that provider. To use OpenAI, set `EMBEDDING_BASE_URL`,
+`EMBEDDING_API_KEY`, `EMBEDDING_MODEL` (for example `text-embedding-3-small`, 1536 dimensions),
+`EMBEDDING_DIMENSIONS`, and both prefixes empty (`EMBEDDING_DOCUMENT_PREFIX=` and
+`EMBEDDING_QUERY_PREFIX=`) in `deploy/.env`, and set `COMPOSE_PROFILES=` so Ollama does not start.
+
+### Publishing on another address
+
+The server's port is published on `PAPERCUTS_PUBLISH_HOST`, `127.0.0.1` by default. To publish it
+on another address, set `PAPERCUTS_PUBLISH_HOST` in `deploy/.env` to that IP address (an IP literal:
+compose rejects `localhost` in a port mapping), for example `0.0.0.0` for every interface. The
+server then logs a warning at startup that it is reachable from other hosts without
+authentication.
+
+Do **not** add a `ports` entry in a compose override file instead. Compose appends override ports
+to the ones already mapped rather than replacing them, so the server would be published on an
+address that `PAPERCUTS_PUBLISH_HOST`, and therefore the server's warning, knows nothing about.
+`PAPERCUTS_HOST_PORT` changes the host port (default `8080`).
+
+### Changing the embedding model or dimension
+
+Stored vectors are only comparable with vectors from the same model and dimension, which is why the
+model is pinned by tag. Changing the model is deliberate:
+
+- **Another model, same dimension.** Change `EMBEDDING_MODEL` (and, for Ollama, the `ollama-pull`
+  tag in `deploy/docker-compose.yml` to match) and restart. At startup the server marks every
+  vector from another model stale, and its background worker re-embeds them; search works
+  throughout, without vectors for the stale rows.
+- **Another dimension.** The vector column has to change, which needs the server stopped. Set
+  `EMBEDDING_DIMENSIONS=N` in `deploy/.env` (plus the model, if it changes, and
+  `EMBEDDING_REQUEST_DIMENSIONS=true` for a model that shortens its output on request), then:
+
+  ```sh
+  docker compose -f deploy/docker-compose.yml stop papercuts
+  docker compose -f deploy/docker-compose.yml run --rm papercuts reembed --dims N
+  docker compose -f deploy/docker-compose.yml up -d papercuts
+  ```
+
+  `reembed --dims N` refuses to run while a server is running, and `N` must equal
+  `EMBEDDING_DIMENSIONS`. It changes the column and re-embeds every papercut before it exits.
+
+## Run without compose
+
+The image runs on its own against any Postgres 17 with pgvector 0.8 or later that the container can
+reach. Always publish its port on loopback, `-p 127.0.0.1:8080:8080`, and tell the server so with
+`PAPERCUTS_PUBLISH_HOST`:
+
+```sh
+docker network create papercuts
+docker run -d --name papercuts-db --network papercuts \
+  -e POSTGRES_USER=papercuts -e POSTGRES_DB=papercuts -e POSTGRES_PASSWORD=change-me \
+  -v papercuts-db:/var/lib/postgresql/data pgvector/pgvector:0.8.4-pg17
+docker build -f deploy/Dockerfile -t papercuts-mcp .
+docker run -d --name papercuts-mcp --network papercuts -p 127.0.0.1:8080:8080 \
+  -e PAPERCUTS_PUBLISH_HOST=127.0.0.1 \
+  -e PAPERCUTS_DATABASE_URL='postgres://papercuts@papercuts-db:5432/papercuts?sslmode=disable' \
+  -e PGPASSWORD=change-me -e EMBEDDING_ENABLED=false \
+  papercuts-mcp
+curl http://localhost:8080/readyz
+```
+
+Start the server once Postgres accepts connections (a few seconds after its first start); the
+server exits if it cannot connect. To use embeddings, point `EMBEDDING_BASE_URL` at a reachable
+embedder instead of disabling them.
+
+> **Warning:** never publish the port as `-p 8080:8080`. That publishes the unauthenticated server
+> on every interface of the host, and Docker's port publishing bypasses host firewalls such as ufw,
+> so anyone on your network can read and write your papercuts.
+
+The image's `HEALTHCHECK` runs `papercuts-mcp healthcheck`, which sends `GET /healthz` to the
+server inside the container, so `docker ps` shows the container's health.
+
+## Commands
+
+The binary's subcommands, for example through
+`docker compose -f deploy/docker-compose.yml run --rm papercuts <command>`:
+
+| Command | What it does |
+|---|---|
+| `serve` | Runs the MCP server (the default). |
+| `migrate up\|down\|status` | Applies, rolls back, or lists database migrations. `serve` applies them itself unless `PAPERCUTS_AUTO_MIGRATE=false`. |
+| `reembed [--dims N] [--all]` | Re-embeds stale papercuts and those from another model (`--all`: every papercut); `--dims N` first changes the vector dimension. Needs the server stopped. |
+| `reindex` | Rebuilds the derived search data from the record. Needs the server stopped. |
+| `healthcheck` | Exits 0 when the local server answers `GET /healthz`; reads only `PAPERCUTS_HTTP_ADDR`. |
+| `version` | Prints the version. |
 
 ## Development
 
@@ -13,7 +361,9 @@ Builds and tests run through [Task](https://taskfile.dev) targets on macOS, Linu
 - `task build` builds `bin/papercuts-mcp`.
 - `task test` runs the unit tests. It needs no Docker.
 - `task test:integration` also runs the integration tests (build tag `integration`) against a
-  Postgres container started with testcontainers-go. It needs a reachable Docker daemon and fails
-  without one.
+  Postgres container started with testcontainers-go, the image `deploy/docker-compose.yml` pins. It
+  needs a reachable Docker daemon and fails without one.
+- `task test:e2e` deploys a throwaway instance of the stack and runs the e2e tests against it.
 - `task lint` runs golangci-lint, including the gofmt check.
-- `task verify` runs lint, unit, and integration tests, stopping at the first failure.
+- `task docker:build` builds the server image.
+- `task verify` runs lint, unit, integration, and e2e tests, stopping at the first failure.
