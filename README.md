@@ -101,14 +101,14 @@ character works in it without URL encoding.
 ### Running without Ollama
 
 To skip Ollama and the model download, start the stack with the `embeddings` profile off and
-embeddings disabled, either for one command:
+embeddings disabled, either for one command, in bash or zsh (Git Bash on Windows):
 
 ```sh
 COMPOSE_PROFILES= EMBEDDING_ENABLED=false docker compose -f deploy/docker-compose.yml up -d
 ```
 
-or for good, by setting `COMPOSE_PROFILES=` (empty) and adding `EMBEDDING_ENABLED=false` in
-`deploy/.env`. A value set in the shell overrides `deploy/.env`. Only `postgres` and `papercuts`
+or for good, and in any shell, by setting `COMPOSE_PROFILES=` (empty) and adding
+`EMBEDDING_ENABLED=false` in `deploy/.env`. A value set in the shell overrides `deploy/.env`. Only `postgres` and `papercuts`
 start.
 
 Search then uses **full-text and trigram matching only**: it still finds papercuts that share words
@@ -233,9 +233,10 @@ The server reads only environment variables, validates them at startup, and exit
 naming each invalid one. Only an unset variable takes its default; one set to the empty string is
 validated as empty.
 
-With the compose stack, set them in `deploy/.env`. The stack sets `PAPERCUTS_DATABASE_URL`,
-`PGPASSWORD`, and `PAPERCUTS_PUBLISH_HOST` itself from the values below them in this list, uses
-`nomic-embed-text:v1.5` as the default `EMBEDDING_MODEL`, and passes every other variable in the
+With the compose stack, set them in `deploy/.env`. The stack builds `PAPERCUTS_DATABASE_URL` and
+`PGPASSWORD` from `POSTGRES_USER`, `POSTGRES_DB`, and `POSTGRES_PASSWORD` in `deploy/.env` (see
+[Quickstart](#quickstart)), sets `PAPERCUTS_PUBLISH_HOST` from the variable of the same name
+(default `127.0.0.1`), uses `nomic-embed-text:v1.5` as the default `EMBEDDING_MODEL`, and passes every other variable in the
 table through from `deploy/.env` (or the shell) when it is set there. The image fixes
 `PAPERCUTS_HTTP_ADDR` at `0.0.0.0:8080`.
 

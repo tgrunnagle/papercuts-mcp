@@ -97,10 +97,7 @@ jobs:
       # daemon, runs test/e2e against it, and removes it.
       - run: task test:e2e
 
-  # The server image (docs/design/mvp.md § 10): builds deploy/Dockerfile with
-  # VERSION=ci-test, then scripts/ci-image.sh checks the digest pins, size,
-  # user, environment, version stamp, and HEALTHCHECK, and starts the image
-  # beside a pgvector container until Docker reports it healthy.
+  # The server image (docs/design/mvp.md § 10). The checks: scripts/ci-image.sh.
   docker:
     if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
@@ -115,11 +112,8 @@ jobs:
       - run: task docker:build IMAGE=papercuts-mcp:ci VERSION=ci-test
       - run: scripts/ci-image.sh papercuts-mcp:ci ci-test
 
-  # The container smoke test (docs/design/mvp.md § 11): scripts/ci-smoke.sh
-  # checks the resolved compose config, runs the stack from
-  # deploy/.env.example with COMPOSE_PROFILES= and EMBEDDING_ENABLED=false (no
-  # Ollama, no model pull), waits for /readyz, sends one MCP tools/list, and
-  # always removes the stack, printing its logs on failure.
+  # The container smoke test (docs/design/mvp.md § 11). The checks:
+  # scripts/ci-smoke.sh.
   smoke:
     if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: ubuntu-latest

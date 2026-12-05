@@ -56,7 +56,11 @@ cleanup() {
 trap cleanup EXIT
 
 # --- AC2.2: both FROM lines pin a multi-arch index by digest -----------------
+# Docker accepts FROM in any case. Fewer than the two stages' references means
+# the pattern missed some, which must not pass as a clean check.
+from_count=0
 while read -r ref; do
+	from_count=$((from_count + 1))
 	if [[ $ref != *@sha256:* ]]; then
 		fail "FROM $ref is not pinned by digest"
 		continue
@@ -68,7 +72,10 @@ while read -r ref; do
 	else
 		fail "FROM $ref is not a multi-arch index with linux/amd64 and linux/arm64 (platforms: ${platforms:-none})"
 	fi
-done < <(sed -n 's/^FROM[[:space:]]\{1,\}\([^[:space:]]\{1,\}\).*/\1/p' deploy/Dockerfile)
+done < <(grep -i '^[[:space:]]*FROM[[:space:]]' deploy/Dockerfile | sed 's/^[[:space:]]*[A-Za-z]\{4\}[[:space:]]\{1,\}\([^[:space:]]\{1,\}\).*/\1/')
+if [ "$from_count" -lt 2 ]; then
+	fail "found $from_count FROM image reference(s) in deploy/Dockerfile, want at least 2 (build and runtime stages)"
+fi
 
 # --- AC2.4, AC2.5, AC2.7: docker image inspect -------------------------------
 cfg=$(dk image inspect "$image" | jqr '.[0]')
