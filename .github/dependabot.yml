@@ -8,3 +8,16 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # The Dockerfile's base images. The docker ecosystem does not read compose
+  # files, hence the docker-compose entry below.
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly
+  # The compose images: postgres (which internal/testdb also runs) and ollama.
+  # The embedding model is not an image, so no entry proposes model updates:
+  # a model change is a deliberate reembed.
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: weekly

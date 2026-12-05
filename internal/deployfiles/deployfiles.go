@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // Paths of the deployment files, relative to the module root.
@@ -72,4 +74,41 @@ func firstMatch(root, rel string, re *regexp.Regexp, what string) (string, error
 		return "", fmt.Errorf("%s: no %s", rel, what)
 	}
 	return string(m[1]), nil
+}
+
+// PostgresImage returns the image of the postgres service in the module's
+// deploy/docker-compose.yml, exactly as written there. The integration tests
+// start that image, so a change to the compose pin, such as a Dependabot
+// bump, changes the image they run. There is no fallback image: a missing
+// file or key is an error naming the compose file.
+func PostgresImage() (string, error) {
+	root, err := ModuleRoot()
+	if err != nil {
+		return "", fmt.Errorf("cannot find %s: %w", ComposeFile, err)
+	}
+	return ServiceImage(root, "postgres")
+}
+
+// ServiceImage returns the image: of service in root's deploy/docker-compose.yml.
+func ServiceImage(root, service string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(ComposeFile)))
+	if err != nil {
+		return "", fmt.Errorf("cannot read %s: %w", ComposeFile, err)
+	}
+	var f struct {
+		Services map[string]struct {
+			Image string `yaml:"image"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(b, &f); err != nil {
+		return "", fmt.Errorf("cannot parse %s: %w", ComposeFile, err)
+	}
+	s, ok := f.Services[service]
+	if !ok {
+		return "", fmt.Errorf("%s has no %s service", ComposeFile, service)
+	}
+	if s.Image == "" {
+		return "", fmt.Errorf("%s: the %s service has no image", ComposeFile, service)
+	}
+	return s.Image, nil
 }

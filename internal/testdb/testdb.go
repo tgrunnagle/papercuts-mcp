@@ -7,6 +7,8 @@
 // One container is started per test package, on first use, and each call
 // creates its own database in it, so tests do not see each other's rows.
 // testcontainers' reaper removes the container when the test binary exits.
+// The image is the postgres service's in deploy/docker-compose.yml, the one
+// production runs.
 package testdb
 
 import (
@@ -25,12 +27,9 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/tgrunnagle/papercuts-mcp/internal/deployfiles"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store/migrations"
 )
-
-// Image is the pinned postgres image, the one production runs: Postgres 17
-// with pgvector 0.8.x.
-const Image = "pgvector/pgvector:0.8.4-pg17"
 
 const (
 	user     = "papercuts"
@@ -40,6 +39,7 @@ const (
 
 var (
 	once     sync.Once
+	image    string // the postgres service's image in deploy/docker-compose.yml
 	adminURL *url.URL
 	startErr error
 	seq      atomic.Int64
@@ -53,13 +53,22 @@ func start() {
 			startErr = fmt.Errorf("%v", r)
 		}
 	}()
+	// The image production runs, read from the compose file, so a bump there
+	// (by hand or by Dependabot) changes the image the tests run. There is no
+	// fallback: without the file or the key the tests fail.
+	img, err := deployfiles.PostgresImage()
+	if err != nil {
+		startErr = err
+		return
+	}
+	image = img
 	if err := defaultDockerHost(); err != nil {
 		startErr = err
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	c, err := postgres.Run(ctx, Image,
+	c, err := postgres.Run(ctx, image,
 		postgres.WithDatabase(adminDB),
 		postgres.WithUsername(user),
 		postgres.WithPassword(password),
@@ -102,8 +111,11 @@ func EmptyURL(t testing.TB) string {
 	t.Helper()
 	once.Do(start)
 	if startErr != nil {
+		if image == "" {
+			t.Fatalf("testdb: cannot choose the postgres image: %v", startErr)
+		}
 		t.Fatalf("testdb: cannot start the %s container; integration tests need a reachable Docker daemon (DOCKER_HOST=%q): %v",
-			Image, os.Getenv("DOCKER_HOST"), startErr)
+			image, os.Getenv("DOCKER_HOST"), startErr)
 	}
 	name := fmt.Sprintf("test_%d_%d", os.Getpid(), seq.Add(1))
 	admin := func(stmt string) error {
