@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tgrunnagle/papercuts-mcp/internal/skills"
 )
 
 // serverName is the name the deployed server reports in the handshake.
@@ -215,6 +217,49 @@ func TestWriteTools(t *testing.T) {
 	gh, _ := asObject(md["context"])["github"].(map[string]any)
 	if md["active"] != false || md["resolution"] != "fixed" || gh["pr_url"] != "https://github.com/org/repo/pull/1" {
 		t.Errorf("update = %v, want resolved as fixed with the PR link", upd)
+	}
+}
+
+// TestSkills gets the papercuts-check prompt rendered with a repo_name from
+// the deployed server, and reads skill://papercuts-check/SKILL.md back byte
+// for byte against the SKILL.md this checkout embeds.
+func TestSkills(t *testing.T) {
+	u := baseURL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "papercuts-e2e", Version: "1"}, nil)
+	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: u + "/mcp"}, nil)
+	if err != nil {
+		t.Fatalf("connect to %s/mcp: %v", u, err)
+	}
+	defer func() { _ = cs.Close() }()
+
+	check, ok := skills.Get(skills.Check)
+	if !ok {
+		t.Fatal("no embedded papercuts-check skill")
+	}
+	const repo = "tgrunnagle/papercuts-mcp"
+	prompt, err := cs.GetPrompt(ctx, &mcp.GetPromptParams{Name: skills.Check, Arguments: map[string]string{"repo_name": repo}})
+	if err != nil {
+		t.Fatalf("prompts/get %s: %v", skills.Check, err)
+	}
+	if len(prompt.Messages) != 1 {
+		t.Fatalf("prompts/get %s: %d messages, want 1", skills.Check, len(prompt.Messages))
+	}
+	text, _ := prompt.Messages[0].Content.(*mcp.TextContent)
+	if text == nil || !strings.Contains(text.Text, `"context_filter": {"repo_name": "`+repo+`"}`) ||
+		!strings.HasSuffix(text.Text, "\n\n---\n\n"+check.Body) {
+		t.Errorf("prompts/get %s = %v, want a preamble with the repo's context_filter, then the skill body", skills.Check, prompt.Messages[0].Content)
+	}
+
+	uri := "skill://" + skills.Check + "/SKILL.md"
+	res, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+	if err != nil {
+		t.Fatalf("resources/read %s: %v", uri, err)
+	}
+	if len(res.Contents) != 1 || res.Contents[0].MIMEType != "text/markdown" || res.Contents[0].Text != string(check.Raw) {
+		t.Errorf("resources/read %s: want the embedded SKILL.md byte for byte, as text/markdown", uri)
 	}
 }
 
