@@ -12,6 +12,34 @@
 // as invalid when it ends, so a rerun against a kept instance (KEEP=1) meets
 // none of an earlier run's papercuts. Tests run sequentially.
 //
+// Besides the protocol surface and the stack checks, the tier runs one
+// mainline scenario per agent workflow, each end to end through MCP calls:
+//
+//   - TestWorkaroundMode: the papercuts-check task-start check, a repo browse
+//     and a task query whose context_prefer boost puts the repo's papercut
+//     above its other-repo twin, then papercuts_get for the whole workaround.
+//   - TestFilingFlow: papercuts-filing's search, report, and duplicate
+//     handling (an occurrence and a workaround on the candidate), an
+//     unrelated report, and redaction of a GitHub token, which docker compose
+//     logs never shows.
+//   - TestFixMode: papercuts-fix's browses, fix links in the metadata
+//     context, a fixed resolution, and a duplicate resolution.
+//   - TestRegression: a report of a fixed papercut blocked as a regression,
+//     and the reopen with papercuts_record_occurrence.
+//
+// Where a skill's prompt renders ready-made tool calls, a scenario gets the
+// prompt from the instance and runs those exact calls, through the harness's
+// rendered-call helper, Client.RenderedCalls.
+//
+// A report a test expects to be created without confirm_new must stay clear
+// of the duplicate check (docs/design/mvp.md § 7.4) against every papercut in
+// either pool at that point: it shares at most one non-stop title word with
+// each one's text, and its title's trigram similarity to each title is under
+// 0.3. With the harness's cleanup, those papercuts are the test's own, and
+// checkClear checks the rule before each such report. Every other report is
+// either a seed, with confirm_new: true, or one the test expects to be
+// blocked as possible_duplicates.
+//
 // Without PAPERCUTS_E2E_URL every test fails rather than skips, naming its
 // task target.
 package e2e

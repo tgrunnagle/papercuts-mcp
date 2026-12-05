@@ -6,9 +6,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -271,4 +274,98 @@ func Results(t testing.TB, out map[string]any) []map[string]any {
 		}
 	}
 	return rs
+}
+
+// RenderedCalls gets the named prompt with args from the instance and
+// returns the rendered calls of its argument preamble: each fenced json
+// block, decoded, in order. It fails the test when the prompt has no
+// preamble or a block does not decode.
+func (c *Client) RenderedCalls(prompt string, args map[string]string) []map[string]any {
+	c.t.Helper()
+	ctx, cancel := Context()
+	defer cancel()
+	res, err := c.Session.GetPrompt(ctx, &mcp.GetPromptParams{Name: prompt, Arguments: args})
+	if err != nil {
+		c.t.Fatalf("prompts/get %s: %v", prompt, err)
+	}
+	if len(res.Messages) != 1 {
+		c.t.Fatalf("prompts/get %s: %d messages, want 1", prompt, len(res.Messages))
+	}
+	text, _ := res.Messages[0].Content.(*mcp.TextContent)
+	if text == nil {
+		c.t.Fatalf("prompts/get %s: content = %v, want text", prompt, res.Messages[0].Content)
+	}
+	pre, ok := Preamble(text.Text)
+	if !ok {
+		c.t.Fatalf("prompts/get %s with %v: no argument preamble", prompt, args)
+	}
+	calls, err := JSONBlocks(pre)
+	if err != nil {
+		c.t.Fatalf("prompts/get %s: %v", prompt, err)
+	}
+	return calls
+}
+
+// Get calls papercuts_get for one id, with the extra arguments given, and
+// returns that papercut.
+func (c *Client) Get(id any, extra map[string]any) map[string]any {
+	c.t.Helper()
+	args := map[string]any{"ids": []any{id}}
+	for k, v := range extra {
+		args[k] = v
+	}
+	out := c.Call(mcpserver.GetToolName, args)
+	ps, _ := out["papercuts"].([]any)
+	if len(ps) != 1 {
+		c.t.Fatalf("%s %v: papercuts = %v, want one", mcpserver.GetToolName, id, out["papercuts"])
+	}
+	p, ok := ps[0].(map[string]any)
+	if !ok {
+		c.t.Fatalf("%s %v: papercut = %v, want an object", mcpserver.GetToolName, id, ps[0])
+	}
+	return p
+}
+
+// IDs returns the ids of search results, in order.
+func IDs(results []map[string]any) []any {
+	ids := make([]any, len(results))
+	for i, r := range results {
+		ids[i] = r["id"]
+	}
+	return ids
+}
+
+// InRepo returns the search results whose summary carries repo_name repo, in
+// order: the papercuts reported in that repo.
+func InRepo(results []map[string]any, repo string) []map[string]any {
+	var out []map[string]any
+	for _, r := range results {
+		if r["repo_name"] == repo {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Object returns m[key] as an object, failing the test when it is not one.
+func Object(t testing.TB, m map[string]any, key string) map[string]any {
+	t.Helper()
+	o, ok := m[key].(map[string]any)
+	if !ok {
+		t.Fatalf("%s = %v, want an object", key, m[key])
+	}
+	return o
+}
+
+// Num returns n as the go-sdk decodes a number in structuredContent, a
+// json.Number, so a test can compare an output's count with ==.
+func Num(n int) json.Number {
+	return json.Number(strconv.Itoa(n))
+}
+
+// With returns a copy of args with key set to v.
+func With(args map[string]any, key string, v any) map[string]any {
+	out := maps.Clone(args)
+	out[key] = v
+	return out
 }

@@ -1495,6 +1495,22 @@ non-zero with a clear message if any are invalid.
     finds it first with `match: ["vector"]`. A vector test fails when a search still carries
     `degraded`, so the tier never passes against an embeddings-off instance. `task verify` does not
     run it.
+  - **Mainline scenarios:** a mainline scenario is one agent workflow the design names as a primary
+    use (§1, and the built-in skills of §8.4), driven end to end through MCP calls against the
+    deployed instance. Where a skill's prompt renders ready-made tool calls (the fenced `json`
+    blocks of its argument preamble), the scenario gets the prompt from the instance and runs those
+    exact calls. The default tier runs all four: **workaround mode** (`TestWorkaroundMode`: the
+    `papercuts-check` repo browse and task query, the `context_prefer` boost, and `papercuts_get`
+    for a workaround the summary cut), **filing** (`TestFilingFlow`: search, report, a duplicate
+    handled with an occurrence and a workaround, an unrelated report, and a redacted token absent
+    from the server logs), **fix mode** (`TestFixMode`: the `papercuts-fix` browses, fix links, and
+    `fixed` and `duplicate` resolutions), and **regression** (`TestRegression`: a report of a fixed
+    papercut blocked as a regression, then `reopen: true`). The vector tier runs the two that
+    depend on meaning rather than words: a task query that finds a workaround by paraphrase
+    (`TestWorkaroundModeSemantic`) and a reworded duplicate that only the vector signal blocks
+    (`TestFilingFlowReworded`). A report a scenario expects to be created without `confirm_new`
+    shares at most one non-stop title word with, and has title trigram similarity under 0.3 to,
+    every papercut in either duplicate-check pool at that point.
 
   Without `PAPERCUTS_E2E_URL` every test in either tier fails rather than skips, naming its task
   target.
