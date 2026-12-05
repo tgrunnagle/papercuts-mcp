@@ -24,42 +24,65 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// TestDockerfileGoVersionMatchesGoMod checks the repository's own files: the
+// TestDockerfileGoVersionCoversGoMod checks the repository's own files: the
 // official golang image sets GOTOOLCHAIN=local, so a go directive ahead of
-// the build stage's Go fails the image build.
-func TestDockerfileGoVersionMatchesGoMod(t *testing.T) {
-	root, err := ModuleRoot()
+// the build stage's Go, patch release included, fails the image build.
+func TestDockerfileGoVersionCoversGoMod(t *testing.T) {
+	root, err := moduleRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	dockerfile, goMod, err := GoMinorVersions(root)
+	image, goMod, err := goVersions(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dockerfile != goMod {
-		t.Errorf("%s builds with Go %s but go.mod says go %s: change the golang image (tag and digest) and go.mod together", Dockerfile, dockerfile, goMod)
+	if !versionAtLeast(image, goMod) {
+		t.Errorf("%s builds with Go %s but go.mod says go %s, which GOTOOLCHAIN=local refuses: raise the golang image (tag and digest) to at least go.mod's version", dockerfile, image, goMod)
 	}
 }
 
-func TestGoMinorVersions(t *testing.T) {
+func TestGoVersions(t *testing.T) {
 	for _, tc := range []struct {
 		name, dockerfile, goMod string
-		wantDocker, wantMod     string
+		wantImage, wantMod      string
 		wantErr                 bool
 	}{
-		{"patch versions", "FROM golang:1.27.4@sha256:abc AS build\n", "module m\n\ngo 1.27.0\n", "1.27", "1.27", false},
+		{"patch versions", "FROM golang:1.27.4@sha256:abc AS build\n", "module m\n\ngo 1.27.0\n", "1.27.4", "1.27.0", false},
 		{"minor only", "FROM golang:1.28 AS build\n", "module m\n\ngo 1.27\n", "1.28", "1.27", false},
-		{"variant tag", "FROM golang:1.27.4-alpine AS build\n", "module m\ngo 1.27\n", "1.27", "1.27", false},
+		{"variant tag", "FROM golang:1.27.4-alpine AS build\n", "module m\ngo 1.27\n", "1.27.4", "1.27", false},
+		{"lowercase from", "from golang:1.27.4 as build\n", "module m\ngo 1.27\n", "1.27.4", "1.27", false},
 		{"no golang stage", "FROM alpine:3\n", "module m\ngo 1.27\n", "", "", true},
 		{"no go directive", "FROM golang:1.27.4 AS build\n", "module m\n", "", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := writeFiles(t, map[string]string{Dockerfile: tc.dockerfile, "go.mod": tc.goMod})
-			d, m, err := GoMinorVersions(root)
-			if (err != nil) != tc.wantErr || d != tc.wantDocker || m != tc.wantMod {
-				t.Errorf("GoMinorVersions = %q, %q, %v; want %q, %q, error %v", d, m, err, tc.wantDocker, tc.wantMod, tc.wantErr)
+			root := writeFiles(t, map[string]string{dockerfile: tc.dockerfile, "go.mod": tc.goMod})
+			d, m, err := goVersions(root)
+			if (err != nil) != tc.wantErr || d != tc.wantImage || m != tc.wantMod {
+				t.Errorf("goVersions = %q, %q, %v; want %q, %q, error %v", d, m, err, tc.wantImage, tc.wantMod, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestVersionAtLeast(t *testing.T) {
+	for _, tc := range []struct {
+		image, goMod string
+		want         bool
+	}{
+		{"1.27.4", "1.27", true},
+		{"1.27.4", "1.27.0", true},
+		{"1.27.4", "1.27.4", true},
+		{"1.27.4", "1.27.5", false},
+		{"1.28.0", "1.27.9", true},
+		{"1.28", "1.27.9", true},
+		{"1.27", "1.27.1", false},
+		{"1.26.9", "1.27", false},
+		{"1.30.0", "1.4", true},
+		{"2.0.0", "1.99", true},
+	} {
+		if got := versionAtLeast(tc.image, tc.goMod); got != tc.want {
+			t.Errorf("versionAtLeast(%q, %q) = %v, want %v", tc.image, tc.goMod, got, tc.want)
+		}
 	}
 }
 
@@ -80,9 +103,9 @@ func TestPostgresImageComesFromCompose(t *testing.T) {
 	} {
 		compose := "name: x\nservices:\n  postgres:\n    image: " + want +
 			"\n    environment:\n      POSTGRES_DB: x\n  papercuts:\n    build: .\n"
-		got, err := ServiceImage(writeFiles(t, map[string]string{ComposeFile: compose}), "postgres")
+		got, err := serviceImage(writeFiles(t, map[string]string{composeFile: compose}), "postgres")
 		if err != nil || got != want {
-			t.Errorf("ServiceImage = %q, %v; want %q", got, err, want)
+			t.Errorf("serviceImage = %q, %v; want %q", got, err, want)
 		}
 	}
 }
@@ -90,18 +113,18 @@ func TestPostgresImageComesFromCompose(t *testing.T) {
 func TestPostgresImageMissingIsAnError(t *testing.T) {
 	for name, files := range map[string]map[string]string{
 		"no compose file":   {},
-		"no postgres":       {ComposeFile: "services:\n  papercuts:\n    image: x:1\n"},
-		"no image key":      {ComposeFile: "services:\n  postgres:\n    environment:\n      A: b\n"},
-		"empty image":       {ComposeFile: "services:\n  postgres:\n    image: \"\"\n"},
-		"not a compose map": {ComposeFile: "services: [postgres]\n"},
+		"no postgres":       {composeFile: "services:\n  papercuts:\n    image: x:1\n"},
+		"no image key":      {composeFile: "services:\n  postgres:\n    environment:\n      A: b\n"},
+		"empty image":       {composeFile: "services:\n  postgres:\n    image: \"\"\n"},
+		"not a compose map": {composeFile: "services: [postgres]\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := ServiceImage(writeFiles(t, files), "postgres")
+			got, err := serviceImage(writeFiles(t, files), "postgres")
 			if err == nil || got != "" {
-				t.Fatalf("ServiceImage = %q, %v; want an error and no image", got, err)
+				t.Fatalf("serviceImage = %q, %v; want an error and no image", got, err)
 			}
-			if !strings.Contains(err.Error(), ComposeFile) {
-				t.Errorf("error %q does not name %s", err, ComposeFile)
+			if !strings.Contains(err.Error(), composeFile) {
+				t.Errorf("error %q does not name %s", err, composeFile)
 			}
 		})
 	}

@@ -4,9 +4,9 @@
 #   docker build -f deploy/Dockerfile .
 #
 # Both base images are pinned by the digest of their multi-arch index, so the
-# build runs natively on amd64 and arm64. The build stage's Go version must
-# match the go directive in go.mod (the image sets GOTOOLCHAIN=local);
-# TestDockerfileGoVersionMatchesGoMod checks it.
+# build runs natively on amd64 and arm64. The build stage's Go version must be
+# at least the go directive in go.mod, patch release included (the image sets
+# GOTOOLCHAIN=local); TestDockerfileGoVersionCoversGoMod checks it.
 
 FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
 WORKDIR /src

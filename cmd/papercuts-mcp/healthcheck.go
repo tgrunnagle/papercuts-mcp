@@ -24,9 +24,13 @@ var healthcheckTimeout = 3 * time.Second
 // because the distroless runtime has no curl. It reads only
 // PAPERCUTS_HTTP_ADDR, so a container whose other variables are invalid is
 // still probed. It prints nothing on success and one line to stderr on
-// failure; every failure exits exitError, never 2, which Docker reserves.
+// failure; every failure exits exitError, never 2, which Docker reserves. A
+// usage error (a stray argument, an unknown flag) is a failure too; -h exits 0.
 func healthcheck(args []string, lookup env, stderr io.Writer) int {
 	if code, ok := parseFlags(newFlagSet("healthcheck", stderr), args, 0); !ok {
+		if code == exitUsage {
+			return exitError
+		}
 		return code
 	}
 	addr, err := config.LoadHTTPAddr(lookup)

@@ -137,3 +137,32 @@ func TestHealthcheckNeedsOnlyHTTPAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthcheckUsageErrorsExitOne(t *testing.T) {
+	for _, args := range [][]string{{"healthcheck", "extra"}, {"healthcheck", "-bogus"}} {
+		code, stdout, stderr := runWith(args, map[string]string{"PAPERCUTS_HTTP_ADDR": "127.0.0.1:1"})
+		if code != 1 || stdout != "" || stderr == "" {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q; want exit 1 (never 2, which Docker reserves) and a message", args, code, stdout, stderr)
+		}
+	}
+	if code, _, _ := runWith([]string{"healthcheck", "-h"}, nil); code != 0 {
+		t.Errorf("healthcheck -h = %d, want 0", code)
+	}
+}
+
+func TestHealthcheckDefaultAddr(t *testing.T) {
+	old := healthcheckTimeout
+	healthcheckTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { healthcheckTimeout = old })
+
+	// With PAPERCUTS_HTTP_ADDR unset the probe goes to the default address.
+	// Something may listen there on a developer's machine, so only a failure
+	// is checked: it must name the default URL.
+	code, _, stderr := runWith([]string{"healthcheck"}, nil)
+	if code != 0 && !strings.Contains(stderr, "http://127.0.0.1:8080/healthz") {
+		t.Errorf("healthcheck with PAPERCUTS_HTTP_ADDR unset: exit %d, stderr %q; want it to probe http://127.0.0.1:8080/healthz", code, stderr)
+	}
+	if got := healthzURL("127.0.0.1:8080"); got != "http://127.0.0.1:8080/healthz" {
+		t.Errorf("healthzURL(default) = %q", got)
+	}
+}

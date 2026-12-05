@@ -143,7 +143,7 @@ func Load(lookup func(string) (string, bool), scope Scope) (*Config, error) {
 	p := parser{lookup: lookup}
 	c := &Config{}
 	// Parse in the order of the § 9 table, so errors come out in that order.
-	c.HTTPAddr = p.hostPort(EnvHTTPAddr, "127.0.0.1:8080")
+	c.HTTPAddr = p.hostPort(EnvHTTPAddr, DefaultHTTPAddr)
 	c.PublishHost = p.publishHost()
 	if scope.Database {
 		c.DatabaseURL = p.databaseURL()
@@ -177,13 +177,16 @@ func Load(lookup func(string) (string, bool), scope Scope) (*Config, error) {
 	return c, nil
 }
 
+// DefaultHTTPAddr is PAPERCUTS_HTTP_ADDR's default, for Load and LoadHTTPAddr.
+const DefaultHTTPAddr = "127.0.0.1:8080"
+
 // LoadHTTPAddr reads and validates PAPERCUTS_HTTP_ADDR alone, with the same
 // default and rule as Load. It is for the healthcheck subcommand, which must
 // not fail on any other variable (docs/design/mvp.md § 10). On failure the
 // error is an Errors naming the variable.
 func LoadHTTPAddr(lookup func(string) (string, bool)) (string, error) {
 	p := parser{lookup: lookup}
-	addr := p.hostPort(EnvHTTPAddr, "127.0.0.1:8080")
+	addr := p.hostPort(EnvHTTPAddr, DefaultHTTPAddr)
 	if len(p.errs) > 0 {
 		return "", p.errs
 	}
