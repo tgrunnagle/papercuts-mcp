@@ -108,9 +108,10 @@ shell.
 `task test:e2e` uses its own instance, `<instance name>-e2e`, and `task test:e2e:vector` its own,
 `<instance name>-e2e-vector`, so neither touches the one `task deploy` started.
 `task test:e2e:vector` sets `COMPOSE_PROFILES=embeddings` and `EMBEDDING_ENABLED=true` itself;
-every other target deploys without Ollama. Instances stay until `task deploy:down`; `task deploy:list` shows the
-leftovers, and `PAPERCUTS_INSTANCE=<name> task deploy:down` removes one from any checkout. None
-of these targets touch the default project `papercuts` that a bare `docker compose up` uses.
+every other target deploys without Ollama. Instances stay until `task deploy:down`;
+`task deploy:list` shows the leftovers, and `PAPERCUTS_INSTANCE=<name> task deploy:down` removes
+one from any checkout. None of these targets touch the default project `papercuts` that a bare
+`docker compose up` uses.
 
 ## Verification
 

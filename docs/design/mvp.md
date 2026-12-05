@@ -105,8 +105,9 @@ internal/skills/          embedded skill markdown + templating
 internal/httpserver/      mux, /mcp, /healthz, /readyz, origin middleware, shutdown
 test/e2e/                 e2e tests against a deployed instance over HTTP (build tag `e2e`; run by `task test:e2e`)
 test/e2e/harness/         the e2e tiers' shared client: tool calls, run tags, cleanup
-test/e2e/vector/          the e2e vector tier (build tag `e2e_vector`; run by `task test:e2e:vector`)
-test/e2e/compose.vector.yml  the vector tier's compose override: the shared read-only model volume
+test/e2e/vector/          the e2e vector tier (build tag `e2e_vector`; run by `task test:e2e:vector`),
+                          deployed with the compose override test/e2e/compose.vector.yml (the
+                          shared read-only model volume)
 deploy/                   Dockerfile, docker-compose.yml
 .dockerignore             limits the image build context to the Go sources
 .github/                  CI workflow (ci.yml), Dependabot config

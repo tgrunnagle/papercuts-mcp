@@ -3,9 +3,9 @@ name: CI
 # Draft pull requests run nothing. Checks start when a PR is marked ready
 # for review and rerun on each push to it; merges to main run them again.
 # The integration and e2e suites run on pull requests too
-# (docs/design/mvp.md § 11); the e2e and e2e-vector jobs build the Docker image
-# and run their tier against a deployed instance. The docker job checks the image itself,
-# and the smoke job runs the compose stack as a user would.
+# (docs/design/mvp.md § 11); the e2e and e2e-vector jobs build the Docker
+# image and run their tier against a deployed instance. The docker job checks
+# the image itself, and the smoke job runs the compose stack as a user would.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
