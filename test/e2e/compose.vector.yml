@@ -1,0 +1,36 @@
+# Test-only override of deploy/docker-compose.yml for the e2e vector tier
+# (task test:e2e:vector; see AGENTS.md). scripts/deploy.sh e2e-vector passes it
+# after the shipped file, with COMPOSE_PROFILES=embeddings, so the instance runs
+# the shipped ollama and ollama-pull services with two changes:
+#
+# - ollama reads the pinned model from the model volume, papercuts-ollama-models,
+#   mounted read-only. The volume is shared by every vector-tier instance on the
+#   host and filled once by scripts/deploy.sh, so a run downloads no model.
+#   /root/.ollama keeps the shipped per-project volume, because Ollama writes
+#   its key pair there at startup.
+# - ollama-pull checks that the model is there instead of pulling it, so the
+#   deploy fails when it is missing.
+#
+# The model is the one the shipped papercuts service defaults EMBEDDING_MODEL
+# to; scripts/deploy.sh reads it from deploy/docker-compose.yml and passes it as
+# PAPERCUTS_E2E_MODEL, so the tag stays in that file only.
+
+services:
+  ollama:
+    environment:
+      OLLAMA_MODELS: /models
+      # Startup would otherwise prune unused blobs from the read-only store.
+      OLLAMA_NOPRUNE: "true"
+      # Ollama unloads an idle model after 5 minutes; keep it loaded for the
+      # run, so no test waits on a reload that EMBEDDING_TIMEOUT cuts short.
+      OLLAMA_KEEP_ALIVE: 30m
+    volumes:
+      - models:/models:ro
+
+  ollama-pull:
+    command: ["show", "${PAPERCUTS_E2E_MODEL:?PAPERCUTS_E2E_MODEL is required; run the vector tier with task test:e2e:vector}"]
+
+volumes:
+  models:
+    name: papercuts-ollama-models
+    external: true
