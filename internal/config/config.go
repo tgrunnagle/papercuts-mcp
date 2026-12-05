@@ -177,6 +177,19 @@ func Load(lookup func(string) (string, bool), scope Scope) (*Config, error) {
 	return c, nil
 }
 
+// LoadHTTPAddr reads and validates PAPERCUTS_HTTP_ADDR alone, with the same
+// default and rule as Load. It is for the healthcheck subcommand, which must
+// not fail on any other variable (docs/design/mvp.md § 10). On failure the
+// error is an Errors naming the variable.
+func LoadHTTPAddr(lookup func(string) (string, bool)) (string, error) {
+	p := parser{lookup: lookup}
+	addr := p.hostPort(EnvHTTPAddr, "127.0.0.1:8080")
+	if len(p.errs) > 0 {
+		return "", p.errs
+	}
+	return addr, nil
+}
+
 type parser struct {
 	lookup func(string) (string, bool)
 	errs   Errors

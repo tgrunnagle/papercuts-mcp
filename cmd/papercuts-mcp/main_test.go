@@ -112,24 +112,6 @@ func TestDispatchUsageErrors(t *testing.T) {
 	}
 }
 
-func TestStubCommands(t *testing.T) {
-	cases := []struct {
-		args []string
-		name string
-	}{
-		{[]string{"healthcheck"}, "healthcheck"},
-	}
-	for _, tc := range cases {
-		code, _, stderr := runWith(tc.args, validEnv())
-		if code != 1 {
-			t.Errorf("%q exited %d, want 1", tc.args, code)
-		}
-		if !strings.HasSuffix(stderr, tc.name+": not implemented\n") {
-			t.Errorf("%q stderr = %q, want %q", tc.args, stderr, tc.name+": not implemented")
-		}
-	}
-}
-
 func TestConfigErrorsOneLinePerVariable(t *testing.T) {
 	code, stdout, stderr := runWith([]string{"serve"}, map[string]string{"PAPERCUTS_LOG_LEVEL": "loud"})
 	if code != 1 || stdout != "" {
@@ -155,8 +137,9 @@ func TestCommandScopes(t *testing.T) {
 			t.Errorf("%s: config error on EMBEDDING_DIMENSIONS = %v, want %v (stderr %q)", args, got, wantConfigErr, stderr)
 		}
 	}
-	// healthcheck and version need no database URL.
-	for _, args := range []string{"healthcheck", "version"} {
+	// version needs no database URL; TestHealthcheckNeedsOnlyHTTPAddr covers
+	// healthcheck.
+	for _, args := range []string{"version"} {
 		_, _, stderr := runWith(strings.Fields(args), nil)
 		if strings.Contains(stderr, "invalid configuration") {
 			t.Errorf("%s with an empty environment: %q", args, stderr)

@@ -76,7 +76,7 @@ func run(args []string, lookup env, stdout, stderr io.Writer) int {
 	case "reindex":
 		return reindex(args, lookup, stderr)
 	case "healthcheck":
-		return simple("healthcheck", config.ScopeBase, args, lookup, stderr)
+		return healthcheck(args, lookup, stderr)
 	case "version":
 		return printVersion(args, lookup, stdout, stderr)
 	case "help", "-h", "-help", "--help":
@@ -410,17 +410,6 @@ func printVersion(args []string, lookup env, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
-// simple runs a command that takes no arguments.
-func simple(name string, scope config.Scope, args []string, lookup env, stderr io.Writer) int {
-	if code, ok := parseFlags(newFlagSet(name, stderr), args, 0); !ok {
-		return code
-	}
-	if _, _, ok := setup(scope, lookup, stderr); !ok {
-		return exitError
-	}
-	return notImplemented(stderr, name)
-}
-
 // setup loads the configuration for scope and builds the logger. On a
 // configuration error it prints one line per invalid variable and returns
 // ok false; the caller exits with exitError.
@@ -481,10 +470,5 @@ func usageError(stderr io.Writer, format string, args ...any) int {
 // fail prints a runtime error for command name and returns exitError.
 func fail(stderr io.Writer, name string, err error) int {
 	_, _ = fmt.Fprintf(stderr, "papercuts-mcp: %s: %v\n", name, err)
-	return exitError
-}
-
-func notImplemented(stderr io.Writer, name string) int {
-	_, _ = fmt.Fprintf(stderr, "%s: not implemented\n", name)
 	return exitError
 }
