@@ -243,15 +243,23 @@ e2e() {
 }
 
 # model_manifest prints the path, inside the model volume mounted at /models,
-# of the manifest Ollama writes when a pull of the model $1 completes.
+# of the manifest Ollama writes when a pull of the model $1 completes:
+# manifests/<host>/<namespace>/<model>/<tag>. A first path segment holding a
+# . or a : is the registry host (hf.co, localhost:5000), registry.ollama.ai
+# otherwise; the namespace defaults to library and the tag to latest. The tag
+# follows a : in the last path segment only, so a host's port is not one.
 model_manifest() {
-	local name=$1 tag=latest
-	if [[ $name == *:* ]]; then
+	local name=$1 tag=latest host=registry.ollama.ai
+	if [[ ${name##*/} == *:* ]]; then
 		tag=${name##*:}
 		name=${name%:*}
 	fi
+	if [[ $name == */* && ${name%%/*} == *[.:]* ]]; then
+		host=${name%%/*}
+		name=${name#*/}
+	fi
 	[[ $name == */* ]] || name=library/$name
-	printf '/models/manifests/registry.ollama.ai/%s/%s\n' "$name" "$tag"
+	printf '/models/manifests/%s/%s/%s\n' "$host" "$name" "$tag"
 }
 
 # model_present reports whether the model volume holds the model $2, checked
@@ -357,4 +365,6 @@ env_dir=""
 trap '[ -z "$env_dir" ] || rm -rf "$env_dir"' EXIT
 make_empty_env_file
 
+# Each command runs the function of its name, with - as _ (e2e-vector runs
+# e2e_vector).
 "${cmd//-/_}"

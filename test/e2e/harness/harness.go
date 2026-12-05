@@ -238,7 +238,14 @@ func RunTag() string { return runTag }
 // RepoName returns the repo_name the test writes under and filters on: the
 // run tag and the test's name, so no other run's or test's papercuts match.
 func RepoName(t testing.TB) string {
-	name := strings.Map(func(r rune) rune {
+	return RepoNameFor(t.Name())
+}
+
+// RepoNameFor returns the repo_name of this run for name, for code outside a
+// test, such as a TestMain: the run tag and name, lowercased, with every
+// character outside a-z, 0-9, and - replaced by -.
+func RepoNameFor(name string) string {
+	name = strings.Map(func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
 			return r
@@ -246,7 +253,7 @@ func RepoName(t testing.TB) string {
 			return r - 'A' + 'a'
 		}
 		return '-'
-	}, t.Name())
+	}, name)
 	return "papercuts-e2e/" + runTag + "-" + name
 }
 

@@ -45,7 +45,7 @@ func warmUp(u string) error {
 	defer cancel()
 	args := map[string]any{
 		"query":          "warm up the embedding model",
-		"context_filter": map[string]any{"repo_name": "papercuts-e2e/" + harness.RunTag() + "-warmup"},
+		"context_filter": map[string]any{"repo_name": harness.RepoNameFor("warmup")},
 	}
 	var last error
 	for attempt := 1; ; attempt++ {
@@ -127,6 +127,14 @@ var (
 	paraphrase = "package installs stall on restricted networks"
 )
 
+// unembeddedSeed is the other cause of a query-mode failure: the warm-up
+// proves a query embeds in time, not that the seed did, and a report whose
+// embed fails or outruns EMBEDDING_TIMEOUT is stored without a vector, where
+// only the full-text and trigram lists, which cannot match the paraphrase,
+// see it.
+const unembeddedSeed = "Besides a ranking fault, the seed may have been stored without a vector, " +
+	"its embed having failed or outrun EMBEDDING_TIMEOUT: the instance's ollama and papercuts logs show which"
+
 // TestVectorSearch seeds a papercut and a distractor in this run's repo, then
 // checks that a paraphrased query finds the seed first through the vector
 // list alone, and that neither search mode reports degraded.
@@ -142,25 +150,25 @@ func TestVectorSearch(t *testing.T) {
 		}
 	}
 
-	ctx := map[string]any{"repo_name": repo}
-	target := c.Seed(withContext(seed, ctx))
-	other := c.Seed(withContext(distractor, ctx))
-	filter := map[string]any{"repo_name": repo}
+	// One map serves as the papercuts' context and as the searches' filter.
+	reportCtx := map[string]any{"repo_name": repo}
+	target := c.Seed(withContext(seed, reportCtx))
+	other := c.Seed(withContext(distractor, reportCtx))
 
-	query := search(t, c, "query-mode search", map[string]any{"query": paraphrase, "context_filter": filter})
+	query := search(t, c, "query-mode search", map[string]any{"query": paraphrase, "context_filter": reportCtx})
 	results := harness.Results(t, query)
 	if len(results) == 0 {
-		t.Fatalf("query-mode search returned nothing, want papercut %v first", target["id"])
+		t.Fatalf("query-mode search returned nothing, want papercut %v first. %s", target["id"], unembeddedSeed)
 	}
 	if results[0]["id"] != target["id"] {
-		t.Errorf("query-mode search: first result %v (%v), want papercut %v (%v)",
-			results[0]["id"], results[0]["title"], target["id"], target["title"])
+		t.Errorf("query-mode search: first result %v (%v), want papercut %v (%v). %s",
+			results[0]["id"], results[0]["title"], target["id"], target["title"], unembeddedSeed)
 	}
 	if match, _ := results[0]["match"].([]any); !slices.Equal(match, []any{"vector"}) {
 		t.Errorf("query-mode search: first result's match = %v, want [vector]", results[0]["match"])
 	}
 
-	browse := search(t, c, "browse-mode search", map[string]any{"context_filter": filter})
+	browse := search(t, c, "browse-mode search", map[string]any{"context_filter": reportCtx})
 	var ids []any
 	for _, r := range harness.Results(t, browse) {
 		ids = append(ids, r["id"])
@@ -175,8 +183,10 @@ func words(s string) []string {
 	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 }
 
-func withContext(report, ctx map[string]any) map[string]any {
-	out := map[string]any{"context": ctx}
+// withContext returns a copy of the papercuts_report arguments report with
+// its context set to reportCtx.
+func withContext(report, reportCtx map[string]any) map[string]any {
+	out := map[string]any{"context": reportCtx}
 	for k, v := range report {
 		out[k] = v
 	}

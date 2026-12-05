@@ -58,96 +58,127 @@ var wantTools = map[string]annotations{
 }
 
 // TestProtocolSurface checks what the deployed server lists and how its HTTP
-// endpoints answer: the handshake's instructions, the six tools with their
-// annotations, the skill prompts and resources, origin validation, the
-// POST-only /mcp, /healthz, and the isError of a get of a missing id.
+// endpoints answer, one subtest each: the handshake's instructions, the six
+// tools with their annotations, the skill prompts and resources, origin
+// validation, the POST-only /mcp, /healthz, and the isError of a get of a
+// missing id.
 func TestProtocolSurface(t *testing.T) {
 	c := tier.Connect(t)
-	ctx, cancel := harness.Context()
-	defer cancel()
 
-	if res := c.Session.InitializeResult(); res == nil {
-		t.Error("no handshake result")
-	} else if res.Instructions != mcpserver.Instructions {
-		t.Errorf("handshake instructions = %q, want the server's instructions", res.Instructions)
-	}
-
-	tools, err := c.Session.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatalf("tools/list: %v", err)
-	}
-	var toolNames []string
-	for _, tool := range tools.Tools {
-		toolNames = append(toolNames, tool.Name)
-		want, ok := wantTools[tool.Name]
-		if !ok {
-			continue
+	t.Run("instructions", func(t *testing.T) {
+		res := c.Session.InitializeResult()
+		if res == nil {
+			t.Fatal("no handshake result")
 		}
-		a := tool.Annotations
-		if a == nil {
-			t.Errorf("%s has no annotations", tool.Name)
-			continue
+		if res.Instructions != mcpserver.Instructions {
+			t.Errorf("handshake instructions = %q, want the server's instructions", res.Instructions)
 		}
-		destructive := a.DestructiveHint == nil || *a.DestructiveHint // the spec's default is true
-		if a.ReadOnlyHint != want.readOnly || a.IdempotentHint != want.idempotent ||
-			(!want.readOnly && destructive != want.destructive) || a.OpenWorldHint == nil || *a.OpenWorldHint {
-			t.Errorf("%s annotations: readOnlyHint %v, destructiveHint %v, idempotentHint %v, openWorldHint %v; "+
-				"want %v, %v, %v, false", tool.Name, a.ReadOnlyHint, ptrString(a.DestructiveHint), a.IdempotentHint,
-				ptrString(a.OpenWorldHint), want.readOnly, want.destructive, want.idempotent)
+	})
+
+	t.Run("tools", func(t *testing.T) {
+		ctx, cancel := harness.Context()
+		defer cancel()
+		tools, err := c.Session.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatalf("tools/list: %v", err)
 		}
-	}
-	slices.Sort(toolNames)
-	if want := sortedKeys(wantTools); !slices.Equal(toolNames, want) {
-		t.Errorf("tools/list = %v, want exactly %v", toolNames, want)
-	}
+		var toolNames []string
+		for _, tool := range tools.Tools {
+			toolNames = append(toolNames, tool.Name)
+			want, ok := wantTools[tool.Name]
+			if !ok {
+				continue
+			}
+			a := tool.Annotations
+			if a == nil {
+				t.Errorf("%s has no annotations", tool.Name)
+				continue
+			}
+			if !annotationsMatch(a, want) {
+				t.Errorf("%s annotations: readOnlyHint %v, destructiveHint %v, idempotentHint %v, openWorldHint %v; "+
+					"want %v, %v, %v, false", tool.Name, a.ReadOnlyHint, ptrString(a.DestructiveHint), a.IdempotentHint,
+					ptrString(a.OpenWorldHint), want.readOnly, want.destructive, want.idempotent)
+			}
+		}
+		slices.Sort(toolNames)
+		if want := sortedKeys(wantTools); !slices.Equal(toolNames, want) {
+			t.Errorf("tools/list = %v, want exactly %v", toolNames, want)
+		}
+	})
 
-	prompts, err := c.Session.ListPrompts(ctx, nil)
-	if err != nil {
-		t.Fatalf("prompts/list: %v", err)
-	}
-	var promptNames []string
-	for _, p := range prompts.Prompts {
-		promptNames = append(promptNames, p.Name)
-	}
-	slices.Sort(promptNames)
-	if want := slices.Sorted(slices.Values(skills.Names)); !slices.Equal(promptNames, want) {
-		t.Errorf("prompts/list = %v, want exactly %v", promptNames, want)
-	}
+	t.Run("prompts", func(t *testing.T) {
+		ctx, cancel := harness.Context()
+		defer cancel()
+		prompts, err := c.Session.ListPrompts(ctx, nil)
+		if err != nil {
+			t.Fatalf("prompts/list: %v", err)
+		}
+		var promptNames []string
+		for _, p := range prompts.Prompts {
+			promptNames = append(promptNames, p.Name)
+		}
+		slices.Sort(promptNames)
+		if want := slices.Sorted(slices.Values(skills.Names)); !slices.Equal(promptNames, want) {
+			t.Errorf("prompts/list = %v, want exactly %v", promptNames, want)
+		}
+	})
 
-	resources, err := c.Session.ListResources(ctx, nil)
-	if err != nil {
-		t.Fatalf("resources/list: %v", err)
-	}
-	var uris []string
-	for _, r := range resources.Resources {
-		uris = append(uris, r.URI)
-	}
-	slices.Sort(uris)
-	wantURIs := []string{mcpserver.ContextKeysURI}
-	for _, name := range skills.Names {
-		wantURIs = append(wantURIs, mcpserver.SkillURI(name))
-	}
-	slices.Sort(wantURIs)
-	if !slices.Equal(uris, wantURIs) {
-		t.Errorf("resources/list = %v, want exactly %v", uris, wantURIs)
-	}
+	t.Run("resources", func(t *testing.T) {
+		ctx, cancel := harness.Context()
+		defer cancel()
+		resources, err := c.Session.ListResources(ctx, nil)
+		if err != nil {
+			t.Fatalf("resources/list: %v", err)
+		}
+		var uris []string
+		for _, r := range resources.Resources {
+			uris = append(uris, r.URI)
+		}
+		slices.Sort(uris)
+		wantURIs := []string{mcpserver.ContextKeysURI}
+		for _, name := range skills.Names {
+			wantURIs = append(wantURIs, mcpserver.SkillURI(name))
+		}
+		slices.Sort(wantURIs)
+		if !slices.Equal(uris, wantURIs) {
+			t.Errorf("resources/list = %v, want exactly %v", uris, wantURIs)
+		}
+	})
 
-	if got := tier.Status(t, http.MethodPost, "/mcp", http.Header{"Origin": {"http://evil.example"}}); got != http.StatusForbidden {
-		t.Errorf("POST /mcp with Origin http://evil.example: status %d, want 403", got)
-	}
-	if got := tier.Status(t, http.MethodGet, "/mcp", nil); got != http.StatusMethodNotAllowed {
-		t.Errorf("GET /mcp: status %d, want 405", got)
-	}
-	if got := tier.Status(t, http.MethodGet, "/healthz", nil); got != http.StatusOK {
-		t.Errorf("GET /healthz: status %d, want 200", got)
-	}
+	t.Run("http", func(t *testing.T) {
+		if got := tier.Status(t, http.MethodPost, "/mcp", http.Header{"Origin": {"http://evil.example"}}); got != http.StatusForbidden {
+			t.Errorf("POST /mcp with Origin http://evil.example: status %d, want 403", got)
+		}
+		if got := tier.Status(t, http.MethodGet, "/mcp", nil); got != http.StatusMethodNotAllowed {
+			t.Errorf("GET /mcp: status %d, want 405", got)
+		}
+		if got := tier.Status(t, http.MethodGet, "/healthz", nil); got != http.StatusOK {
+			t.Errorf("GET /healthz: status %d, want 200", got)
+		}
+	})
 
-	// The largest id a JSON number carries exactly; no instance reaches it.
-	const missing int64 = 1<<53 - 1
-	msg := c.CallError(mcpserver.GetToolName, map[string]any{"ids": []int64{missing}})
-	if !strings.Contains(msg, strconv.FormatInt(missing, 10)) {
-		t.Errorf("papercuts_get of a missing id: %q, want a message naming %d", msg, missing)
-	}
+	t.Run("missing id", func(t *testing.T) {
+		// A Client fails the test it was connected for, so this subtest
+		// connects its own.
+		c := tier.Connect(t)
+		// The largest id a JSON number carries exactly; no instance reaches it.
+		const missing int64 = 1<<53 - 1
+		msg := c.CallError(mcpserver.GetToolName, map[string]any{"ids": []int64{missing}})
+		if !strings.Contains(msg, strconv.FormatInt(missing, 10)) {
+			t.Errorf("papercuts_get of a missing id: %q, want a message naming %d", msg, missing)
+		}
+	})
+}
+
+// annotationsMatch reports whether a tool's annotations are want, with
+// openWorldHint false. destructiveHint counts only for a tool that is not
+// read-only, and an unset one means true, the spec's default.
+func annotationsMatch(a *mcp.ToolAnnotations, want annotations) bool {
+	destructive := a.DestructiveHint == nil || *a.DestructiveHint
+	return a.ReadOnlyHint == want.readOnly &&
+		a.IdempotentHint == want.idempotent &&
+		(want.readOnly || destructive == want.destructive) &&
+		a.OpenWorldHint != nil && !*a.OpenWorldHint
 }
 
 // TestDeployedStack checks that the stack task test:e2e deploys runs with
