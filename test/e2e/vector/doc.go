@@ -12,4 +12,10 @@
 // warm-up never got there or a search still carries degraded, so the tier
 // never passes against an embeddings-off instance. Without PAPERCUTS_E2E_URL
 // every test fails the same way.
+//
+// The tier runs the two mainline scenarios that depend on meaning rather
+// than words: TestWorkaroundModeSemantic, whose papercuts-check task query
+// shares no word with the papercut it finds first, and
+// TestFilingFlowReworded, whose reworded duplicate only the vector signal
+// can block.
 package vector
