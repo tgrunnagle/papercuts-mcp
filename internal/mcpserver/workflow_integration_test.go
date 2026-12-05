@@ -12,7 +12,7 @@ func TestE2EFullWorkflow(t *testing.T) {
 	e := newReadEnv(t)
 	args := map[string]any{"title": "pnpm install corrupts the store on network drop", "description": "the store is left half written"}
 
-	id := created(t, e.cs, args["title"].(string))
+	id := reportCreated(t, e.cs, args["title"].(string))
 
 	dup := doReport(t, e.cs, args)
 	if dup.Status != "possible_duplicates" || len(dup.Candidates) == 0 || dup.Candidates[0].ID != id ||
@@ -58,7 +58,7 @@ func TestE2EFullWorkflow(t *testing.T) {
 	if to := asMap(scs[1].Context["to"]); to["active"] != true {
 		t.Errorf("second state_change to = %v, want the reopen", to)
 	}
-	if occ := newest(t, p, "occurrence"); occ.ID <= scs[1].ID {
+	if occ := newestAddendum(t, p, "occurrence"); occ.ID <= scs[1].ID {
 		t.Errorf("reopen occurrence %d is not after its state_change %d", occ.ID, scs[1].ID)
 	}
 }

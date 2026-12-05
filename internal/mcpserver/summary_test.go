@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
+	"github.com/tgrunnagle/papercuts-mcp/internal/store"
 )
 
 // TestSummaryEncoderTruncation covers AC2.3. The workarounds are multi-byte,
@@ -63,9 +65,23 @@ func TestToolErrorMessages(t *testing.T) {
 		}
 	}
 
+	// The maintenance error, wrapped as the service returns it, carries the
+	// maintenance code, and nothing failed, so nothing is logged.
 	var logs bytes.Buffer
+	maint := fmt.Errorf("report: %w", store.ErrMaintenance)
+	res, _, goErr := toolError[searchOut](ctx, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})), ReportToolName, maint)
+	if want := map[string]any{"code": CodeMaintenance}; goErr != nil || !res.IsError || !reflect.DeepEqual(res.StructuredContent, want) {
+		t.Errorf("maintenance: result %+v, err %v; want isError with structuredContent %v", res, goErr, want)
+	}
+	if msg := text(res); !strings.HasPrefix(msg, maint.Error()) || !strings.Contains(msg, "nothing was written") {
+		t.Errorf("maintenance: message %q, want the maintenance error and that nothing was written", msg)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("maintenance: logged %q, want nothing", logs.String())
+	}
+
 	internal := errors.New("pq: relation \"papercuts\" does not exist")
-	res, _, goErr := toolError[searchOut](ctx, slog.New(slog.NewTextHandler(&logs, nil)), SearchToolName, internal)
+	res, _, goErr = toolError[searchOut](ctx, slog.New(slog.NewTextHandler(&logs, nil)), SearchToolName, internal)
 	if goErr != nil || !res.IsError || strings.Contains(text(res), "relation") || !strings.Contains(text(res), SearchToolName) {
 		t.Errorf("internal error: result %q, err %v; want a generic isError naming the tool", text(res), goErr)
 	}

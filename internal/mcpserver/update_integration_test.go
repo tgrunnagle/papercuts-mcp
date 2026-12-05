@@ -8,36 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/tgrunnagle/papercuts-mcp/internal/mcpserver"
 	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
 )
-
-// updateOut is the decoded papercuts_update output.
-type updateOut struct {
-	Metadata metadataOut `json:"metadata"`
-	Papercut summaryOut  `json:"papercut"`
-	Redacted []string    `json:"redacted"`
-}
-
-func doUpdate(t *testing.T, cs *mcp.ClientSession, args map[string]any) updateOut {
-	t.Helper()
-	var out updateOut
-	ok(t, cs, mcpserver.UpdateToolName, args, &out)
-	return out
-}
-
-// resolveArgs are the arguments of a resolve as fixed with fix links.
-func resolveArgs(id int64) map[string]any {
-	return map[string]any{
-		"id": id, "active": false, "resolution": "fixed", "resolution_note": "fixed by the retry wrapper",
-		"context_patch": map[string]any{
-			"github": map[string]any{"pr_url": "https://github.com/org/repo/pull/7"},
-			"fix":    map[string]any{"kind": "test"},
-		},
-	}
-}
 
 // TestE2EUpdateResolve covers AC7.1.
 func TestE2EUpdateResolve(t *testing.T) {
@@ -69,6 +42,9 @@ func TestE2EUpdateRepeatIsNoOp(t *testing.T) {
 	if !reflect.DeepEqual(first.Metadata, second.Metadata) || !first.Metadata.UpdatedAt.Equal(second.Metadata.UpdatedAt) {
 		t.Errorf("repeat metadata = %+v, want %+v unchanged", second.Metadata, first.Metadata)
 	}
+	if !reflect.DeepEqual(first.Papercut, second.Papercut) || second.Papercut.ID != id {
+		t.Errorf("repeat summary = %+v, want %+v unchanged", second.Papercut, first.Papercut)
+	}
 	if n := getOne(t, e.cs, id).AddendumCounts["state_change"]; n != 1 {
 		t.Errorf("%d state_change addendums, want 1", n)
 	}
@@ -90,7 +66,7 @@ func TestE2EUpdateReactivate(t *testing.T) {
 	if want := map[string]any{"github": map[string]any{"issue_url": "https://github.com/org/repo/issues/3"}}; !reflect.DeepEqual(md.Context, want) {
 		t.Errorf("context = %v, want %v", md.Context, want)
 	}
-	sc := newest(t, getOne(t, e.cs, id), "state_change")
+	sc := newestAddendum(t, getOne(t, e.cs, id), "state_change")
 	from := asMap(sc.Context["from"])
 	if from["resolution"] != "fixed" || from["resolution_note"] != "fixed by the retry wrapper" {
 		t.Errorf("state_change from = %v, want the old resolution and note", from)
@@ -131,6 +107,37 @@ func TestE2EUpdateDuplicateOfFixed(t *testing.T) {
 	})
 	if deref(out.Metadata.Resolution) != "duplicate" || out.Metadata.DuplicateOf == nil || *out.Metadata.DuplicateOf != target {
 		t.Errorf("metadata = %+v, want a duplicate of %d", out.Metadata, target)
+	}
+}
+
+// TestE2EUpdateDuplicateRoot checks that papercuts_update returns the
+// duplicate_root papercuts_get does: the duplicate_of target right after a
+// resolve as duplicate, the end of the chain once the target is itself marked
+// a duplicate, and nothing on a papercut that is not a duplicate.
+func TestE2EUpdateDuplicateRoot(t *testing.T) {
+	e := newReadEnv(t)
+	a := e.titled(t, "duplicate of a duplicate")
+	b := e.titled(t, "middle")
+	c := e.titled(t, "root")
+	out := doUpdate(t, e.cs, map[string]any{
+		"id": a, "active": false, "resolution": "duplicate", "resolution_note": "same friction", "duplicate_of": b,
+	})
+	if r := out.Metadata.DuplicateRoot; r == nil || *r != b {
+		t.Errorf("after resolve: duplicate_root %v, want %d", r, b)
+	}
+	doUpdate(t, e.cs, map[string]any{
+		"id": b, "active": false, "resolution": "duplicate", "resolution_note": "same friction", "duplicate_of": c,
+	})
+
+	out = doUpdate(t, e.cs, map[string]any{"id": a, "severity": "high"})
+	if r := out.Metadata.DuplicateRoot; r == nil || *r != c {
+		t.Errorf("after the chain grew: duplicate_root %v, want %d", r, c)
+	}
+	if want := getOne(t, e.cs, a).Metadata; !reflect.DeepEqual(out.Metadata, want) {
+		t.Errorf("update metadata = %+v, want get's %+v", out.Metadata, want)
+	}
+	if r := doUpdate(t, e.cs, map[string]any{"id": c, "severity": "low"}).Metadata.DuplicateRoot; r != nil {
+		t.Errorf("not a duplicate: duplicate_root %d, want absent", *r)
 	}
 }
 

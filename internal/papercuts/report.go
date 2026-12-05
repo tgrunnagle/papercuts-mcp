@@ -35,6 +35,9 @@ type ReportResult struct {
 	// Record is the stored papercut when Status is created, and zero
 	// otherwise.
 	Record Record
+	// Summary is the created papercut's summary, read in the create's
+	// transaction, when Status is created, and zero otherwise.
+	Summary Summary
 	// Candidates holds up to MaxDuplicateCandidates matches when Status is
 	// possible_duplicates, active-pool candidates first, and is nil
 	// otherwise.
@@ -103,24 +106,7 @@ func (s *Service) Report(ctx context.Context, r Report, confirmNew bool) (Report
 	if confirmNew {
 		s.logConfirmNew(ctx, res.Record.Papercut.ID, top, matched)
 	}
-	return ReportResult{Status: ReportCreated, Record: res.Record, Redacted: res.Redacted}, nil
-}
-
-// RecordSummary returns the summary of a stored record, as the store's
-// summary read builds it: repo_name is the report context's repo_name when
-// it is a string.
-func RecordSummary(r Record) Summary {
-	pc, md, pr := r.Papercut, r.Metadata, r.Projection
-	sm := Summary{
-		ID: pc.ID, Title: pc.Title, Severity: md.Severity, Active: md.Active,
-		Resolution: md.Resolution, ResolvedAt: md.ResolvedAt, DuplicateOf: md.DuplicateOf,
-		CurrentWorkaround: pr.CurrentWorkaround, OccurrenceCount: pr.OccurrenceCount,
-		LastSeenAt: pr.LastSeenAt, CreatedAt: pc.CreatedAt,
-	}
-	if name, ok := pc.Context["repo_name"].(string); ok {
-		sm.RepoName = &name
-	}
-	return sm
+	return ReportResult{Status: ReportCreated, Record: res.Record, Summary: res.Summary, Redacted: res.Redacted}, nil
 }
 
 // candidates reads the summaries of matches inside tx and returns them as

@@ -55,14 +55,14 @@ var updateInputSchema = &jsonschema.Schema{
 	AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
 }
 
-// updateOut is the papercuts_update output.
-type updateOut struct {
+// updateWriteOut is the papercuts_update output.
+type updateWriteOut struct {
 	Metadata metadataOut   `json:"metadata"`
 	Papercut summary       `json:"papercut"`
 	Redacted []redact.Kind `json:"redacted,omitempty"`
 }
 
-var updateOutputSchema = writeOutputSchema[updateOut]()
+var updateOutputSchema = writeOutputSchema[updateWriteOut]()
 
 // destructiveIdempotent are papercuts_update's annotations
 // (docs/design/mvp.md § 8.3): it overwrites severity, context, and notes
@@ -79,13 +79,13 @@ func addUpdateTool(s *mcp.Server, opts Options) {
 		InputSchema:  updateInputSchema,
 		OutputSchema: updateOutputSchema,
 		Annotations:  destructiveIdempotent("Update papercut metadata"),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in updateIn) (*mcp.CallToolResult, updateOut, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in updateIn) (*mcp.CallToolResult, updateWriteOut, error) {
 		res, err := opts.Writer.Update(ctx, in)
 		if err != nil {
-			return toolError[updateOut](ctx, opts.Logger, UpdateToolName, err)
+			return toolError[updateWriteOut](ctx, opts.Logger, UpdateToolName, err)
 		}
-		return result(updateOut{
-			Metadata: newMetadata(res.Metadata, nil),
+		return result(updateWriteOut{
+			Metadata: newMetadata(res.Metadata, res.DuplicateRoot),
 			Papercut: newSummary(res.Summary),
 			Redacted: res.Redacted,
 		})

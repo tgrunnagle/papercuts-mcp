@@ -5,161 +5,13 @@ package mcpserver_test
 import (
 	"encoding/json"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/tgrunnagle/papercuts-mcp/internal/mcpserver"
 	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
-	"github.com/tgrunnagle/papercuts-mcp/internal/store"
 )
-
-// The decoded write tool outputs.
-type (
-	candidateOut struct {
-		summaryOut
-		MatchKind string `json:"match_kind"`
-	}
-	reportOut struct {
-		Status     string            `json:"status"`
-		Papercut   *summaryOut       `json:"papercut"`
-		Candidates []candidateOut    `json:"candidates"`
-		NextSteps  map[string]string `json:"next_steps"`
-		Redacted   []string          `json:"redacted"`
-	}
-	occurrenceOut struct {
-		Papercut summaryOut `json:"papercut"`
-		Redacted []string   `json:"redacted"`
-	}
-	addendumWriteOut struct {
-		Addendum addendumOut `json:"addendum"`
-		Papercut summaryOut  `json:"papercut"`
-		Redacted []string    `json:"redacted"`
-	}
-)
-
-// maintenanceText is the text every write refused during maintenance holds.
-const maintenanceText = "the database is under maintenance (reembed or reindex is running)"
-
-func doReport(t *testing.T, cs *mcp.ClientSession, args map[string]any) reportOut {
-	t.Helper()
-	var out reportOut
-	ok(t, cs, mcpserver.ReportToolName, args, &out)
-	return out
-}
-
-// created reports a papercut through papercuts_report, fails the test
-// unless it is created, and returns its id.
-func created(t *testing.T, cs *mcp.ClientSession, title string) int64 {
-	t.Helper()
-	out := doReport(t, cs, map[string]any{"title": title, "description": "description of " + title})
-	if out.Status != "created" || out.Papercut == nil {
-		t.Fatalf("report %q: status %q, papercut %v; want created", title, out.Status, out.Papercut)
-	}
-	return out.Papercut.ID
-}
-
-func doOccurrence(t *testing.T, cs *mcp.ClientSession, args map[string]any) occurrenceOut {
-	t.Helper()
-	var out occurrenceOut
-	ok(t, cs, mcpserver.RecordOccurrenceToolName, args, &out)
-	return out
-}
-
-func doAddendum(t *testing.T, cs *mcp.ClientSession, args map[string]any) addendumWriteOut {
-	t.Helper()
-	var out addendumWriteOut
-	ok(t, cs, mcpserver.AddAddendumToolName, args, &out)
-	return out
-}
-
-// getOne returns one papercut through papercuts_get, with up to 200
-// addendums.
-func getOne(t *testing.T, cs *mcp.ClientSession, id int64) papercutOut {
-	t.Helper()
-	out := doGet(t, cs, map[string]any{"ids": []int64{id}, "addendum_limit": 200})
-	if len(out.Papercuts) != 1 {
-		t.Fatalf("get %d: %d papercuts", id, len(out.Papercuts))
-	}
-	return out.Papercuts[0]
-}
-
-// stateChanges returns a papercut's state_change addendums in id order.
-func stateChanges(p papercutOut) []addendumOut {
-	var out []addendumOut
-	for _, a := range p.Addendums {
-		if a.Kind == "state_change" {
-			out = append(out, a)
-		}
-	}
-	slices.SortFunc(out, func(a, b addendumOut) int { return int(a.ID - b.ID) })
-	return out
-}
-
-// newest returns a papercut's newest addendum of kind.
-func newest(t *testing.T, p papercutOut, kind string) addendumOut {
-	t.Helper()
-	for _, a := range p.Addendums { // newest first
-		if a.Kind == kind {
-			return a
-		}
-	}
-	t.Fatalf("papercut %d has no %s addendum", p.ID, kind)
-	return addendumOut{}
-}
-
-// count returns the number of papercuts in the database, in any state.
-func count(t *testing.T, cs *mcp.ClientSession) int {
-	t.Helper()
-	return len(doSearch(t, cs, map[string]any{"state": "any", "limit": 50}).Results)
-}
-
-// holdServeKey takes the serve key exclusively on a connection of its own,
-// as reindex and reembed do, and holds it until the test ends.
-func holdServeKey(t *testing.T, e *readEnv) {
-	t.Helper()
-	conn, err := pgx.Connect(ctx, e.pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(ctx) })
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", store.ServeLockKey); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// maintenanceErr calls a tool and fails the test unless the result is the
-// maintenance error: isError, structuredContent {"code": "maintenance"},
-// and the maintenance text.
-func maintenanceErr(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any) {
-	t.Helper()
-	res := call(t, cs, tool, args)
-	if !res.IsError {
-		t.Errorf("%s: not isError; want the maintenance error", tool)
-	}
-	if want := map[string]any{"code": "maintenance"}; !reflect.DeepEqual(res.StructuredContent, want) {
-		t.Errorf("%s: structuredContent %v, want %v", tool, res.StructuredContent, want)
-	}
-	if msg := resultText(res); !strings.Contains(msg, maintenanceText) {
-		t.Errorf("%s: message %q does not contain %q", tool, msg, maintenanceText)
-	}
-}
-
-// checkRedacted fails the test unless redacted lists one kind, stored holds
-// that kind's marker, and stored does not hold the token.
-func checkRedacted(t *testing.T, redacted []string, stored string) {
-	t.Helper()
-	if len(redacted) != 1 {
-		t.Fatalf("redacted = %v, want one kind", redacted)
-	}
-	if marker := "[REDACTED:" + redacted[0] + "]"; strings.Contains(stored, ghToken) || !strings.Contains(stored, marker) {
-		t.Errorf("stored %q, want %s and not the token", stored, marker)
-	}
-}
 
 // TestE2EReportCreated covers AC2.1.
 func TestE2EReportCreated(t *testing.T) {
@@ -173,7 +25,7 @@ func TestE2EReportCreated(t *testing.T) {
 	if _, has := res.StructuredContent.(map[string]any)["candidates"]; has {
 		t.Errorf("structuredContent %v has candidates; want none", res.StructuredContent)
 	}
-	var out reportOut
+	var out reportWriteOut
 	b, _ := json.Marshal(res.StructuredContent)
 	if err := json.Unmarshal(b, &out); err != nil {
 		t.Fatal(err)
@@ -190,10 +42,36 @@ func TestE2EReportCreated(t *testing.T) {
 	}
 }
 
+// TestE2EReportCreatedSummaryMatchesSearch checks that the summary a created
+// report returns is the one papercuts_search returns for it, repo_name and
+// current_workaround included.
+func TestE2EReportCreatedSummaryMatchesSearch(t *testing.T) {
+	e := newReadEnv(t)
+	out := doReport(t, e.cs, map[string]any{
+		"title": "terraform plan hangs on a locked state", "description": "plan waited forever on the lock",
+		"workaround": "run terraform force-unlock with the lock id", "severity": "high",
+		"context": map[string]any{"repo_name": "org/infra", "tool": "terraform"},
+	})
+	if out.Status != "created" || out.Papercut == nil {
+		t.Fatalf("status %q, papercut %v; want created", out.Status, out.Papercut)
+	}
+	got := *out.Papercut
+	if deref(got.RepoName) != "org/infra" || deref(got.CurrentWorkaround) != "run terraform force-unlock with the lock id" {
+		t.Errorf("created summary = %+v, want repo_name org/infra and the workaround", got)
+	}
+	res := doSearch(t, e.cs, map[string]any{"state": "any"}).Results
+	if len(res) != 1 {
+		t.Fatalf("search: %d results, want 1", len(res))
+	}
+	if !reflect.DeepEqual(got, res[0]) {
+		t.Errorf("created summary = %+v, search summary = %+v", got, res[0])
+	}
+}
+
 // TestE2EReportPossibleDuplicates covers AC2.2.
 func TestE2EReportPossibleDuplicates(t *testing.T) {
 	e := newReadEnv(t)
-	id := created(t, e.cs, "npm ci fails behind the corporate proxy")
+	id := reportCreated(t, e.cs, "npm ci fails behind the corporate proxy")
 	long := strings.Repeat("w", 400)
 	e.addendum(t, id, papercuts.AddendumWorkaround, long)
 
@@ -212,7 +90,7 @@ func TestE2EReportPossibleDuplicates(t *testing.T) {
 		t.Errorf("candidate current_workaround %q (truncated %v), want the workaround cut to %d characters",
 			deref(c.CurrentWorkaround), c.WorkaroundTruncated, mcpserver.MaxSummaryWorkaround)
 	}
-	if n := count(t, e.cs); n != 1 {
+	if n := papercutCount(t, e.cs); n != 1 {
 		t.Errorf("%d papercuts after the blocked report, want 1", n)
 	}
 }
@@ -221,12 +99,12 @@ func TestE2EReportPossibleDuplicates(t *testing.T) {
 func TestE2EReportNextSteps(t *testing.T) {
 	e := newReadEnv(t)
 	args := map[string]any{"title": "kubectl port-forward drops after idle", "description": "it drops"}
-	created(t, e.cs, args["title"].(string))
+	reportCreated(t, e.cs, args["title"].(string))
 	res := call(t, e.cs, mcpserver.ReportToolName, args)
 	if res.IsError {
 		t.Fatalf("isError %q", resultText(res))
 	}
-	var out reportOut
+	var out reportWriteOut
 	b, _ := json.Marshal(res.StructuredContent)
 	_ = json.Unmarshal(b, &out)
 	if out.Status != "possible_duplicates" {
@@ -245,7 +123,7 @@ func TestE2EReportNextSteps(t *testing.T) {
 		}
 	}
 	// The text block is the structured result as JSON, guidance included.
-	var fromText reportOut
+	var fromText reportWriteOut
 	if err := json.Unmarshal([]byte(resultText(res)), &fromText); err != nil {
 		t.Fatalf("text block is not JSON: %v", err)
 	}
@@ -257,7 +135,7 @@ func TestE2EReportNextSteps(t *testing.T) {
 // TestE2EReportPossibleDuplicatesRedacted covers AC2.4.
 func TestE2EReportPossibleDuplicatesRedacted(t *testing.T) {
 	e := newReadEnv(t)
-	created(t, e.cs, "terraform plan hangs on the state lock")
+	reportCreated(t, e.cs, "terraform plan hangs on the state lock")
 	out := doReport(t, e.cs, map[string]any{
 		"title": "terraform plan hangs on the state lock", "description": "with GITHUB_TOKEN=" + ghToken + " set",
 	})
@@ -273,7 +151,7 @@ func TestE2EReportPossibleDuplicatesRedacted(t *testing.T) {
 func TestE2EReportConfirmNew(t *testing.T) {
 	e := newReadEnv(t)
 	args := map[string]any{"title": "pip install times out on the mirror", "description": "it times out"}
-	first := created(t, e.cs, args["title"].(string))
+	first := reportCreated(t, e.cs, args["title"].(string))
 	if out := doReport(t, e.cs, args); out.Status != "possible_duplicates" {
 		t.Fatalf("status %q, want possible_duplicates", out.Status)
 	}
@@ -282,7 +160,7 @@ func TestE2EReportConfirmNew(t *testing.T) {
 	if out.Status != "created" || out.Papercut == nil || out.Papercut.ID == first {
 		t.Fatalf("status %q, papercut %v; want a new papercut created", out.Status, out.Papercut)
 	}
-	if n := count(t, e.cs); n != 2 {
+	if n := papercutCount(t, e.cs); n != 2 {
 		t.Errorf("%d papercuts, want 2", n)
 	}
 }
@@ -345,7 +223,7 @@ func TestE2EReportValidationErrors(t *testing.T) {
 			toolErr(t, e.cs, mcpserver.ReportToolName, c.args, c.want...)
 		})
 	}
-	if n := count(t, e.cs); n != 0 {
+	if n := papercutCount(t, e.cs); n != 0 {
 		t.Errorf("%d papercuts after invalid reports, want none", n)
 	}
 }
@@ -394,7 +272,7 @@ func TestE2ERecordOccurrenceReopen(t *testing.T) {
 	if got := after.AddendumCounts["occurrence"] - before.AddendumCounts["occurrence"]; got != 1 {
 		t.Fatalf("%d new occurrence addendums, want 1", got)
 	}
-	sc, occ := newest(t, after, "state_change"), newest(t, after, "occurrence")
+	sc, occ := newestAddendum(t, after, "state_change"), newestAddendum(t, after, "occurrence")
 	from := asMap(sc.Context["from"])
 	if from["resolution"] != "fixed" || from["resolution_note"] != "closed in a test" {
 		t.Errorf("state_change from = %v, want the old resolution and note", from)
@@ -472,7 +350,7 @@ func TestE2EAddAddendumBodyRules(t *testing.T) {
 	toolErr(t, e.cs, mcpserver.AddAddendumToolName, map[string]any{"id": id, "kind": "note", "body": strings.Repeat("b", 8001)},
 		"body", "too long")
 	out := doAddendum(t, e.cs, map[string]any{"id": id, "kind": "note", "body": "used GITHUB_TOKEN=" + ghToken})
-	checkRedacted(t, out.Redacted, deref(newest(t, getOne(t, e.cs, id), "note").Body))
+	checkRedacted(t, out.Redacted, deref(newestAddendum(t, getOne(t, e.cs, id), "note").Body))
 }
 
 // TestE2EWritesRefusedDuringMaintenance covers AC5.1.
@@ -483,7 +361,7 @@ func TestE2EWritesRefusedDuringMaintenance(t *testing.T) {
 	maintenanceErr(t, e.cs, mcpserver.ReportToolName, map[string]any{"title": "during maintenance", "description": "d"})
 	maintenanceErr(t, e.cs, mcpserver.RecordOccurrenceToolName, map[string]any{"id": id})
 	maintenanceErr(t, e.cs, mcpserver.AddAddendumToolName, map[string]any{"id": id, "kind": "note", "body": "b"})
-	if n := count(t, e.cs); n != 1 {
+	if n := papercutCount(t, e.cs); n != 1 {
 		t.Errorf("%d papercuts, want 1", n)
 	}
 	for kind, n := range getOne(t, e.cs, id).AddendumCounts {

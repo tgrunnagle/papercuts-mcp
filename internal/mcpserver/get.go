@@ -156,6 +156,11 @@ func newMetadata(md papercuts.Metadata, root *int64) metadataOut {
 	}
 }
 
+// newAddendum encodes an addendum.
+func newAddendum(a papercuts.Addendum) addendumOut {
+	return addendumOut{ID: a.ID, Kind: a.Kind, Body: a.Body, Context: orEmpty(a.Context), CreatedAt: a.CreatedAt}
+}
+
 // orEmpty returns m, or an empty object for nil, so a context is always a
 // JSON object on the wire.
 func orEmpty(m map[string]any) map[string]any {

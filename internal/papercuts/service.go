@@ -96,6 +96,9 @@ type PreInsertStep func(ctx context.Context, tx pgx.Tx, np NewPapercut) (stop bo
 type CreateResult struct {
 	// Record is the stored papercut; it is zero when Stopped is true.
 	Record Record
+	// Summary is the stored papercut's summary, read in the create's
+	// transaction; it is zero when Stopped is true.
+	Summary Summary
 	// Stopped is true when the pre-insert step stopped the create, which
 	// then wrote nothing.
 	Stopped bool
@@ -155,7 +158,11 @@ func (s *Service) Create(ctx context.Context, r Report, step PreInsertStep) (Cre
 			}
 		}
 		rec, err := s.store.InsertPapercut(ctx, tx, np)
+		if err != nil {
+			return err
+		}
 		res.Record = rec
+		res.Summary, err = s.summaryTx(ctx, tx, rec.Papercut.ID)
 		return err
 	})
 	if errors.Is(err, errStopped) {
@@ -315,6 +322,9 @@ type UpdateResult struct {
 	// Metadata is the papercut's metadata after the call; for a no-op, the
 	// current metadata.
 	Metadata Metadata
+	// DuplicateRoot is the end of Metadata's duplicate_of chain, read in the
+	// call's transaction, and nil when the papercut is not a duplicate.
+	DuplicateRoot *int64
 	// Summary is the papercut's summary after the call, read in its
 	// transaction.
 	Summary Summary
@@ -374,6 +384,16 @@ func (s *Service) Update(ctx context.Context, req UpdateRequest) (UpdateResult, 
 			if res.Metadata, res.StateChange, err = s.write(ctx, tx, &ks, cur, t); err != nil {
 				return err
 			}
+		}
+		if res.Metadata.DuplicateOf != nil {
+			root, found, err := s.store.DuplicateRootTx(ctx, tx, req.ID)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return &NotFoundError{Field: "id", ID: req.ID}
+			}
+			res.DuplicateRoot = &root
 		}
 		res.Summary, err = s.summaryTx(ctx, tx, req.ID)
 		return err

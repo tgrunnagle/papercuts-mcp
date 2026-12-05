@@ -1071,7 +1071,7 @@ own message, which names the property.
 | `papercuts_report` | `title`, `description`, `workaround?`, `severity?`, `context?`, `confirm_new?` | `status: "created" \| "possible_duplicates"`, `papercut?` (the new papercut's summary, when created), `candidates?` (summaries, each with `match_kind`), `next_steps?` (with `possible_duplicates`: one instruction each for `duplicate`, `regression`, and `no_match`, §7.4), `redacted?` |
 | `papercuts_record_occurrence` | `id`, `body?`, `context?`, `reopen?` (required to record on an inactive papercut) | `papercut` (the updated summary), `redacted?` |
 | `papercuts_add_addendum` | `id`, `kind: "note" \| "workaround"`, `body`, `context?` | `addendum` (`id`, `kind`, `body`, `context`, `created_at`), `papercut` (the updated summary), `redacted?` |
-| `papercuts_update` | `id`, `severity?`, `active?`, `resolution?`, `resolution_note?`, `duplicate_of?` (required when, and only when, `resolution=duplicate`), `context_patch?` (JSON merge patch for metadata context, e.g. `github.pr_url`, `fix.kind`); semantics in §4.5. The input schema is written by hand and declares each optional field's non-null type, because a schema generated from Go pointer fields admits `null` and decodes it as omitted; the handler decodes into presence-tracking fields, so a nested `null` inside `context_patch` reaches the service as a key delete | `metadata` (the updated metadata), `papercut` (the updated summary), `redacted?` |
+| `papercuts_update` | `id`, `severity?`, `active?`, `resolution?`, `resolution_note?`, `duplicate_of?` (required when, and only when, `resolution=duplicate`), `context_patch?` (JSON merge patch for metadata context, e.g. `github.pr_url`, `fix.kind`); semantics in §4.5. The input schema is written by hand and declares each optional field's non-null type, because a schema generated from Go pointer fields admits `null` and decodes it as omitted; the handler decodes into presence-tracking fields, so a nested `null` inside `context_patch` reaches the service as a key delete | `metadata` (the updated metadata, with `duplicate_root?` as in `papercuts_get`), `papercut` (the updated summary), `redacted?` |
 
 **Annotations.** Every tool sets `openWorldHint: false` (it only touches its own database).
 `papercuts_search` and `papercuts_get` set `readOnlyHint: true` and `idempotentHint: true`.
@@ -1080,10 +1080,11 @@ own message, which names the property.
 again). Report and addendum writes only append. `papercuts_record_occurrence` with `reopen: true`
 also changes state, but only by reactivating, and everything it clears is kept in the
 `state_change` addendum it appends (§4.2), so nothing is lost. `papercuts_update` sets
-`readOnlyHint: false` and `destructiveHint: true`, because it overwrites severity, metadata context, and intermediate note
-edits with no history and can close papercuts, hiding them from default searches; clients should
-confirm it rather than auto-approve it. It also sets `idempotentHint: true`, because a repeated
-call is a no-op (§4.5). An E2E test asserts all of these.
+`readOnlyHint: false` and `destructiveHint: true`, because it overwrites severity, metadata
+context, and intermediate note edits with no history and can close papercuts, hiding them from
+default searches; clients should confirm it rather than auto-approve it. It also sets
+`idempotentHint: true`, because a repeated call is a no-op (§4.5). An E2E test asserts all of
+these.
 
 A **summary** (returned by search and writes) is
 `{id, title, severity, active, resolution?, resolved_at?, duplicate_of?, current_workaround, workaround_truncated, occurrence_count, last_seen_at, created_at, repo_name?, score?, match?}`.

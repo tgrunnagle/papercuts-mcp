@@ -110,7 +110,7 @@ func addReportTool(s *mcp.Server, opts Options) {
 		}
 		out := reportWriteOut{Status: res.Status, Redacted: res.Redacted}
 		if res.Status == papercuts.ReportCreated {
-			out.Papercut = new(newSummary(papercuts.RecordSummary(res.Record)))
+			out.Papercut = new(newSummary(res.Summary))
 		} else {
 			out.Candidates = make([]candidate, len(res.Candidates))
 			for i, c := range res.Candidates {
@@ -214,9 +214,4 @@ func addAddAddendumTool(s *mcp.Server, opts Options) {
 			Redacted: res.Redacted,
 		})
 	})
-}
-
-// newAddendum encodes an addendum.
-func newAddendum(a papercuts.Addendum) addendumOut {
-	return addendumOut{ID: a.ID, Kind: a.Kind, Body: a.Body, Context: orEmpty(a.Context), CreatedAt: a.CreatedAt}
 }
