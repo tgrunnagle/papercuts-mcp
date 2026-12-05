@@ -3,220 +3,189 @@
 package e2e
 
 import (
-	"context"
-	"fmt"
 	"net/http"
-	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/tgrunnagle/papercuts-mcp/internal/mcpserver"
 	"github.com/tgrunnagle/papercuts-mcp/internal/skills"
+	"github.com/tgrunnagle/papercuts-mcp/test/e2e/harness"
 )
 
-// serverName is the name the deployed server reports in the handshake.
-const serverName = "papercuts-mcp"
-
-// baseURL returns the deployed instance's URL from PAPERCUTS_E2E_URL, and
-// fails the test when it is unset. Every test calls it first.
-func baseURL(t *testing.T) string {
-	t.Helper()
-	u := strings.TrimRight(os.Getenv("PAPERCUTS_E2E_URL"), "/")
-	if u == "" {
-		t.Fatal("PAPERCUTS_E2E_URL is not set: the e2e tests drive a deployed instance; run them with task test:e2e")
-	}
-	return u
-}
+// tier is this package's tier: the embeddings-off one task test:e2e deploys.
+var tier = harness.Default
 
 func TestReadyz(t *testing.T) {
-	u := baseURL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u+"/readyz", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("GET /readyz: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("GET /readyz status = %d, want 200", resp.StatusCode)
+	if got := tier.Status(t, http.MethodGet, "/readyz", nil); got != http.StatusOK {
+		t.Errorf("GET /readyz status = %d, want 200", got)
 	}
 }
 
 func TestMCPHandshake(t *testing.T) {
-	u := baseURL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	client := mcp.NewClient(&mcp.Implementation{Name: "papercuts-e2e", Version: "1"}, nil)
-	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: u + "/mcp"}, nil)
-	if err != nil {
-		t.Fatalf("connect to %s/mcp: %v", u, err)
-	}
-	defer func() { _ = cs.Close() }()
-
-	res := cs.InitializeResult()
+	c := tier.Connect(t)
+	res := c.Session.InitializeResult()
 	if res == nil || res.ServerInfo == nil {
 		t.Fatalf("handshake result = %+v, want server info", res)
 	}
-	if res.ServerInfo.Name != serverName {
-		t.Errorf("server name = %q, want %q", res.ServerInfo.Name, serverName)
+	if res.ServerInfo.Name != mcpserver.Name {
+		t.Errorf("server name = %q, want %q", res.ServerInfo.Name, mcpserver.Name)
 	}
-	if _, err := cs.ListTools(ctx, nil); err != nil {
+	ctx, cancel := harness.Context()
+	defer cancel()
+	if _, err := c.Session.ListTools(ctx, nil); err != nil {
 		t.Errorf("tools/list: %v", err)
 	}
 }
 
-// TestReadTools calls the read tools on the deployed server: the instance's
-// database is empty, so a search with a context_filter on repo_name returns
-// no results, and a get of an id that does not exist is an isError naming it.
-func TestReadTools(t *testing.T) {
-	u := baseURL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+// annotations are the § 8.3 annotations of one tool.
+type annotations struct {
+	readOnly, destructive, idempotent bool
+}
+
+// wantTools are the six tools of docs/design/mvp.md § 8.3 with their
+// annotations. Every tool also sets openWorldHint false.
+var wantTools = map[string]annotations{
+	mcpserver.SearchToolName:           {readOnly: true, idempotent: true},
+	mcpserver.GetToolName:              {readOnly: true, idempotent: true},
+	mcpserver.ReportToolName:           {},
+	mcpserver.RecordOccurrenceToolName: {},
+	mcpserver.AddAddendumToolName:      {},
+	mcpserver.UpdateToolName:           {destructive: true, idempotent: true},
+}
+
+// TestProtocolSurface checks what the deployed server lists and how its HTTP
+// endpoints answer: the handshake's instructions, the six tools with their
+// annotations, the skill prompts and resources, origin validation, the
+// POST-only /mcp, /healthz, and the isError of a get of a missing id.
+func TestProtocolSurface(t *testing.T) {
+	c := tier.Connect(t)
+	ctx, cancel := harness.Context()
 	defer cancel()
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "papercuts-e2e", Version: "1"}, nil)
-	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: u + "/mcp"}, nil)
-	if err != nil {
-		t.Fatalf("connect to %s/mcp: %v", u, err)
+	if res := c.Session.InitializeResult(); res == nil {
+		t.Error("no handshake result")
+	} else if res.Instructions != mcpserver.Instructions {
+		t.Errorf("handshake instructions = %q, want the server's instructions", res.Instructions)
 	}
-	defer func() { _ = cs.Close() }()
 
-	tools, err := cs.ListTools(ctx, nil)
+	tools, err := c.Session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("tools/list: %v", err)
 	}
-	listed := map[string]bool{}
+	var toolNames []string
 	for _, tool := range tools.Tools {
-		listed[tool.Name] = true
-	}
-	for _, name := range []string{"papercuts_search", "papercuts_get"} {
-		if !listed[name] {
-			t.Errorf("tools/list has no %s", name)
+		toolNames = append(toolNames, tool.Name)
+		want, ok := wantTools[tool.Name]
+		if !ok {
+			continue
+		}
+		a := tool.Annotations
+		if a == nil {
+			t.Errorf("%s has no annotations", tool.Name)
+			continue
+		}
+		destructive := a.DestructiveHint == nil || *a.DestructiveHint // the spec's default is true
+		if a.ReadOnlyHint != want.readOnly || a.IdempotentHint != want.idempotent ||
+			(!want.readOnly && destructive != want.destructive) || a.OpenWorldHint == nil || *a.OpenWorldHint {
+			t.Errorf("%s annotations: readOnlyHint %v, destructiveHint %v, idempotentHint %v, openWorldHint %v; "+
+				"want %v, %v, %v, false", tool.Name, a.ReadOnlyHint, ptrString(a.DestructiveHint), a.IdempotentHint,
+				ptrString(a.OpenWorldHint), want.readOnly, want.destructive, want.idempotent)
 		}
 	}
-
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "papercuts_search", Arguments: map[string]any{
-		"query": "docker", "context_filter": map[string]any{"repo_name": "org/repo"},
-	}})
-	if err != nil {
-		t.Fatalf("papercuts_search: %v", err)
-	}
-	out, _ := res.StructuredContent.(map[string]any)
-	if res.IsError || out == nil {
-		t.Fatalf("papercuts_search: isError %v, structuredContent %v", res.IsError, res.StructuredContent)
-	}
-	if results, ok := out["results"].([]any); !ok || len(results) != 0 {
-		t.Errorf("papercuts_search results = %v, want none from an empty database", out["results"])
-	}
-	// The deploy targets set EMBEDDING_ENABLED=false.
-	if d, _ := out["degraded"].([]any); len(d) != 1 || d[0] != "vector" {
-		t.Errorf("papercuts_search degraded = %v, want [vector] with embeddings disabled", out["degraded"])
+	slices.Sort(toolNames)
+	if want := sortedKeys(wantTools); !slices.Equal(toolNames, want) {
+		t.Errorf("tools/list = %v, want exactly %v", toolNames, want)
 	}
 
-	res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "papercuts_get", Arguments: map[string]any{"ids": []int64{424242}}})
+	prompts, err := c.Session.ListPrompts(ctx, nil)
 	if err != nil {
-		t.Fatalf("papercuts_get: %v", err)
+		t.Fatalf("prompts/list: %v", err)
 	}
-	if !res.IsError || len(res.Content) != 1 {
-		t.Fatalf("papercuts_get of a missing id: isError %v, %d content blocks; want an isError", res.IsError, len(res.Content))
+	var promptNames []string
+	for _, p := range prompts.Prompts {
+		promptNames = append(promptNames, p.Name)
 	}
-	if tc, ok := res.Content[0].(*mcp.TextContent); !ok || !strings.Contains(tc.Text, "424242") {
-		t.Errorf("papercuts_get of a missing id: %v, want a message naming 424242", res.Content[0])
+	slices.Sort(promptNames)
+	if want := slices.Sorted(slices.Values(skills.Names)); !slices.Equal(promptNames, want) {
+		t.Errorf("prompts/list = %v, want exactly %v", promptNames, want)
+	}
+
+	resources, err := c.Session.ListResources(ctx, nil)
+	if err != nil {
+		t.Fatalf("resources/list: %v", err)
+	}
+	var uris []string
+	for _, r := range resources.Resources {
+		uris = append(uris, r.URI)
+	}
+	slices.Sort(uris)
+	wantURIs := []string{mcpserver.ContextKeysURI}
+	for _, name := range skills.Names {
+		wantURIs = append(wantURIs, mcpserver.SkillURI(name))
+	}
+	slices.Sort(wantURIs)
+	if !slices.Equal(uris, wantURIs) {
+		t.Errorf("resources/list = %v, want exactly %v", uris, wantURIs)
+	}
+
+	if got := tier.Status(t, http.MethodPost, "/mcp", http.Header{"Origin": {"http://evil.example"}}); got != http.StatusForbidden {
+		t.Errorf("POST /mcp with Origin http://evil.example: status %d, want 403", got)
+	}
+	if got := tier.Status(t, http.MethodGet, "/mcp", nil); got != http.StatusMethodNotAllowed {
+		t.Errorf("GET /mcp: status %d, want 405", got)
+	}
+	if got := tier.Status(t, http.MethodGet, "/healthz", nil); got != http.StatusOK {
+		t.Errorf("GET /healthz: status %d, want 200", got)
+	}
+
+	// The largest id a JSON number carries exactly; no instance reaches it.
+	const missing int64 = 1<<53 - 1
+	msg := c.CallError(mcpserver.GetToolName, map[string]any{"ids": []int64{missing}})
+	if !strings.Contains(msg, strconv.FormatInt(missing, 10)) {
+		t.Errorf("papercuts_get of a missing id: %q, want a message naming %d", msg, missing)
 	}
 }
 
-// TestWriteTools drives the write tools on the deployed server: a report is
-// created, a repeat is steered to it as a possible duplicate, an occurrence
-// is recorded on the candidate, and papercuts_update, listed as destructive
-// so clients confirm it, resolves it with a PR link.
-func TestWriteTools(t *testing.T) {
-	u := baseURL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	client := mcp.NewClient(&mcp.Implementation{Name: "papercuts-e2e", Version: "1"}, nil)
-	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: u + "/mcp"}, nil)
-	if err != nil {
-		t.Fatalf("connect to %s/mcp: %v", u, err)
-	}
-	defer func() { _ = cs.Close() }()
-
-	tools, err := cs.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatalf("tools/list: %v", err)
-	}
-	var update *mcp.Tool
-	for _, tool := range tools.Tools {
-		if tool.Name == "papercuts_update" {
-			update = tool
-		}
-	}
-	if update == nil || update.Annotations == nil || update.Annotations.DestructiveHint == nil || !*update.Annotations.DestructiveHint {
-		t.Fatalf("papercuts_update = %+v, want it listed with destructiveHint true", update)
-	}
-
-	callOK := func(tool string, args map[string]any) map[string]any {
-		t.Helper()
-		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
-		if err != nil {
-			t.Fatalf("%s: %v", tool, err)
-		}
-		out, _ := res.StructuredContent.(map[string]any)
-		if res.IsError || out == nil {
-			t.Fatalf("%s: isError %v, content %v", tool, res.IsError, res.Content)
-		}
-		return out
-	}
-	report := map[string]any{
-		"title":       "e2e write tools " + time.Now().UTC().Format(time.RFC3339Nano),
-		"description": "reported by the e2e suite",
-	}
-
-	// confirm_new creates the first report even when the instance is kept
-	// from an earlier run, whose papercut it would otherwise match.
-	first := callOK("papercuts_report", map[string]any{
-		"title": report["title"], "description": report["description"], "confirm_new": true,
+// TestDeployedStack checks that the stack task test:e2e deploys runs with
+// embeddings off: a seeded papercut is found by its title words, and every
+// search, in query mode and in browse mode, reports degraded ["vector"].
+func TestDeployedStack(t *testing.T) {
+	c := tier.Connect(t)
+	repo := harness.RepoName(t)
+	seed := c.Seed(map[string]any{
+		"title":       "Compose stack starts without the embedder",
+		"description": "Seeded by the e2e suite to check that the deployed stack searches without vectors.",
+		"context":     map[string]any{"repo_name": repo},
 	})
-	papercut, _ := first["papercut"].(map[string]any)
-	if first["status"] != "created" || papercut == nil {
-		t.Fatalf("first report = %v, want created", first)
-	}
-	id := papercut["id"]
+	filter := map[string]any{"repo_name": repo}
 
-	repeat := callOK("papercuts_report", report)
-	cands, _ := repeat["candidates"].([]any)
-	if repeat["status"] != "possible_duplicates" || len(cands) == 0 {
-		t.Fatalf("repeat report = %v, want possible_duplicates", repeat)
+	query := c.Call(mcpserver.SearchToolName, map[string]any{"query": "compose embedder", "context_filter": filter})
+	checkDegraded(t, "query-mode search", query)
+	results := harness.Results(t, query)
+	if len(results) != 1 || results[0]["id"] != seed["id"] {
+		t.Fatalf("query-mode search results = %v, want only papercut %v", results, seed["id"])
 	}
-	found := false
-	for _, c := range cands {
-		if c, _ := c.(map[string]any); c["id"] == id && c["match_kind"] == "duplicate" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("candidates = %v, want papercut %v as a duplicate", cands, id)
+	if match, _ := results[0]["match"].([]any); slices.Contains(match, any("vector")) || !slices.Contains(match, any("fulltext")) {
+		t.Errorf("query-mode search match = %v, want fulltext and no vector", results[0]["match"])
 	}
 
-	occ := callOK("papercuts_record_occurrence", map[string]any{"id": id})
-	if p, _ := occ["papercut"].(map[string]any); fmt.Sprint(p["occurrence_count"]) != "2" {
-		t.Errorf("after an occurrence: %v, want occurrence_count 2", occ)
+	browse := c.Call(mcpserver.SearchToolName, map[string]any{"context_filter": filter})
+	checkDegraded(t, "browse-mode search", browse)
+	if results := harness.Results(t, browse); len(results) != 1 || results[0]["id"] != seed["id"] {
+		t.Errorf("browse-mode search results = %v, want only papercut %v", results, seed["id"])
 	}
+}
 
-	upd := callOK("papercuts_update", map[string]any{
-		"id": id, "active": false, "resolution": "fixed", "resolution_note": "fixed in the e2e suite",
-		"context_patch": map[string]any{"github": map[string]any{"pr_url": "https://github.com/org/repo/pull/1"}},
-	})
-	md, _ := upd["metadata"].(map[string]any)
-	gh, _ := asObject(md["context"])["github"].(map[string]any)
-	if md["active"] != false || md["resolution"] != "fixed" || gh["pr_url"] != "https://github.com/org/repo/pull/1" {
-		t.Errorf("update = %v, want resolved as fixed with the PR link", upd)
+// checkDegraded fails the test unless a search output says the vector list
+// is off, as it is on every search when EMBEDDING_ENABLED=false.
+func checkDegraded(t *testing.T, what string, out map[string]any) {
+	t.Helper()
+	if d, _ := out["degraded"].([]any); len(d) != 1 || d[0] != "vector" {
+		t.Errorf("%s degraded = %v, want [vector]: task test:e2e deploys with EMBEDDING_ENABLED=false", what, out["degraded"])
 	}
 }
 
@@ -224,23 +193,16 @@ func TestWriteTools(t *testing.T) {
 // the deployed server, and reads skill://papercuts-check/SKILL.md back byte
 // for byte against the SKILL.md this checkout embeds.
 func TestSkills(t *testing.T) {
-	u := baseURL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	c := tier.Connect(t)
+	ctx, cancel := harness.Context()
 	defer cancel()
-
-	client := mcp.NewClient(&mcp.Implementation{Name: "papercuts-e2e", Version: "1"}, nil)
-	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: u + "/mcp"}, nil)
-	if err != nil {
-		t.Fatalf("connect to %s/mcp: %v", u, err)
-	}
-	defer func() { _ = cs.Close() }()
 
 	check, ok := skills.Get(skills.Check)
 	if !ok {
 		t.Fatal("no embedded papercuts-check skill")
 	}
 	const repo = "tgrunnagle/papercuts-mcp"
-	prompt, err := cs.GetPrompt(ctx, &mcp.GetPromptParams{Name: skills.Check, Arguments: map[string]string{"repo_name": repo}})
+	prompt, err := c.Session.GetPrompt(ctx, &mcp.GetPromptParams{Name: skills.Check, Arguments: map[string]string{"repo_name": repo}})
 	if err != nil {
 		t.Fatalf("prompts/get %s: %v", skills.Check, err)
 	}
@@ -253,8 +215,8 @@ func TestSkills(t *testing.T) {
 		t.Errorf("prompts/get %s = %v, want a preamble with the repo's context_filter, then the skill body", skills.Check, prompt.Messages[0].Content)
 	}
 
-	uri := "skill://" + skills.Check + "/SKILL.md"
-	res, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+	uri := mcpserver.SkillURI(skills.Check)
+	res, err := c.Session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
 	if err != nil {
 		t.Fatalf("resources/read %s: %v", uri, err)
 	}
@@ -263,7 +225,18 @@ func TestSkills(t *testing.T) {
 	}
 }
 
-func asObject(v any) map[string]any {
-	m, _ := v.(map[string]any)
-	return m
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func ptrString(b *bool) string {
+	if b == nil {
+		return "unset"
+	}
+	return strconv.FormatBool(*b)
 }
