@@ -74,6 +74,7 @@ func TestParseRejectsMalformedFrontmatter(t *testing.T) {
 		"trailing colon":     "---\nname: x\ndescription: d:\n---\n\n# Title\n",
 		"multi-line value":   "---\nname: x\ndescription: >\n  d\n---\n\n# Title\n",
 		"indicator at start": "---\nname: x\ndescription: - d\n---\n\n# Title\n",
+		"trailing space":     "---\nname: x\ndescription: d \n---\n\n# Title\n",
 	} {
 		if _, err := parse("x", []byte(raw)); err == nil {
 			t.Errorf("%s: parse accepted %q", name, raw)
@@ -198,11 +199,22 @@ func TestSkillArguments(t *testing.T) {
 	}
 }
 
-func TestAllReturnsCopies(t *testing.T) {
-	a := All()
-	a[0].Raw[0] = 'X'
-	if b, _ := Get(a[0].Name); b.Raw[0] != '-' {
-		t.Error("changing the Raw that All returned changed the stored skill")
+func TestAllAndGetReturnCopies(t *testing.T) {
+	want, _ := Get(Check)
+	want = clone(want) // independent of Get, so the check holds even if Get stops copying
+	mutate := func(s Skill) {
+		s.Raw[0] = 'X'
+		s.Arguments[0].Name = "changed"
+	}
+	for _, s := range All() {
+		if s.Name == Check {
+			mutate(s)
+		}
+	}
+	got, _ := Get(Check)
+	mutate(got)
+	if fresh, _ := Get(Check); !slices.Equal(fresh.Raw, want.Raw) || !slices.Equal(fresh.Arguments, want.Arguments) {
+		t.Error("changing the Raw or Arguments that All or Get returned changed the stored skill")
 	}
 }
 

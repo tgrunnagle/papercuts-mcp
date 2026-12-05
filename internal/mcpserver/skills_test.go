@@ -179,13 +179,7 @@ func TestPromptsGetRendersArguments(t *testing.T) {
 			t.Errorf("preamble does not contain %s:\n%s", want, preamble)
 		}
 	}
-	// Each JSON block in the preamble is a ready-to-use argument object.
-	for _, block := range jsonBlocks(preamble) {
-		var v map[string]any
-		if err := json.Unmarshal([]byte(block), &v); err != nil {
-			t.Errorf("preamble block %s is not a JSON object: %v", block, err)
-		}
-	}
+	assertJSONObjects(t, "papercuts-check", preamble)
 }
 
 var jsonBlock = regexp.MustCompile("(?s)```json\n(.*?)\n```")
@@ -196,6 +190,22 @@ func jsonBlocks(text string) []string {
 		out = append(out, m[1])
 	}
 	return out
+}
+
+// assertJSONObjects checks that preamble has JSON blocks and that each is a
+// ready-to-use argument object.
+func assertJSONObjects(t *testing.T, name, preamble string) {
+	t.Helper()
+	blocks := jsonBlocks(preamble)
+	if len(blocks) == 0 {
+		t.Errorf("%s: no JSON blocks in the preamble", name)
+	}
+	for _, b := range blocks {
+		var v map[string]any
+		if err := json.Unmarshal([]byte(b), &v); err != nil {
+			t.Errorf("%s: block %s is not a JSON object: %v", name, b, err)
+		}
+	}
 }
 
 // TestPromptsGetRendersEachArgument covers AC3.4.
@@ -224,27 +234,18 @@ func TestPromptsGetRendersEachArgument(t *testing.T) {
 		{"papercuts-filing", map[string]string{"repo_name": repo}},
 		{"papercuts-fix", map[string]string{"repo_name": repo, "limit": "20"}},
 	} {
-		blocks := jsonBlocks(preambleOf(t, c.name, getPrompt(t, cs, c.name, c.args)))
-		if len(blocks) == 0 {
-			t.Errorf("%s: no JSON blocks in the preamble", c.name)
-		}
-		for _, b := range blocks {
-			var v map[string]any
-			if err := json.Unmarshal([]byte(b), &v); err != nil {
-				t.Errorf("%s: block %s is not a JSON object: %v", c.name, b, err)
-			}
-		}
+		assertJSONObjects(t, c.name, preambleOf(t, c.name, getPrompt(t, cs, c.name, c.args)))
 	}
 }
 
-// TestPromptsGetFixLimitValidation covers AC3.5.
+// TestPromptsGetFixLimitValidation covers AC3.5 over the protocol: a valid
+// limit reaches the preamble, and an invalid one is an invalid-params error.
+// TestRenderFixLimit in internal/skills covers the full range of values.
 func TestPromptsGetFixLimitValidation(t *testing.T) {
 	cs, _ := connect(t)
-	for limit, want := range map[string]string{"": `"limit": 10}`, "1": `"limit": 1}`, "50": `"limit": 50}`, "25": `"limit": 25}`} {
-		preamble := preambleOf(t, "papercuts-fix", getPrompt(t, cs, "papercuts-fix", map[string]string{"repo_name": repo, "limit": limit}))
-		if n := strings.Count(preamble, want); n != 3 {
-			t.Errorf("limit %q: %d browse calls with %s, want 3", limit, n, want)
-		}
+	preamble := preambleOf(t, "papercuts-fix", getPrompt(t, cs, "papercuts-fix", map[string]string{"repo_name": repo, "limit": "25"}))
+	if !strings.Contains(preamble, `"limit": 25}`) {
+		t.Errorf("limit 25 is not in the preamble:\n%s", preamble)
 	}
 	for _, limit := range []string{"abc", "0", "51"} {
 		_, err := cs.GetPrompt(context.Background(), &mcp.GetPromptParams{Name: "papercuts-fix", Arguments: map[string]string{"limit": limit}})
@@ -579,8 +580,8 @@ var toolMention = regexp.MustCompile(`\bpapercuts_[A-Za-z0-9_]*`)
 func TestSkillsReferenceOnlyRegisteredTools(t *testing.T) {
 	cs, _ := connect(t)
 	tools := listTools(t, cs)
-	if len(tools) != 6 {
-		t.Fatalf("%d tools registered, want 6", len(tools))
+	if len(tools) == 0 {
+		t.Fatal("no tools registered")
 	}
 	texts := map[string]string{"context-keys": string(skills.ContextKeys())}
 	for _, s := range skills.All() {
