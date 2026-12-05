@@ -16,6 +16,11 @@ const (
 	MaxLimit     = 50
 )
 
+// MaxQueryLen is the longest query papercuts_search accepts, in characters
+// (§ 8.3). The papercuts-check preamble tells the agent to keep a task query
+// under it.
+const MaxQueryLen = 1000
+
 // preambleFiles holds one argument preamble template per skill that takes
 // arguments, named <skill>.tmpl.
 //
@@ -48,9 +53,10 @@ func mustParsePreambles() map[string]*template.Template {
 // preambleData is what a preamble template sees: the prompt's arguments,
 // normalized and parsed.
 type preambleData struct {
-	RepoName string
-	Task     string
-	Limit    int
+	RepoName    string
+	Task        string
+	Limit       int
+	MaxQueryLen int
 }
 
 // ArgumentError reports a prompt argument whose value is not valid.
@@ -93,7 +99,7 @@ func Render(name string, args map[string]string) (string, error) {
 	if len(present) == 0 {
 		return s.Body, nil
 	}
-	data := preambleData{RepoName: present[ArgRepoName], Task: present[ArgTask], Limit: DefaultLimit}
+	data := preambleData{RepoName: present[ArgRepoName], Task: present[ArgTask], Limit: DefaultLimit, MaxQueryLen: MaxQueryLen}
 	if v, ok := present[ArgLimit]; ok {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > MaxLimit {

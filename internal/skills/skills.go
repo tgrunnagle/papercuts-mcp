@@ -44,7 +44,7 @@ var arguments = map[string][]Argument{
 	Overview: nil,
 	Check: {
 		{ArgRepoName, "The repo's owner/name, e.g. tgrunnagle/papercuts-mcp. Fills in the repo browse and context_prefer."},
-		{ArgTask, "The task you are about to start. Becomes the search query."},
+		{ArgTask, fmt.Sprintf("The task you are about to start. Becomes the search query, which must stay under %d characters.", MaxQueryLen)},
 	},
 	Filing: {
 		{ArgRepoName, "The repo's owner/name, e.g. tgrunnagle/papercuts-mcp. Fills in the context of searches, reports, and occurrences."},

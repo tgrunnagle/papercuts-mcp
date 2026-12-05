@@ -18,6 +18,7 @@ import (
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/httpserver"
 	"github.com/tgrunnagle/papercuts-mcp/internal/mcpserver"
+	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
 	"github.com/tgrunnagle/papercuts-mcp/internal/skills"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store/migrations"
 )
@@ -523,6 +524,17 @@ func TestPromptAndSkillResourceShareContent(t *testing.T) {
 		if prompt := getPrompt(t, cs, name, nil); prompt != stripFrontmatter(t, resource) {
 			t.Errorf("%s: the prompt differs from the resource without its frontmatter", name)
 		}
+	}
+}
+
+// TestSkillLimitsMatchSearch checks that the limits the skills and prompt
+// preambles state are the ones papercuts_search enforces.
+func TestSkillLimitsMatchSearch(t *testing.T) {
+	if skills.MaxQueryLen != papercuts.MaxSearchQueryLen {
+		t.Errorf("skills.MaxQueryLen = %d, papercuts_search allows %d", skills.MaxQueryLen, papercuts.MaxSearchQueryLen)
+	}
+	if skills.MaxLimit != papercuts.MaxSearchLimit {
+		t.Errorf("skills.MaxLimit = %d, papercuts_search allows %d", skills.MaxLimit, papercuts.MaxSearchLimit)
 	}
 }
 

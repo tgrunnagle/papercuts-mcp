@@ -234,6 +234,29 @@ func TestRenderIgnoresUndeclaredArguments(t *testing.T) {
 	}
 }
 
+// TestRenderCheckQueryLength pins the papercuts-check preamble's hint that a
+// task query must stay under MaxQueryLen, since a longer one is rejected.
+func TestRenderCheckQueryLength(t *testing.T) {
+	task := strings.Repeat("a", MaxQueryLen+1)
+	got, err := Render(Check, map[string]string{ArgTask: task})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preamble, _, _ := strings.Cut(got, "\n\n---\n\n")
+	if want := "`query` must stay under 1000 characters"; !strings.Contains(preamble, want) {
+		t.Errorf("preamble does not say %q:\n%s", want, preamble)
+	}
+	s, _ := Get(Check)
+	if !strings.Contains(s.Body, "under 1000 characters") {
+		t.Error("papercuts-check body does not bound the query length")
+	}
+	for _, a := range s.Arguments {
+		if a.Name == ArgTask && !strings.Contains(a.Description, "under 1000 characters") {
+			t.Errorf("task argument description %q does not bound the query length", a.Description)
+		}
+	}
+}
+
 func TestRenderFixLimit(t *testing.T) {
 	for v, want := range map[string]string{"": `"limit": 10}`, "1": `"limit": 1}`, " 50 ": `"limit": 50}`, "7": `"limit": 7}`} {
 		got, err := Render(Fix, map[string]string{ArgRepoName: "o/r", ArgLimit: v})

@@ -21,14 +21,16 @@ Browse active papercuts with `papercuts_search` and no `query`, once per order:
 ```
 
 `occurrences` finds what is hit most often; `severity` finds what blocks work or risks bad output.
-To scope both to one repo, add `"context_filter": {"repo_name": "<owner/name>"}`. `limit` goes up
-to 50.
+`limit` goes up to 50.
 
 Then check what was fixed recently, so nothing is fixed twice and you can see which fixes held:
 
 ```json
 {"state": "inactive", "resolution": "fixed", "sort": "resolved", "limit": 10}
 ```
+
+To scope all three browses to one repo, add `"context_filter": {"repo_name": "<owner/name>"}` to
+each.
 
 Call `papercuts_get` on the candidates before planning. The full description, every context, and
 the addendums (later workarounds, notes, occurrences, and past state changes) are only there.
