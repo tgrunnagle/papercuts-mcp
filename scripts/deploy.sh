@@ -75,14 +75,15 @@ require_docker() {
 	fi
 }
 
-# The deploy targets fix these themselves, so they need no deploy/.env and a
-# value in the caller's shell cannot widen the publish address: the server
-# has no auth, and on Linux a 0.0.0.0 publish bypasses host firewalls.
+# The deploy targets fix these themselves, and compose() never reads
+# deploy/.env, so the user's stack settings (the embeddings profile, dedup
+# thresholds, a hosted embedder, ...) do not reach an instance, and a value in
+# the caller's shell cannot widen the publish address: the server has no auth,
+# and on Linux a 0.0.0.0 publish bypasses host firewalls.
 # PAPERCUTS_HOST_PORT=0 makes Docker assign a free port (an empty value would
 # fall back to 8080). The password is a fixed local-only one: the database is
-# reachable only from the instance's own network. COMPOSE_PROFILES is cleared,
-# so a deploy/.env that enables the embeddings profile does not start Ollama
-# in an instance.
+# reachable only from the instance's own network. COMPOSE_PROFILES is cleared
+# in case the caller's shell sets it.
 set_instance_env() {
 	export PAPERCUTS_PUBLISH_HOST=127.0.0.1
 	export PAPERCUTS_HOST_PORT=0
@@ -93,11 +94,23 @@ set_instance_env() {
 	export PAPERCUTS_VERSION
 }
 
-# compose runs docker compose on the current instance's project.
+# make_empty_env_file sets env_file to a new empty file, removed on exit, for
+# compose's --env-file, which replaces deploy/.env. The path is in the form
+# docker accepts: under Git Bash, pwd -W gives the Windows path docker.exe
+# needs.
+make_empty_env_file() {
+	env_dir=$(mktemp -d)
+	trap 'rm -rf "$env_dir"' EXIT
+	: >"$env_dir/empty.env"
+	env_file="$(cd "$env_dir" && { pwd -W 2>/dev/null || pwd; })/empty.env"
+}
+
+# compose runs docker compose on the current instance's project, with the
+# empty env file instead of deploy/.env.
 # MSYS_NO_PATHCONV keeps Git Bash from rewriting arguments that look like POSIX
 # paths. It is set only for docker: curl's -o /dev/null needs the rewrite.
 compose() {
-	MSYS_NO_PATHCONV=1 docker compose -p "$project" -f "$compose_file" "$@"
+	MSYS_NO_PATHCONV=1 docker compose -p "$project" -f "$compose_file" --env-file "$env_file" "$@"
 }
 
 # print_logs prints the logs of the given services, or of every service when
@@ -203,5 +216,6 @@ if [ "$cmd" != down ] && ! command -v curl >/dev/null 2>&1; then
 	exit 1
 fi
 set_instance_env
+make_empty_env_file
 
 "$cmd"
