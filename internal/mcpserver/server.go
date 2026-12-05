@@ -32,12 +32,23 @@ type Getter interface {
 	Get(ctx context.Context, in papercuts.GetInput) (papercuts.GetResult, error)
 }
 
+// Writer runs the write tools: papercuts_report, papercuts_record_occurrence,
+// papercuts_add_addendum, and papercuts_update (papercuts.Service
+// implements it).
+type Writer interface {
+	Report(ctx context.Context, r papercuts.Report, confirmNew bool) (papercuts.ReportResult, error)
+	RecordOccurrence(ctx context.Context, in papercuts.OccurrenceInput) (papercuts.OccurrenceResult, error)
+	AddAddendum(ctx context.Context, in papercuts.AddendumInput) (papercuts.AddendumResult, error)
+	Update(ctx context.Context, req papercuts.UpdateRequest) (papercuts.UpdateResult, error)
+}
+
 // Options holds what the tool handlers call. A tool whose dependency is nil
 // is still listed, so tools/list is the same in every build, but calling it
 // panics; only tests that never call it leave it nil.
 type Options struct {
 	Searcher Searcher
 	Getter   Getter
+	Writer   Writer
 	// Logger receives the errors a tool hides from the client behind a
 	// generic message; nil discards them.
 	Logger *slog.Logger
@@ -57,6 +68,10 @@ func New(version string, opts Options) *mcp.Server {
 	})
 	addSearchTool(s, opts)
 	addGetTool(s, opts)
+	addReportTool(s, opts)
+	addRecordOccurrenceTool(s, opts)
+	addAddAddendumTool(s, opts)
+	addUpdateTool(s, opts)
 	return s
 }
 
