@@ -45,16 +45,15 @@ func TestFilingFlowReworded(t *testing.T) {
 	repo := harness.RepoName(t)
 	title, origTitle := rewordedReport["title"].(string), rewordedOriginal["title"].(string)
 	origText := origTitle + "\n" + rewordedOriginal["description"].(string)
-	if shared := harness.SharedTitleWords(title, origText); len(shared) > 1 {
-		t.Fatalf("the reworded title shares %v with the original's text; at most one non-stop word, or the full-text floor can block it", shared)
-	}
-	if sim := harness.TitleSimilarity(title, origTitle); sim >= 0.3 {
-		t.Fatalf("the titles' trigram similarity is %.3f; it must stay under the 0.3 floor", sim)
+	// Clear of the title rules, the report can be blocked only by the vector
+	// signal.
+	if err := harness.TitleRulesClear(title, origTitle, origText); err != nil {
+		t.Fatal(err)
 	}
 
 	reportCtx := map[string]any{"repo_name": repo}
-	original := c.Seed(withContext(rewordedOriginal, reportCtx))
-	out := c.Report(withContext(rewordedReport, reportCtx))
+	original := c.Seed(harness.With(rewordedOriginal, "context", reportCtx))
+	out := c.Report(harness.With(rewordedReport, "context", reportCtx))
 	if out["status"] != "possible_duplicates" {
 		t.Fatalf("reworded report: status %v, want possible_duplicates with papercut %v. %s", out["status"], original["id"], unembeddedOriginal)
 	}

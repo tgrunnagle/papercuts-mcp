@@ -67,12 +67,12 @@ func TestWorkaroundMode(t *testing.T) {
 
 	// The most-hit papercut, the target, and one never hit again: 3, 2, and
 	// 1 occurrences, counting the report's own.
-	most := c.Seed(with(workaroundOthers[0], "context", reportCtx))
-	target := c.Seed(with(workaroundTarget, "context", reportCtx))
-	least := c.Seed(with(workaroundOthers[1], "context", reportCtx))
+	most := c.Seed(harness.With(workaroundOthers[0], "context", reportCtx))
+	target := c.Seed(harness.With(workaroundTarget, "context", reportCtx))
+	least := c.Seed(harness.With(workaroundOthers[1], "context", reportCtx))
 	// The twin is seeded after the target, so it has the higher id and would
 	// win every tie between the two: only the boost puts the target first.
-	twin := c.Seed(with(workaroundTarget, "context", map[string]any{"repo_name": otherRepo}))
+	twin := c.Seed(harness.With(workaroundTarget, "context", map[string]any{"repo_name": otherRepo}))
 
 	// AC1.1: the rendered context is accepted as an occurrence's context.
 	for _, id := range []any{most["id"], most["id"], target["id"]} {
@@ -142,12 +142,5 @@ func matchReasons(r map[string]any) []string {
 		s, _ := m.(string)
 		out = append(out, s)
 	}
-	return out
-}
-
-// with returns a copy of args with key set to v.
-func with(args map[string]any, key string, v any) map[string]any {
-	out := maps.Clone(args)
-	out[key] = v
 	return out
 }

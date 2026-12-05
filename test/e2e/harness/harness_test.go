@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/skills"
@@ -93,6 +94,8 @@ func TestTitleSimilarity(t *testing.T) {
 		{"Word", "word!", 1},
 		{"abc", "xyz", 0},
 		{"", "abc", 0},
+		{"v2 v2", "v2", 1}, // trigrams form a set, so a repeated word adds none
+
 	} {
 		if got := TitleSimilarity(tc.a, tc.b); math.Abs(got-tc.want) > 1e-9 {
 			t.Errorf("TitleSimilarity(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
@@ -101,8 +104,43 @@ func TestTitleSimilarity(t *testing.T) {
 }
 
 func TestSharedTitleWords(t *testing.T) {
-	got := SharedTitleWords("The build fails on the CI runner", "When the CI build runs, it fails; the build log is empty.")
-	if want := []string{"build", "fails", "ci"}; !slices.Equal(got, want) {
-		t.Errorf("SharedTitleWords = %v, want %v", got, want)
+	for _, tc := range []struct {
+		title, text string
+		want        []string
+	}{
+		{"The build fails on the CI runner", "When the CI build runs, it fails; the build log is empty.", []string{"build", "fails", "ci"}},
+		{"build build build", "the build", []string{"build"}},                // a repeated word counts once
+		{"Go 123 breaks vet", "after 123 vet fails", []string{"123", "vet"}}, // digits are words
+		{"the and of", "the and of", nil},                                    // stop words never count
+		{"Markdown preview", "pnpm install hangs", nil},                      // no overlap
+		// A hyphenated compound counts whole as well as in parts, as the
+		// simple text search parser emits it.
+		{"Built-in formatter", "the built-in tool", []string{"built", "built-in"}},
+	} {
+		if got := SharedTitleWords(tc.title, tc.text); !slices.Equal(got, tc.want) {
+			t.Errorf("SharedTitleWords(%q, %q) = %v, want %v", tc.title, tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestTitleRulesClear(t *testing.T) {
+	if err := TitleRulesClear("Markdown preview drops rows", "pnpm install hangs", "pnpm install hangs at peers"); err != nil {
+		t.Errorf("an unrelated title: %v", err)
+	}
+	if err := TitleRulesClear("pnpm install freezes", "Spinner hangs", "pnpm install spinner hangs"); err == nil {
+		t.Error("a title sharing two words with the text passed")
+	}
+	if err := TitleRulesClear("pnpm install hangs", "pnpm install hangs!", "unrelated text"); err == nil {
+		t.Error("a title with trigram similarity 1 passed")
+	}
+}
+
+func TestJSONBlocksCRLFAndSecondInvalid(t *testing.T) {
+	got, err := JSONBlocks("```json\r\n{\"a\": 1}\r\n```\r\n")
+	if want := []map[string]any{{"a": 1.0}}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("JSONBlocks with CRLF = %v, %v; want %v", got, err, want)
+	}
+	if _, err := JSONBlocks("```json\n{}\n```\n```json\n{\"a\":\n```\n"); err == nil || !strings.Contains(err.Error(), "block 2") {
+		t.Errorf("JSONBlocks with an invalid second block: err = %v, want one naming block 2", err)
 	}
 }

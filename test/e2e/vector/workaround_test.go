@@ -42,8 +42,8 @@ func TestWorkaroundModeSemantic(t *testing.T) {
 	c := connect(t)
 	repo := harness.RepoName(t)
 	for _, field := range []string{"title", "description", "workaround"} {
-		text := words(semanticTarget[field].(string))
-		for _, w := range words(semanticTask) {
+		text := harness.Words(semanticTarget[field].(string))
+		for _, w := range harness.Words(semanticTask) {
 			if slices.Contains(text, w) {
 				t.Fatalf("the task shares %q with the target's %s; it must share no word", w, field)
 			}
@@ -55,9 +55,9 @@ func TestWorkaroundModeSemantic(t *testing.T) {
 		t.Fatalf("papercuts-check rendered %d calls, want 3: %v", len(calls), calls)
 	}
 	reportCtx := harness.Object(t, calls[2], "context")
-	target := c.Seed(withContext(semanticTarget, reportCtx))
+	target := c.Seed(harness.With(semanticTarget, "context", reportCtx))
 	for _, o := range semanticOthers {
-		c.Seed(withContext(o, reportCtx))
+		c.Seed(harness.With(o, "context", reportCtx))
 	}
 
 	results := harness.InRepo(harness.Results(t, search(t, c, "the rendered task query", calls[1])), repo)

@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"net/url"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -54,7 +55,7 @@ func TestFilingFlow(t *testing.T) {
 		t.Fatalf("papercuts-filing rendered %d calls, want 2: the search and the context: %v", len(calls), calls)
 	}
 	// The rendered search leaves the query to the agent.
-	symptomSearch := with(calls[0], "query", filingSymptom)
+	symptomSearch := harness.With(calls[0], "query", filingSymptom)
 	reportCtx := harness.Object(t, calls[1], "context")
 	browse := map[string]any{"context_filter": map[string]any{"repo_name": repo}}
 
@@ -62,10 +63,11 @@ func TestFilingFlow(t *testing.T) {
 	if got := harness.InRepo(harness.Results(t, c.Call(mcpserver.SearchToolName, symptomSearch)), repo); len(got) != 0 {
 		t.Fatalf("symptom search before any report: %v in this run's repo, want none", harness.IDs(got))
 	}
-	// Both pools are empty here: the harness resolves earlier tests'
-	// papercuts as invalid.
-	checkClear(t, filingOriginal["title"].(string))
-	out := c.Report(with(filingOriginal, "context", reportCtx))
+	// The harness resolves earlier tests' papercuts as invalid, so both pools
+	// are normally empty here; any papercut left in them, by a run whose
+	// cleanup failed, is checked like the test's own.
+	checkClear(t, filingOriginal["title"].(string), pools(t, c)...)
+	out := c.Report(harness.With(filingOriginal, "context", reportCtx))
 	if out["status"] != "created" {
 		t.Fatalf("report: status %v, want created: %v", out["status"], out)
 	}
@@ -75,7 +77,7 @@ func TestFilingFlow(t *testing.T) {
 	}
 
 	// AC2.2: the duplicate is blocked, and nothing is created.
-	out = c.Report(with(filingDuplicate, "context", reportCtx))
+	out = c.Report(harness.With(filingDuplicate, "context", reportCtx))
 	if out["status"] != "possible_duplicates" {
 		t.Fatalf("duplicate report: status %v, want possible_duplicates: %v", out["status"], out)
 	}
@@ -123,7 +125,7 @@ func TestFilingFlow(t *testing.T) {
 		text: strings.Join([]string{filingOriginal["title"].(string), filingOriginal["description"].(string),
 			filingOccurrence, filingWorkaround}, "\n"),
 	})
-	if out := c.Report(with(filingUnrelated, "context", reportCtx)); out["status"] != "created" {
+	if out := c.Report(harness.With(filingUnrelated, "context", reportCtx)); out["status"] != "created" {
 		t.Errorf("unrelated report: status %v, want created: %v", out["status"], out)
 	}
 
@@ -156,26 +158,61 @@ func TestFilingFlow(t *testing.T) {
 type poolEntry struct{ title, text string }
 
 // checkClear fails the test unless a report titled title stays clear of the
-// duplicate check's title rules against every papercut in pool: it shares at
-// most one non-stop word with each one's text, and its title's trigram
-// similarity to each title is under 0.3. With embeddings off, such a report
-// is created without confirm_new.
+// duplicate check's title rules against every papercut in pool
+// (harness.TitleRulesClear). With embeddings off, such a report is created
+// without confirm_new.
 func checkClear(t *testing.T, title string, pool ...poolEntry) {
 	t.Helper()
 	for _, p := range pool {
-		if shared := harness.SharedTitleWords(title, p.text); len(shared) > 1 {
-			t.Fatalf("%q shares %v with papercut %q; a report expected to be created shares at most one non-stop word", title, shared, p.title)
-		}
-		if sim := harness.TitleSimilarity(title, p.title); sim >= 0.3 {
-			t.Fatalf("%q has trigram similarity %.3f to %q; a report expected to be created stays under 0.3", title, sim, p.title)
+		if err := harness.TitleRulesClear(title, p.title, p.text); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
 
+// pools returns every papercut in the duplicate check's pools on the
+// instance: the active papercuts, and those resolved as fixed, newest first,
+// which take in the 90-day window's.
+func pools(t *testing.T, c *harness.Client) []poolEntry {
+	t.Helper()
+	const limit = 50
+	var out []poolEntry
+	for _, browse := range []map[string]any{
+		{"limit": limit},
+		{"state": "inactive", "resolution": "fixed", "sort": "resolved", "limit": limit},
+	} {
+		results := harness.Results(t, c.Call(mcpserver.SearchToolName, browse))
+		if len(results) == limit {
+			t.Fatalf("browse %v returned its limit of %d papercuts; an e2e run leaves none in either pool", browse, limit)
+		}
+		for _, r := range results {
+			p := c.Get(r["id"], map[string]any{"addendum_limit": 200})
+			report := harness.Object(t, p, "report")
+			title, _ := report["title"].(string)
+			text := []string{title}
+			for _, k := range []string{"description", "workaround"} {
+				if s, ok := report[k].(string); ok {
+					text = append(text, s)
+				}
+			}
+			for _, a := range addendumsOf(t, p, "") {
+				if s, ok := a["body"].(string); ok {
+					text = append(text, s)
+				}
+			}
+			out = append(out, poolEntry{title: title, text: strings.Join(text, "\n")})
+		}
+	}
+	return out
+}
+
 // composeLogs returns the output of docker compose logs papercuts for the
 // instance under test: the compose project of the container that publishes
-// PAPERCUTS_E2E_URL's port. It fails the test when docker cannot tell, or
-// when the logs are empty, so a check on them never passes on nothing.
+// PAPERCUTS_E2E_URL's port. It fails the test when docker cannot tell. At
+// the default log level or below, it also fails when the logs lack the
+// server's info-level startup line, so a check on them never passes on
+// nothing. scripts/deploy.sh passes PAPERCUTS_LOG_LEVEL through, and above
+// info the server may log nothing at all.
 func composeLogs(t *testing.T) string {
 	t.Helper()
 	u, err := url.Parse(tier.URL(t))
@@ -197,8 +234,14 @@ func composeLogs(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("docker compose -p %s logs papercuts: %v: %s", projects[0], err, logs)
 	}
-	if !strings.Contains(string(logs), "serving MCP") {
-		t.Fatalf("docker compose -p %s logs papercuts has no startup line; is it the instance under test?\n%s", projects[0], logs)
+	switch level := os.Getenv("PAPERCUTS_LOG_LEVEL"); level {
+	case "", "debug", "info":
+		if !strings.Contains(string(logs), "serving MCP") {
+			t.Fatalf("docker compose -p %s logs papercuts has no startup line at PAPERCUTS_LOG_LEVEL %q; is it the instance under test?\n%s",
+				projects[0], level, logs)
+		}
+	default:
+		t.Logf("PAPERCUTS_LOG_LEVEL is %q, above info: the log check reads only what the server logged at that level", level)
 	}
 	return string(logs)
 }

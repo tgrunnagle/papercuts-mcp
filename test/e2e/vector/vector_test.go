@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
-	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -142,8 +140,8 @@ func TestVectorSearch(t *testing.T) {
 	c := connect(t)
 	repo := harness.RepoName(t)
 	for _, field := range []string{"title", "description", "workaround"} {
-		seedWords := words(seed[field].(string))
-		for _, w := range words(paraphrase) {
+		seedWords := harness.Words(seed[field].(string))
+		for _, w := range harness.Words(paraphrase) {
 			if slices.Contains(seedWords, w) {
 				t.Fatalf("the paraphrase shares %q with the seed's %s; it must share no word", w, field)
 			}
@@ -152,8 +150,8 @@ func TestVectorSearch(t *testing.T) {
 
 	// One map serves as the papercuts' context and as the searches' filter.
 	reportCtx := map[string]any{"repo_name": repo}
-	target := c.Seed(withContext(seed, reportCtx))
-	other := c.Seed(withContext(distractor, reportCtx))
+	target := c.Seed(harness.With(seed, "context", reportCtx))
+	other := c.Seed(harness.With(distractor, "context", reportCtx))
 
 	query := search(t, c, "query-mode search", map[string]any{"query": paraphrase, "context_filter": reportCtx})
 	results := harness.Results(t, query)
@@ -176,19 +174,4 @@ func TestVectorSearch(t *testing.T) {
 	if len(ids) != 2 || !slices.Contains(ids, target["id"]) || !slices.Contains(ids, other["id"]) {
 		t.Errorf("browse-mode search ids = %v, want %v and %v", ids, target["id"], other["id"])
 	}
-}
-
-// words splits s into lowercase runs of letters and digits.
-func words(s string) []string {
-	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-}
-
-// withContext returns a copy of the papercuts_report arguments report with
-// its context set to reportCtx.
-func withContext(report, reportCtx map[string]any) map[string]any {
-	out := map[string]any{"context": reportCtx}
-	for k, v := range report {
-		out[k] = v
-	}
-	return out
 }

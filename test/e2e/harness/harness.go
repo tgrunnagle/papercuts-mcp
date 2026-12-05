@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"strconv"
@@ -360,4 +361,11 @@ func Object(t testing.TB, m map[string]any, key string) map[string]any {
 // json.Number, so a test can compare an output's count with ==.
 func Num(n int) json.Number {
 	return json.Number(strconv.Itoa(n))
+}
+
+// With returns a copy of args with key set to v.
+func With(args map[string]any, key string, v any) map[string]any {
+	out := maps.Clone(args)
+	out[key] = v
+	return out
 }

@@ -108,7 +108,7 @@ func TestFixMode(t *testing.T) {
 }
 
 // addendumsOf returns a papercuts_get papercut's addendums of the given
-// kind, newest first.
+// kind, or all of them when kind is empty, newest first.
 func addendumsOf(t *testing.T, p map[string]any, kind string) []map[string]any {
 	t.Helper()
 	raw, _ := p["addendums"].([]any)
@@ -118,7 +118,7 @@ func addendumsOf(t *testing.T, p map[string]any, kind string) []map[string]any {
 		if !ok {
 			t.Fatalf("addendum = %v, want an object", a)
 		}
-		if m["kind"] == kind {
+		if kind == "" || m["kind"] == kind {
 			out = append(out, m)
 		}
 	}

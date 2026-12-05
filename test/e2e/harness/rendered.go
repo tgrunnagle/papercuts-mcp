@@ -22,7 +22,7 @@ func Preamble(text string) (string, bool) {
 // JSONBlocks returns the fenced json blocks of text, in order, each decoded
 // as a JSON object: the rendered calls of a prompt's argument preamble. It
 // returns an error for a block that is not a JSON object or a fence that is
-// never closed.
+// never closed. Lines may end in CRLF.
 func JSONBlocks(text string) ([]map[string]any, error) {
 	var (
 		blocks []map[string]any
@@ -30,6 +30,7 @@ func JSONBlocks(text string) ([]map[string]any, error) {
 		open   bool
 	)
 	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		switch {
 		case !open && line == "```json":
 			open, body = true, nil

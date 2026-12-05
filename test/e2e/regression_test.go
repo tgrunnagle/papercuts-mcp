@@ -56,7 +56,7 @@ func TestRegression(t *testing.T) {
 
 	// AC4.3: reopen reactivates it, records the occurrence, and keeps the fix
 	// in a state_change addendum.
-	p := harness.Object(t, c.Call(mcpserver.RecordOccurrenceToolName, with(occurrence, "reopen", true)), "papercut")
+	p := harness.Object(t, c.Call(mcpserver.RecordOccurrenceToolName, harness.With(occurrence, "reopen", true)), "papercut")
 	if p["active"] != true || p["resolution"] != nil || p["occurrence_count"] != harness.Num(2) {
 		t.Errorf("record_occurrence with reopen: active %v, resolution %v, occurrence_count %v; want true, none, 2",
 			p["active"], p["resolution"], p["occurrence_count"])
@@ -69,7 +69,7 @@ func TestRegression(t *testing.T) {
 	if from["active"] != false || from["resolution"] != "fixed" || from["resolution_note"] != note {
 		t.Errorf("the reopen's state_change: from = %v, want the fix: inactive, fixed, with its note", from)
 	}
-	if to := harness.Object(t, harness.Object(t, changes[0], "context"), "to"); to["active"] != true {
-		t.Errorf("the reopen's state_change: to = %v, want active", to)
+	if to := harness.Object(t, harness.Object(t, changes[0], "context"), "to"); to["active"] != true || to["resolution"] != nil {
+		t.Errorf("the reopen's state_change: to = %v, want active with no resolution", to)
 	}
 }
