@@ -90,6 +90,17 @@ tasks:
     cmds:
       - gofmt -w .
 
+  # The server image alone, as docs/design/mvp.md § 10 specifies it. IMAGE sets
+  # the tag (default papercuts-mcp:local) and VERSION the stamped version
+  # (default git describe): task docker:build IMAGE=papercuts-mcp:ci VERSION=ci-test.
+  docker:build:
+    desc: Build the server image from deploy/Dockerfile (needs Docker; IMAGE and VERSION override the tag and version)
+    vars:
+      GIT_VERSION:
+        sh: git describe --tags --always --dirty 2>/dev/null || echo dev
+    cmds:
+      - docker build -f deploy/Dockerfile --build-arg VERSION={{.VERSION | default .GIT_VERSION}} -t {{.IMAGE | default "papercuts-mcp:local"}} .
+
   # Deployments. Each checkout gets its own instance, the compose project
   # papercuts-<instance name>, with an ephemeral loopback port; see AGENTS.md
   # and scripts/deploy.sh. PAPERCUTS_INSTANCE overrides the instance name.

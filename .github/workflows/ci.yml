@@ -95,3 +95,21 @@ jobs:
       # Builds the image, deploys a fresh instance on the runner's Docker
       # daemon, runs test/e2e against it, and removes it.
       - run: task test:e2e
+
+  # The server image (docs/design/mvp.md § 10): builds deploy/Dockerfile with
+  # VERSION=ci-test, then scripts/ci-image.sh checks the digest pins, size,
+  # user, environment, version stamp, and HEALTHCHECK, and starts the image
+  # beside a pgvector container until Docker reports it healthy.
+  docker:
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+      - run: task docker:build IMAGE=papercuts-mcp:ci VERSION=ci-test
+      - run: scripts/ci-image.sh papercuts-mcp:ci ci-test
