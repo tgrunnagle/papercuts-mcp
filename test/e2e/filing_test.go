@@ -62,6 +62,9 @@ func TestFilingFlow(t *testing.T) {
 	if got := harness.InRepo(harness.Results(t, c.Call(mcpserver.SearchToolName, symptomSearch)), repo); len(got) != 0 {
 		t.Fatalf("symptom search before any report: %v in this run's repo, want none", harness.IDs(got))
 	}
+	// Both pools are empty here: the harness resolves earlier tests'
+	// papercuts as invalid.
+	checkClear(t, filingOriginal["title"].(string))
 	out := c.Report(with(filingOriginal, "context", reportCtx))
 	if out["status"] != "created" {
 		t.Fatalf("report: status %v, want created: %v", out["status"], out)

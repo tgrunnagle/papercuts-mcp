@@ -2,6 +2,7 @@ package harness
 
 import (
 	"math"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -47,7 +48,7 @@ func TestJSONBlocksRenderedPrompts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.EqualFunc(got, tc.want, jsonEqual) {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("JSONBlocks = %v, want %v", got, tc.want)
 			}
 		})
@@ -104,30 +105,4 @@ func TestSharedTitleWords(t *testing.T) {
 	if want := []string{"build", "fails", "ci"}; !slices.Equal(got, want) {
 		t.Errorf("SharedTitleWords = %v, want %v", got, want)
 	}
-}
-
-// jsonEqual compares two decoded JSON objects.
-func jsonEqual(a, b map[string]any) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, va := range a {
-		vb, ok := b[k]
-		if !ok {
-			return false
-		}
-		ma, aObj := va.(map[string]any)
-		mb, bObj := vb.(map[string]any)
-		switch {
-		case aObj && bObj:
-			if !jsonEqual(ma, mb) {
-				return false
-			}
-		case aObj || bObj:
-			return false
-		case va != vb:
-			return false
-		}
-	}
-	return true
 }

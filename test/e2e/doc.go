@@ -36,8 +36,9 @@
 // either pool at that point: it shares at most one non-stop title word with
 // each one's text, and its title's trigram similarity to each title is under
 // 0.3. With the harness's cleanup, those papercuts are the test's own, and
-// checkClear checks the rule before the report. Every other report a test
-// writes is a seed, with confirm_new: true.
+// checkClear checks the rule before each such report. Every other report is
+// either a seed, with confirm_new: true, or one the test expects to be
+// blocked as possible_duplicates.
 //
 // Without PAPERCUTS_E2E_URL every test fails rather than skips, naming its
 // task target.
