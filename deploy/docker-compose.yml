@@ -25,7 +25,7 @@ services:
   postgres:
     # internal/testdb starts this exact image for the integration tests
     # (internal/deployfiles reads it from here), so a bump updates both.
-    image: pgvector/pgvector:0.8.4-pg17
+    image: pgvector/pgvector:0.8.7-pg17
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-papercuts}
       POSTGRES_DB: ${POSTGRES_DB:-papercuts}
