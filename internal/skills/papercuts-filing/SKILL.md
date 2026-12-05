@@ -32,6 +32,10 @@ error text as the `query`, preferring your repo:
 {"query": "<symptom or error text>", "context_prefer": {"repo_name": "<owner/name>"}}
 ```
 
+Use the distinctive words of the error, not a sentence: when the result says
+`degraded: ["vector"]`, the server matches words only, mostly papercuts that contain every word of
+the query.
+
 If a result is the same problem, do not report it. Call `papercuts_record_occurrence` with its
 `id`, your `context`, and a `body` if what you saw adds something. If you found a better
 workaround, also add it with `papercuts_add_addendum` and `kind: "workaround"`; for anything else

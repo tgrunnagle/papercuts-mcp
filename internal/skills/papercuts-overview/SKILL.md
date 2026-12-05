@@ -44,12 +44,12 @@ strict. The `papercuts-filing` skill says how to apply it.
 
 | Need | Tool |
 |---|---|
-| Find papercuts by words, or browse them by context, state, severity, or recency | `papercuts_search` |
-| Read whole papercuts: the report, every context, metadata, and the addendum history | `papercuts_get` |
-| Record a new papercut (the server checks it for duplicates first) | `papercuts_report` |
-| Say you hit a known papercut again, or that a fixed one came back (`reopen: true`) | `papercuts_record_occurrence` |
-| Add a new or better workaround, or a note, to a papercut | `papercuts_add_addendum` |
-| Change severity, links, or state: resolve, close as noise, reactivate | `papercuts_update` |
+| Find papercuts by words (`query`), or browse them by context, state, severity, or recency (no `query`) | `papercuts_search` |
+| Read whole papercuts (`ids`): the report, every context, metadata, and the addendum history | `papercuts_get` |
+| Record a new papercut (`title`, `description`, `workaround`, `context`); the server checks it for duplicates first | `papercuts_report` |
+| Say you hit a known papercut again (`id`), or that a fixed one came back (`reopen: true`) | `papercuts_record_occurrence` |
+| Add a new or better workaround (`kind: "workaround"`), or a note (`kind: "note"`), to a papercut | `papercuts_add_addendum` |
+| Change severity, links (`context_patch`), or state: resolve (`active: false` with a `resolution` and `resolution_note`), close noise (`resolution: "invalid"`), reactivate (`active: true`) | `papercuts_update` |
 
 `papercuts_search` works two ways. With a `query` it ranks by relevance and returns one page.
 Without one it browses: filter with `context_filter`, `state`, `severity_min`, and the rest, and

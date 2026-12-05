@@ -32,7 +32,9 @@ papercuts first seen in other repos still show up:
 ```
 
 Leave out `context_prefer` when there is no repo. Keep the default limit, and pass no `sort`: a
-query ranks by relevance.
+query ranks by relevance. When the result says `degraded: ["vector"]`, the server matches words
+only, mostly papercuts that contain every word of the query; if a long query finds nothing, retry
+once with two or three key terms.
 
 ## 3. Merge, read, apply
 
