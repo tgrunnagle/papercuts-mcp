@@ -516,3 +516,30 @@ func TestRedactDatabaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadHTTPAddr(t *testing.T) {
+	addr, err := LoadHTTPAddr(envOf(nil))
+	if err != nil || addr != "127.0.0.1:8080" {
+		t.Errorf("LoadHTTPAddr with the variable unset = %q, %v; want 127.0.0.1:8080", addr, err)
+	}
+
+	// The same value Load gives, for valid and invalid inputs alike.
+	for _, v := range []string{"0.0.0.0:8080", ":9000", "[::1]:9000", "localhost:1234", "nope", "127.0.0.1", "127.0.0.1:0", ""} {
+		addr, err := LoadHTTPAddr(envOf(map[string]string{EnvHTTPAddr: v}))
+		c, loadErr := Load(envOf(map[string]string{EnvHTTPAddr: v, EnvDatabaseURL: testDBURL}), ScopeFull)
+		if loadErr != nil {
+			if err == nil {
+				t.Errorf("%s=%q: Load fails (%v) but LoadHTTPAddr returns %q", EnvHTTPAddr, v, loadErr, addr)
+				continue
+			}
+			fes := fieldErrors(t, err)
+			if len(fes) != 1 || fes[0].Var != EnvHTTPAddr || addr != "" {
+				t.Errorf("%s=%q: LoadHTTPAddr = %q, %v; want no address and one error naming %s", EnvHTTPAddr, v, addr, err, EnvHTTPAddr)
+			}
+			continue
+		}
+		if err != nil || addr != c.HTTPAddr {
+			t.Errorf("%s=%q: LoadHTTPAddr = %q, %v; Load gives %q", EnvHTTPAddr, v, addr, err, c.HTTPAddr)
+		}
+	}
+}

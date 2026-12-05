@@ -75,26 +75,57 @@ require_docker() {
 	fi
 }
 
-# The deploy targets fix these themselves, so they need no deploy/.env and a
-# value in the caller's shell cannot widen the publish address: the server
-# has no auth, and on Linux a 0.0.0.0 publish bypasses host firewalls.
-# PAPERCUTS_HOST_PORT=0 makes Docker assign a free port (an empty value would
-# fall back to 8080). The password is a fixed local-only one: the database is
-# reachable only from the instance's own network.
+# Every server variable the compose file passes through from deploy/.env or
+# the shell, plus the ones it builds the database URL and the model from.
+# set_instance_env unsets them, so the server's defaults apply in an instance.
+# PAPERCUTS_LOG_LEVEL and PAPERCUTS_LOG_FORMAT pass through on purpose.
+readonly instance_unset_vars=(
+	PAPERCUTS_AUTO_MIGRATE PAPERCUTS_ALLOWED_ORIGINS
+	EMBEDDING_MODEL EMBEDDING_BASE_URL EMBEDDING_DIMENSIONS
+	EMBEDDING_REQUEST_DIMENSIONS EMBEDDING_API_KEY EMBEDDING_DOCUMENT_PREFIX
+	EMBEDDING_QUERY_PREFIX EMBEDDING_TIMEOUT EMBEDDING_BACKFILL_INTERVAL
+	SEARCH_TRIGRAM_THRESHOLD DEDUP_VECTOR_THRESHOLD DEDUP_TRIGRAM_THRESHOLD
+	DEDUP_REGRESSION_WINDOW_DAYS PAPERCUTS_REDACT
+	POSTGRES_USER POSTGRES_DB
+)
+
+# The deploy targets fix these themselves, unset the rest of the stack's
+# settings, and compose() never reads deploy/.env, so the user's stack settings
+# (the embeddings profile, dedup thresholds, a hosted embedder, ...) reach an
+# instance from neither deploy/.env nor the caller's shell, and a value in the
+# shell cannot widen the publish address: the server has no auth, and on Linux
+# a 0.0.0.0 publish bypasses host firewalls. PAPERCUTS_HOST_PORT=0 makes Docker
+# assign a free port (an empty value would fall back to 8080). The password is
+# a fixed local-only one: the database is reachable only from the instance's
+# own network. COMPOSE_PROFILES is cleared in case the caller's shell sets it.
 set_instance_env() {
+	unset "${instance_unset_vars[@]}"
 	export PAPERCUTS_PUBLISH_HOST=127.0.0.1
 	export PAPERCUTS_HOST_PORT=0
 	export EMBEDDING_ENABLED=false
+	export COMPOSE_PROFILES=
 	export POSTGRES_PASSWORD=papercuts-local-only
 	PAPERCUTS_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
 	export PAPERCUTS_VERSION
 }
 
-# compose runs docker compose on the current instance's project.
+# make_empty_env_file creates the directory env_dir holding an empty file and
+# sets env_file to that file, for compose's --env-file, which replaces
+# deploy/.env. The path is in the form docker accepts: under Git Bash, pwd -W
+# gives the Windows path docker.exe needs. The caller removes env_dir, with the
+# script's EXIT trap.
+make_empty_env_file() {
+	env_dir=$(mktemp -d)
+	: >"$env_dir/empty.env"
+	env_file="$(cd "$env_dir" && { pwd -W 2>/dev/null || pwd; })/empty.env"
+}
+
+# compose runs docker compose on the current instance's project, with the
+# empty env file instead of deploy/.env.
 # MSYS_NO_PATHCONV keeps Git Bash from rewriting arguments that look like POSIX
 # paths. It is set only for docker: curl's -o /dev/null needs the rewrite.
 compose() {
-	MSYS_NO_PATHCONV=1 docker compose -p "$project" -f "$compose_file" "$@"
+	MSYS_NO_PATHCONV=1 docker compose -p "$project" -f "$compose_file" --env-file "$env_file" "$@"
 }
 
 # print_logs prints the logs of the given services, or of every service when
@@ -200,5 +231,9 @@ if [ "$cmd" != down ] && ! command -v curl >/dev/null 2>&1; then
 	exit 1
 fi
 set_instance_env
+# The script's only EXIT trap: a later one would replace it.
+env_dir=""
+trap '[ -z "$env_dir" ] || rm -rf "$env_dir"' EXIT
+make_empty_env_file
 
 "$cmd"

@@ -54,6 +54,7 @@ pinned tools.
 | `task test:e2e` | Deploys a fresh `<instance name>-e2e` instance, runs the e2e tests (build tag `e2e`, under `test/e2e/`) against it, and removes it; `KEEP=1` keeps it (`task test:e2e KEEP=1` works in every shell) | Go, a reachable Docker daemon, curl; fails without Docker |
 | `task lint` | Runs golangci-lint, including the gofmt check, over the integration- and e2e-tagged code too | Go |
 | `task fmt` | Formats every Go file with gofmt | Go |
+| `task docker:build` | Builds the server image from `deploy/Dockerfile` as `papercuts-mcp:local`; `IMAGE=` and `VERSION=` override the tag and the stamped version | a reachable Docker daemon |
 | `task deploy` | Builds the image and starts (or replaces) this checkout's instance, waits for `/readyz`, and prints its URL | a reachable Docker daemon, curl |
 | `task deploy:down` | Removes this checkout's instance: containers, network, database volume, and image | a reachable Docker daemon |
 | `task deploy:list` | Lists every instance on the host, running or stopped, from every checkout | a reachable Docker daemon |
