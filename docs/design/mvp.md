@@ -1,6 +1,6 @@
 # papercuts-mcp — Design (v1 / MVP)
 
-Status: draft for review · Last updated: 2026-12-01
+Status: draft for review · Last updated: 2026-12-04
 
 ## 1. Summary
 
@@ -1099,19 +1099,32 @@ return `redacted?` (§4.4).
 ### 8.4 Skills
 
 The markdown lives in `internal/skills/<name>/SKILL.md` (`go:embed`). Each file has `name` and
-`description` frontmatter. In v1 each skill is served two ways:
+`description` frontmatter, and holds **no template actions**, so the embedded bytes are the bytes
+every client receives. The context-keys reference is embedded beside them, in
+`internal/skills/reference/context-keys.md`. In v1 each skill is served two ways, both from the
+one `internal/skills` accessor, so the two never drift:
 
 - **Static resource.** Each skill is a plain resource at `skill://<name>/SKILL.md`
   (`mimeType: text/markdown`, `name` and `description` copied from the frontmatter), readable
   through `resources/read`. The URI and resource metadata follow the Skills extension's resource
-  mapping (SEP-2640), so adding the extension later changes neither. The text is never templated:
-  the extension's manifests carry a digest of these exact bytes.
-- **MCP prompts.** The same text, rendered with `text/template` so optional arguments (e.g. a
-  pre-filled `context_prefer`) are substituted in. Claude Code offers each prompt as the slash
-  command `/mcp__<server>__<prompt>`, for example `/mcp__papercuts__papercuts-check`.
+  mapping (SEP-2640), so adding the extension later changes neither. The text is the embedded
+  file, frontmatter included, and is never templated: the extension's manifests carry a digest of
+  these exact bytes. There are no resource templates and no subscriptions.
+- **MCP prompts.** A prompt is the skill's **argument preamble** followed by the `SKILL.md` body
+  without its frontmatter. The argument preamble is a short per-skill block, rendered with
+  `text/template` from the prompt's arguments, that turns them into ready-to-use tool arguments
+  (for example, a pre-filled `context_filter` and `context_prefer` for `papercuts-check`) and ends
+  with a horizontal rule. Argument values reach it only as JSON strings, so template syntax or
+  markdown in a value is inserted as literal text and never evaluated. An argument that is empty
+  or only whitespace counts as absent, and one the prompt does not declare is ignored; with no
+  argument present the preamble is empty and the prompt is the body alone. Claude Code offers
+  each prompt as the slash command `/mcp__<server>__<prompt>`, for example
+  `/mcp__papercuts__papercuts-check`.
 
 v1 does **not** declare the Skills extension or serve `skills/list` and `skills/get` (Outcome C
-below). The finding behind that follows.
+below), and shipped that way (#25): the handshake advertises the `tools`, `prompts`, and
+`resources` capabilities and no extension, and a test pins that `skills/list` is refused. The
+finding behind that follows.
 
 #### Skills extension finding (work item 5.0)
 
@@ -1270,8 +1283,9 @@ The agent merges the two result lists by `id` and calls `papercuts_get` only on 
 relevant to the task. With neither a repo nor a task, it skips the check. The check is meant to
 cost two small calls; the skill tells the agent not to page through further results at task start.
 
-MCP prompt arguments are always strings. `limit` is parsed as an integer (default 10, max 50), and
-an invalid value returns an error. Skill and prompt names use hyphens (`papercuts-filing`) and
+MCP prompt arguments are always strings, and every one is optional. `limit` is parsed as an
+integer (default 10, 1 to 50), and an invalid value returns a JSON-RPC invalid-params error that
+names `limit` and its range. Skill and prompt names use hyphens (`papercuts-filing`) and
 tool names use underscores (`papercuts_report`), and no skill shares a tool's name.
 
 **Filing bar (filing skill).** Reports and addendums can't be edited or deleted, so this filter is
@@ -1640,19 +1654,22 @@ issue (#23), after 4.2, so that its end-to-end workflow test could drive every t
 - **4.5 Server instructions.** Shipped with 4.1 (#21).
 
 ### Epic 5 — Skills
+Items 5.1, 5.2, and 5.3 landed together as one issue (#25), after 5.0.
+
 - **5.0 Spike: Skills extension support in the Go SDK.** Done (#24). The finding is in §8.4:
   go-sdk v1.9.0 has no native support, and v1 takes Outcome C (prompts and plain `skill://`
   resources), verified against Claude Code 2.1.337.
-- **5.1 Author skill content.** ← 4.2–4.4 (the tool names must be final). AC: the four `SKILL.md`
-  files with frontmatter, including the §8.4 filing bar and never-log list, the §8.4 two-step
-  task-start check, and the context-keys reference; each reviewed by running a real agent session
-  against a local server.
-- **5.2 Expose skills as prompts.** ← 5.1. AC: prompts with optional arguments, rendered with
-  templates; E2E `prompts/list` and `prompts/get`.
-- **5.3 Expose skills as resources.** ← 5.0, 5.1. AC: static `skill://<name>/SKILL.md` resources
-  (Outcome C in §8.4: no `skills/list`, `skills/get`, or extension capability in v1) and the
-  context-keys resource readable through `resources/read`; E2E tests; the resources and prompts
-  appear in Claude Code.
+- **5.1 Author skill content.** Done (#25). ← 4.2–4.4 (the tool names must be final). AC: the
+  four `SKILL.md` files with frontmatter, including the §8.4 filing bar and never-log list, the
+  §8.4 two-step task-start check, and the context-keys reference; each reviewed by running a real
+  agent session against a local server.
+- **5.2 Expose skills as prompts.** Done (#25). ← 5.1. AC: prompts with optional arguments,
+  rendered as an argument preamble plus the skill body (§8.4); E2E `prompts/list` and
+  `prompts/get`.
+- **5.3 Expose skills as resources.** Done (#25), on Outcome C. ← 5.0, 5.1. AC: static
+  `skill://<name>/SKILL.md` resources (Outcome C in §8.4: no `skills/list`, `skills/get`, or
+  extension capability in v1) and the context-keys resource readable through `resources/read`;
+  E2E tests; the resources and prompts appear in Claude Code.
 
 ### Epic 6 — Packaging and docs
 - **6.1 Dockerfile.** ← 0.3. AC: §10 image, with base images pinned by digest; non-root;
