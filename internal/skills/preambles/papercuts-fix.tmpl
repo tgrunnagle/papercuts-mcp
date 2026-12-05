@@ -1,0 +1,15 @@
+## Prompt arguments
+
+These `papercuts_search` browse calls are filled in from this prompt's arguments{{if .RepoName}}, scoped to the repo with `context_filter`{{end}}. Run them as step 1 below describes.
+
+```json
+{"sort": "occurrences"{{if .RepoName}}, "context_filter": {"repo_name": {{json .RepoName}}}{{end}}, "limit": {{.Limit}}}
+```
+
+```json
+{"sort": "severity"{{if .RepoName}}, "context_filter": {"repo_name": {{json .RepoName}}}{{end}}, "limit": {{.Limit}}}
+```
+
+```json
+{"state": "inactive", "resolution": "fixed", "sort": "resolved"{{if .RepoName}}, "context_filter": {"repo_name": {{json .RepoName}}}{{end}}, "limit": {{.Limit}}}
+```

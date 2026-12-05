@@ -55,17 +55,25 @@ type Options struct {
 }
 
 // New returns the papercuts MCP server, reporting version as its build
-// version, with every tool registered. It advertises the tools capability,
-// without list-changed notifications because a stateless server cannot send
-// them.
+// version, with every tool, skill prompt, and resource registered. It
+// advertises the tools, prompts, and resources capabilities, without
+// list-changed notifications because a stateless server cannot send them,
+// and without resource subscriptions. It declares no extension: the Skills
+// extension is not served in v1 (docs/design/mvp.md § 8.4, Outcome C).
 func New(version string, opts Options) *mcp.Server {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: Name, Version: version}, &mcp.ServerOptions{
 		Instructions: Instructions,
-		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+		Capabilities: &mcp.ServerCapabilities{
+			Tools:     &mcp.ToolCapabilities{},
+			Prompts:   &mcp.PromptCapabilities{},
+			Resources: &mcp.ResourceCapabilities{},
+		},
 	})
+	addSkillPrompts(s)
+	addResources(s)
 	addSearchTool(s, opts)
 	addGetTool(s, opts)
 	addReportTool(s, opts)
