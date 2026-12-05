@@ -80,11 +80,14 @@ require_docker() {
 # has no auth, and on Linux a 0.0.0.0 publish bypasses host firewalls.
 # PAPERCUTS_HOST_PORT=0 makes Docker assign a free port (an empty value would
 # fall back to 8080). The password is a fixed local-only one: the database is
-# reachable only from the instance's own network.
+# reachable only from the instance's own network. COMPOSE_PROFILES is cleared,
+# so a deploy/.env that enables the embeddings profile does not start Ollama
+# in an instance.
 set_instance_env() {
 	export PAPERCUTS_PUBLISH_HOST=127.0.0.1
 	export PAPERCUTS_HOST_PORT=0
 	export EMBEDDING_ENABLED=false
+	export COMPOSE_PROFILES=
 	export POSTGRES_PASSWORD=papercuts-local-only
 	PAPERCUTS_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
 	export PAPERCUTS_VERSION

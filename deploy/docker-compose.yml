@@ -1,20 +1,37 @@
-# The papercuts-mcp stack (docs/design/mvp.md § 10): Postgres with pgvector
-# and the server. Ollama and the embeddings profile arrive with #26.
+# The papercuts-mcp stack (docs/design/mvp.md § 10): Postgres with pgvector,
+# the server, and, in the embeddings profile, Ollama with a pinned embedding
+# model.
+#
+# Run every command from the repository root with -f:
+#
+#   cp deploy/.env.example deploy/.env    # then set POSTGRES_PASSWORD
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# Compose reads deploy/.env, the file next to this one; a .env at the
+# repository root is not read. deploy/.env sets COMPOSE_PROFILES=embeddings,
+# so Ollama starts by default; COMPOSE_PROFILES= in the shell overrides it.
 #
 # `docker compose up` uses the project name below. The Taskfile's deploy
 # targets pass `-p papercuts-<instance name>` instead, so each checkout gets
 # its own containers, network, volume, and image (AGENTS.md, "Deployments").
 # No service sets container_name, which would collide across projects.
+#
+# Every image is pinned by version, and the model by tag: a new Ollama or model
+# build can change vectors without any error. Dependabot proposes image
+# updates; a model change is a deliberate reembed (README.md).
 name: papercuts
 
 services:
   postgres:
-    # The same pinned image as internal/testdb.Image: change both together.
+    # internal/testdb starts this exact image for the integration tests
+    # (internal/deployfiles reads it from here), so a bump updates both.
     image: pgvector/pgvector:0.8.4-pg17
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-papercuts}
       POSTGRES_DB: ${POSTGRES_DB:-papercuts}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required; set it in the environment or in deploy/.env}
+      # Applied only when the image initializes an empty volume: set it
+      # before the first `up`. README.md says how to change it later.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required; set it in deploy/.env (copy deploy/.env.example) or in the environment}
     volumes:
       - pgdata:/var/lib/postgresql/data
     # Probe over TCP: on an empty volume the entrypoint first runs a
@@ -28,6 +45,34 @@ services:
       start_period: 60s
       start_interval: 1s
 
+  ollama:
+    image: ollama/ollama:0.40.21
+    profiles: [embeddings]
+    volumes:
+      - ollama:/root/.ollama
+    # The image has no curl or wget; `ollama list` fails until the server
+    # answers. No host port is published.
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+      start_interval: 1s
+
+  # One-shot: pulls the pinned model into the ollama volume and exits. The tag
+  # here and EMBEDDING_MODEL below must match.
+  ollama-pull:
+    image: ollama/ollama:0.40.21
+    profiles: [embeddings]
+    command: ["pull", "nomic-embed-text:v1.5"]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
   papercuts:
     # No image: key, so compose names the image <project>-papercuts.
     build:
@@ -38,22 +83,53 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      # Not required, so the stack starts without the embeddings profile
+      # (Docker Compose 2.20 or later). Without it, search uses full-text and
+      # trigram matching only.
+      ollama-pull:
+        condition: service_completed_successfully
+        required: false
     environment:
       # The password stays out of the URL, so it needs no URL encoding.
       PAPERCUTS_DATABASE_URL: postgres://${POSTGRES_USER:-papercuts}@postgres:5432/${POSTGRES_DB:-papercuts}?sslmode=disable
-      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required; set it in the environment or in deploy/.env}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required; set it in deploy/.env (copy deploy/.env.example) or in the environment}
       # The same value as the port mapping below, so the server knows how it
       # is published (§ 9).
       PAPERCUTS_PUBLISH_HOST: ${PAPERCUTS_PUBLISH_HOST:-127.0.0.1}
       PAPERCUTS_LOG_LEVEL: ${PAPERCUTS_LOG_LEVEL:-info}
       PAPERCUTS_LOG_FORMAT: ${PAPERCUTS_LOG_FORMAT:-json}
       EMBEDDING_ENABLED: ${EMBEDDING_ENABLED:-true}
+      # By default the model ollama-pull pulls, tag included.
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text:v1.5}
+      # Passed through from deploy/.env or the shell when set there; when
+      # unset the server's default applies (README.md, "Configuration").
+      # PAPERCUTS_HTTP_ADDR is not: the image's 0.0.0.0:8080 is what the port
+      # mapping above publishes.
+      PAPERCUTS_AUTO_MIGRATE:
+      PAPERCUTS_ALLOWED_ORIGINS:
+      EMBEDDING_BASE_URL:
+      EMBEDDING_DIMENSIONS:
+      EMBEDDING_REQUEST_DIMENSIONS:
+      EMBEDDING_API_KEY:
+      EMBEDDING_DOCUMENT_PREFIX:
+      EMBEDDING_QUERY_PREFIX:
+      EMBEDDING_TIMEOUT:
+      EMBEDDING_BACKFILL_INTERVAL:
+      SEARCH_TRIGRAM_THRESHOLD:
+      DEDUP_VECTOR_THRESHOLD:
+      DEDUP_TRIGRAM_THRESHOLD:
+      DEDUP_REGRESSION_WINDOW_DAYS:
+      PAPERCUTS_REDACT:
     # Loopback by default, because the server has no auth. To publish
     # elsewhere change PAPERCUTS_PUBLISH_HOST rather than adding a ports
     # entry in an override, which compose would append. PAPERCUTS_HOST_PORT=0
     # lets Docker pick a free port (the deploy targets do this).
     ports:
       - "${PAPERCUTS_PUBLISH_HOST:-127.0.0.1}:${PAPERCUTS_HOST_PORT:-8080}:8080"
+    # The server drains for up to 15s after SIGTERM; Docker's default grace
+    # period is 10s.
+    stop_grace_period: 20s
 
 volumes:
   pgdata:
+  ollama:
