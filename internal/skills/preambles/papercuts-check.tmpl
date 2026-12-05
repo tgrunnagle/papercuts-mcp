@@ -1,0 +1,29 @@
+## Prompt arguments
+
+These `papercuts_search` calls are filled in from this prompt's arguments. Run them as the check
+below describes.
+{{- if .RepoName}}
+
+Repo browse:
+
+```json
+{"context_filter": {"repo_name": {{json .RepoName}}}, "sort": "occurrences", "limit": 5}
+```
+{{- else}}
+
+No repo was given: skip the repo browse unless you know the repo.
+{{- end}}
+
+Task query{{if .Task}}, adding a few key terms from the task to `query`{{else}}, with your task and a few key terms from it as `query`{{end}}:
+
+```json
+{"query": {{if .Task}}{{json .Task}}{{else}}"<the task, plus key terms>"{{end}}{{if .RepoName}}, "context_prefer": {"repo_name": {{json .RepoName}}}{{end}}}
+```
+{{- if .RepoName}}
+
+When you record an occurrence or report, include at least this context:
+
+```json
+{"context": {"repo_name": {{json .RepoName}}}}
+```
+{{- end}}

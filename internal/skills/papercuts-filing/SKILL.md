@@ -1,0 +1,87 @@
+---
+name: papercuts-filing
+description: When and how to report a papercut. Use when friction cost you time, to check it against the filing bar, search first, record an occurrence on a known papercut or write a new report, and get back to your task.
+---
+
+# Filing papercuts
+
+Reports and addendums are permanent: they cannot be edited or deleted. The filing bar below is the
+main defense against noise, so hold to it.
+
+## The filing bar
+
+Report only when **both** are true:
+
+1. Anyone working in the same setup (for example, on a fresh checkout) would hit it, not just you
+   in this session.
+2. A change to the repo, a tool, the docs, or a skill could remove it.
+
+Never report:
+
+- your own mistakes (typos, wrong flags you chose, your own lint or test failures)
+- flaky failures that passed on retry, unless they happen repeatedly
+- sandbox or permission prompts and denials
+- anything containing secrets, tokens, or credentials
+
+## 1. Search first
+
+Most friction has been seen before. Before reporting, call `papercuts_search` with the symptom or
+error text as the `query`, preferring your repo:
+
+```json
+{"query": "<symptom or error text>", "context_prefer": {"repo_name": "<owner/name>"}}
+```
+
+If a result is the same problem, do not report it. Call `papercuts_record_occurrence` with its
+`id`, your `context`, and a `body` if what you saw adds something. If you found a better
+workaround, also add it with `papercuts_add_addendum` and `kind: "workaround"`; for anything else
+worth keeping, use `kind: "note"`.
+
+## 2. Write the report
+
+Call `papercuts_report` with:
+
+- **`title`**: short and specific, phrased as the symptom someone would search for, not its cause
+  or your fix. Good: "`go test ./...` hangs when Docker is not running". Bad: "Docker problem",
+  "Fixed the test hang".
+- **`description`**: what happens, when it happens (the command and the conditions), and why, if
+  you know. Quote the exact error, trimmed to the lines that matter.
+- **`workaround`**: what got you past it, as steps the next agent can follow without your
+  session's history. Leave it out if you have none; one can be added later.
+- **`severity`**, by consequence: `low` is a minor detour; `medium` (the default) costs real time
+  or needs a non-obvious workaround; `high` blocks the task, or risks bad output, without the
+  workaround.
+- **`context`**: where it happened. Fill in what you know:
+  - `repo_name` (`owner/name`), `branch`, `paths`, `tools`, `skills`, `mcp_servers`, `os`
+  - `agent`, such as `{"name": "claude-code", "model": "<model id>"}`
+  - `session_id`: your agent session's ID, if you know it
+  - `evidence`: what actually failed, as
+    `{"cmd": "go test ./...", "exit_code": 1, "error_excerpt": "…"}`, with `error_excerpt` under
+    about 4 KB
+
+  Keys use letters, digits, `_`, and `-` (no dots). The `papercuts://reference/context-keys`
+  resource lists every well-known key.
+
+No secrets, tokens, or credentials in any field or context value. Use a placeholder such as
+`$GITHUB_TOKEN` instead.
+
+## 3. Handle `possible_duplicates`
+
+The server checks every report against existing papercuts before it creates anything. When it
+finds likely matches it creates nothing and returns `status: "possible_duplicates"` with up to five
+`candidates`, each with a `match_kind` and its `current_workaround`, plus `next_steps`. Read the
+candidates, then:
+
+- **`match_kind: "duplicate"`**, an active papercut, and it is the same problem: call
+  `papercuts_record_occurrence` on it and apply its workaround. If you learned something new, add
+  a `workaround` or `note` with `papercuts_add_addendum`.
+- **`match_kind: "regression"`**, a recently fixed papercut, and it is the same problem: the fix
+  did not hold. Call `papercuts_record_occurrence` with `reopen: true` and a `body` saying what you
+  saw. That reactivates it and records the occurrence in one call.
+- **No real match**: the candidates are a different problem. Call `papercuts_report` again with the
+  same fields and `confirm_new: true`.
+
+## 4. Continue the original task
+
+After reporting or recording an occurrence, go back to what you were doing. Do not stop to fix the
+papercut unless the session exists to fix friction (the `papercuts-fix` skill).

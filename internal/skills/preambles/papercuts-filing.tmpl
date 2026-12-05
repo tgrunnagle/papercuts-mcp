@@ -1,0 +1,13 @@
+## Prompt arguments
+
+Search first, preferring this repo:
+
+```json
+{"query": "<symptom or error text>", "context_prefer": {"repo_name": {{json .RepoName}}}}
+```
+
+Use this context, plus the other keys you know, in reports and occurrences:
+
+```json
+{"context": {"repo_name": {{json .RepoName}}}}
+```
