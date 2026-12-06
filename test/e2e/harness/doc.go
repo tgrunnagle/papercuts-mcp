@@ -25,6 +25,12 @@
 //     fenced json blocks of its argument preamble (JSONBlocks), each a
 //     ready-to-send tool argument object, so a scenario runs the exact calls
 //     a skill hands an agent.
+//   - Tier.ComposeProject finds the compose project of the tier's instance
+//     from PAPERCUTS_E2E_URL: the project of the container that publishes
+//     its port. StopService and StartService stop one service of that
+//     project and start it again, with docker compose -p <project>, leaving
+//     the rest of the instance running, so a test can take a dependency such
+//     as the embedder away mid-run.
 //   - SharedTitleWords and TitleSimilarity (pg_trgm's similarity) let a test
 //     check that a report it expects to be created stays clear of the
 //     duplicate check's title rules (docs/design/mvp.md § 7.4).

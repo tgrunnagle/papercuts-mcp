@@ -133,12 +133,11 @@ var (
 const unembeddedSeed = "Besides a ranking fault, the seed may have been stored without a vector, " +
 	"its embed having failed or outrun EMBEDDING_TIMEOUT: the instance's ollama and papercuts logs show which"
 
-// TestVectorSearch seeds a papercut and a distractor in this run's repo, then
-// checks that a paraphrased query finds the seed first through the vector
-// list alone, and that neither search mode reports degraded.
-func TestVectorSearch(t *testing.T) {
-	c := connect(t)
-	repo := harness.RepoName(t)
+// checkParaphraseFixture fails the test when the paraphrase shares a word
+// with the seed's title, description, or workaround, so that only the vector
+// list can find the seed.
+func checkParaphraseFixture(t *testing.T) {
+	t.Helper()
 	for _, field := range []string{"title", "description", "workaround"} {
 		seedWords := harness.Words(seed[field].(string))
 		for _, w := range harness.Words(paraphrase) {
@@ -147,6 +146,15 @@ func TestVectorSearch(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestVectorSearch seeds a papercut and a distractor in this run's repo, then
+// checks that a paraphrased query finds the seed first through the vector
+// list alone, and that neither search mode reports degraded.
+func TestVectorSearch(t *testing.T) {
+	c := connect(t)
+	repo := harness.RepoName(t)
+	checkParaphraseFixture(t)
 
 	// One map serves as the papercuts' context and as the searches' filter.
 	reportCtx := map[string]any{"repo_name": repo}

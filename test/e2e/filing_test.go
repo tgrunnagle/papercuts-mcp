@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -207,38 +206,26 @@ func pools(t *testing.T, c *harness.Client) []poolEntry {
 }
 
 // composeLogs returns the output of docker compose logs papercuts for the
-// instance under test: the compose project of the container that publishes
-// PAPERCUTS_E2E_URL's port. It fails the test when docker cannot tell. At
-// the default log level or below, it also fails when the logs lack the
-// server's info-level startup line, so a check on them never passes on
-// nothing. scripts/deploy.sh passes PAPERCUTS_LOG_LEVEL through, and above
-// info the server may log nothing at all.
+// instance under test, whose compose project harness.Tier.ComposeProject
+// finds. It fails the test when docker cannot tell. At the default log level
+// or below, it also fails when the logs lack the server's info-level startup
+// line, so a check on them never passes on nothing. scripts/deploy.sh passes
+// PAPERCUTS_LOG_LEVEL through, and above info the server may log nothing at
+// all.
 func composeLogs(t *testing.T) string {
 	t.Helper()
-	u, err := url.Parse(tier.URL(t))
-	if err != nil || u.Port() == "" {
-		t.Fatalf("PAPERCUTS_E2E_URL %q has no port: %v", tier.URL(t), err)
-	}
+	project := tier.ComposeProject(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	ps, err := exec.CommandContext(ctx, "docker", "ps", "--filter", "publish="+u.Port(),
-		"--format", `{{.Label "com.docker.compose.project"}}`).Output()
+	logs, err := exec.CommandContext(ctx, "docker", "compose", "-p", project, "logs", "--no-color", "papercuts").CombinedOutput()
 	if err != nil {
-		t.Fatalf("docker ps for the instance at port %s: %v", u.Port(), err)
-	}
-	projects := strings.Fields(string(ps))
-	if len(projects) != 1 {
-		t.Fatalf("docker ps for the instance at port %s: compose projects %v, want one", u.Port(), projects)
-	}
-	logs, err := exec.CommandContext(ctx, "docker", "compose", "-p", projects[0], "logs", "--no-color", "papercuts").CombinedOutput()
-	if err != nil {
-		t.Fatalf("docker compose -p %s logs papercuts: %v: %s", projects[0], err, logs)
+		t.Fatalf("docker compose -p %s logs papercuts: %v: %s", project, err, logs)
 	}
 	switch level := os.Getenv("PAPERCUTS_LOG_LEVEL"); level {
 	case "", "debug", "info":
 		if !strings.Contains(string(logs), "serving MCP") {
 			t.Fatalf("docker compose -p %s logs papercuts has no startup line at PAPERCUTS_LOG_LEVEL %q; is it the instance under test?\n%s",
-				projects[0], level, logs)
+				project, level, logs)
 		}
 	default:
 		t.Logf("PAPERCUTS_LOG_LEVEL is %q, above info: the log check reads only what the server logged at that level", level)
