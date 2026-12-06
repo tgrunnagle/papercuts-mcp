@@ -1493,8 +1493,16 @@ non-zero with a clear message if any are invalid.
     `/readyz` checks only the database and the first embed on a CPU can outlast
     `EMBEDDING_TIMEOUT`. It then checks that a paraphrase sharing no word with a seeded papercut
     finds it first with `match: ["vector"]`. A vector test fails when a search still carries
-    `degraded`, so the tier never passes against an embeddings-off instance. `task verify` does not
-    run it.
+    `degraded`, so the tier never passes against an embeddings-off instance; the one exception is
+    `TestEmbedderOutage`, whose searches while `ollama` is stopped expect `degraded: ["vector"]`.
+    `TestEmbedderOutage` stops the instance's `ollama` with `docker compose stop`, checks that
+    search falls back to its word lists and that reports are created without a vector (§6.3), then
+    starts it again, repeats the warm-up, and polls for at most 5.5 minutes (the backfill worker's
+    5-minute backoff cap plus one 30 s cycle) until the backfill worker has embedded them, after
+    which a paraphrase finds one through the vector list and the vector signal blocks a reworded
+    report of the other. A cleanup registered before the stop starts `ollama` again and repeats
+    the warm-up, pass or fail. `task test:e2e:vector` runs `go test` with `-timeout 20m`, since
+    the tier can outlast Go's default of 10 minutes. `task verify` does not run it.
   - **Mainline scenarios:** a mainline scenario is one agent workflow the design names as a primary
     use (§1, and the built-in skills of §8.4), driven end to end through MCP calls against the
     deployed instance. Where a skill's prompt renders ready-made tool calls (the fenced `json`
