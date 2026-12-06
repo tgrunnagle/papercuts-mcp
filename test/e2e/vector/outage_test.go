@@ -171,10 +171,15 @@ func waitForBackfill(t *testing.T, c *harness.Client, project string, reportCtx 
 			return
 		}
 		if time.Since(start) >= backfillBound {
+			unobserved := ""
+			if out["degraded"] != nil {
+				unobserved = fmt.Sprintf(" (the last search carried degraded %v, so it could not show their vectors: "+
+					"the query embed failed, not necessarily the backfill)", out["degraded"])
+			}
 			t.Fatalf("backfill: after %s, the bound (the backfill worker's %s backoff cap plus one %s cycle, "+
-				"which covers its 240 s wait once it has backed off three times), papercuts %s still lack a vector; "+
+				"which covers its 240 s wait once it has backed off three times), papercuts %s still lack a vector%s; "+
 				"see docker compose -p %s logs papercuts %s",
-				backfillBound, embed.MaxBackoff, backfillInterval, strings.Join(missing, ", "), project, ollamaService)
+				backfillBound, embed.MaxBackoff, backfillInterval, strings.Join(missing, ", "), unobserved, project, ollamaService)
 		}
 		time.Sleep(backfillPoll)
 	}
