@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -154,17 +155,6 @@ func (c *Client) CallError(tool string, args map[string]any) string {
 	return Text(res)
 }
 
-// Text joins a result's text content blocks.
-func Text(res *mcp.CallToolResult) string {
-	var parts []string
-	for _, c := range res.Content {
-		if tc, ok := c.(*mcp.TextContent); ok {
-			parts = append(parts, tc.Text)
-		}
-	}
-	return strings.Join(parts, "\n")
-}
-
 // Report calls papercuts_report with args and returns its output. A
 // papercut it creates is resolved as invalid when the test ends.
 func (c *Client) Report(args map[string]any) map[string]any {
@@ -175,7 +165,7 @@ func (c *Client) Report(args map[string]any) map[string]any {
 		if p == nil || p["id"] == nil {
 			c.t.Fatalf("%s: created with no papercut id: %v", mcpserver.ReportToolName, out)
 		}
-		c.track(p["id"])
+		c.Track(p["id"])
 	}
 	return out
 }
@@ -197,10 +187,11 @@ func (c *Client) Seed(args map[string]any) map[string]any {
 	return p
 }
 
-// track registers a created papercut for resolution as invalid when the test
-// ends. The first one registers the cleanup, which runs before the session
-// closes.
-func (c *Client) track(id any) {
+// Track registers a papercut for resolution as invalid when the test ends,
+// for one created by a call the Client did not make through Report, such as
+// one of the calls Concurrently runs. The first one registers the cleanup,
+// which runs before the session closes.
+func (c *Client) Track(id any) {
 	if len(c.created) == 0 {
 		c.t.Cleanup(c.resolveCreated)
 	}
@@ -225,6 +216,46 @@ func (c *Client) resolveCreated() {
 			c.t.Errorf("cleanup: resolve papercut %v as invalid: %s", id, Text(res))
 		}
 	}
+}
+
+// Concurrently runs calls at once against the tier's instance, each in its
+// own MCP session, as concurrent agents would. It connects every session
+// first, then releases the calls together and waits for all of them, and
+// returns one CallOutcome per call, in order. Each call has the per-call
+// timeout. No call fails the test: the test asserts on the outcomes, and
+// registers every papercut they created with Client.Track, and
+// ConcurrentFailureMessage names the calls that failed. Concurrently fails
+// the test only when a session cannot connect, before any call is made. The
+// sessions close when the test ends.
+func (tr Tier) Concurrently(t *testing.T, calls []Call) []CallOutcome {
+	t.Helper()
+	u := tr.URL(t)
+	sessions := make([]*mcp.ClientSession, len(calls))
+	for i := range calls {
+		ctx, cancel := Context()
+		cs, err := ConnectSession(ctx, u)
+		cancel()
+		if err != nil {
+			t.Fatalf("concurrent call %d: %v", i, err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		sessions[i] = cs
+	}
+	outcomes := make([]CallOutcome, len(calls))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, call := range calls {
+		wg.Go(func() {
+			<-start
+			ctx, cancel := Context()
+			defer cancel()
+			res, err := sessions[i].CallTool(ctx, &mcp.CallToolParams{Name: call.Tool, Arguments: call.Args})
+			outcomes[i] = CallOutcome{Index: i, Tool: call.Tool, Result: res, Err: err}
+		})
+	}
+	close(start)
+	wg.Wait()
+	return outcomes
 }
 
 // runTag is unique to one run of the test binary: the UTC start time and
