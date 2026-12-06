@@ -1,11 +1,14 @@
 package harness
 
 import (
+	"errors"
 	"math"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/skills"
 )
@@ -142,5 +145,59 @@ func TestJSONBlocksCRLFAndSecondInvalid(t *testing.T) {
 	}
 	if _, err := JSONBlocks("```json\n{}\n```\n```json\n{\"a\":\n```\n"); err == nil || !strings.Contains(err.Error(), "block 2") {
 		t.Errorf("JSONBlocks with an invalid second block: err = %v, want one naming block 2", err)
+	}
+}
+
+// TestConcurrentFailureMessage builds the outcomes of a batch of concurrent
+// calls by hand, since the deployed server cannot be made to fail one call
+// on demand, and checks that the message names each failed call's index,
+// tool, and error, and nothing about the calls that succeeded.
+func TestConcurrentFailureMessage(t *testing.T) {
+	ok := &mcp.CallToolResult{StructuredContent: map[string]any{"status": "created"}}
+	failed := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "papercut 7 does not exist"}}}
+	outcomes := []CallOutcome{
+		{Index: 0, Tool: "papercuts_report", Result: ok},
+		{Index: 1, Tool: "papercuts_report", Err: errors.New("connection reset by peer")},
+		{Index: 2, Tool: "papercuts_record_occurrence", Result: failed},
+		{Index: 3, Tool: "papercuts_get"},
+	}
+	msg := ConcurrentFailureMessage(outcomes)
+	for _, want := range []string{
+		"3 of 4 concurrent calls failed",
+		"call 1 (papercuts_report): connection reset by peer",
+		"call 2 (papercuts_record_occurrence): isError: papercut 7 does not exist",
+		"call 3 (papercuts_get): no result",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("ConcurrentFailureMessage = %q, want it to contain %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "call 0") {
+		t.Errorf("ConcurrentFailureMessage = %q, names call 0, which succeeded", msg)
+	}
+	if msg := ConcurrentFailureMessage(outcomes[:1]); msg != "" {
+		t.Errorf("ConcurrentFailureMessage of a successful call = %q, want none", msg)
+	}
+	if msg := ConcurrentFailureMessage(nil); msg != "" {
+		t.Errorf("ConcurrentFailureMessage of no calls = %q, want none", msg)
+	}
+}
+
+func TestCallOutcomeOutput(t *testing.T) {
+	out := map[string]any{"status": "created"}
+	for _, tc := range []struct {
+		name    string
+		outcome CallOutcome
+		want    map[string]any
+	}{
+		{"object", CallOutcome{Result: &mcp.CallToolResult{StructuredContent: out}}, out},
+		{"isError", CallOutcome{Result: &mcp.CallToolResult{IsError: true, StructuredContent: out}}, nil},
+		{"error", CallOutcome{Err: errors.New("timeout")}, nil},
+		{"no result", CallOutcome{}, nil},
+		{"not an object", CallOutcome{Result: &mcp.CallToolResult{StructuredContent: []any{1}}}, nil},
+	} {
+		if got := tc.outcome.Output(); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: Output = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
