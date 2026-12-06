@@ -44,21 +44,8 @@ func TestEmbedderOutage(t *testing.T) {
 	u := tier.URL(t)
 	project := tier.ComposeProject(t)
 	repo := harness.RepoName(t)
-	for _, field := range []string{"title", "description", "workaround"} {
-		seedWords := harness.Words(seed[field].(string))
-		for _, w := range harness.Words(paraphrase) {
-			if slices.Contains(seedWords, w) {
-				t.Fatalf("the paraphrase shares %q with the seed's %s; it must share no word", w, field)
-			}
-		}
-	}
-	title, origTitle := rewordedReport["title"].(string), rewordedOriginal["title"].(string)
-	origText := origTitle + "\n" + rewordedOriginal["description"].(string)
-	// Clear of the title rules, the reworded report can be blocked only by the
-	// vector signal.
-	if err := harness.TitleRulesClear(title, origTitle, origText); err != nil {
-		t.Fatal(err)
-	}
+	checkParaphraseFixture(t)
+	checkRewordedFixture(t)
 
 	// The distractor is reported, and embedded, before the outage. Nothing
 	// the paraphrase could match is.
@@ -124,20 +111,7 @@ func TestEmbedderOutage(t *testing.T) {
 	}
 
 	// AC1.4: the original's backfilled vector blocks the reworded report.
-	out = c.Report(harness.With(rewordedReport, "context", reportCtx))
-	if out["status"] != "possible_duplicates" {
-		t.Fatalf("reworded report after the backfill: status %v, want possible_duplicates with papercut %v", out["status"], original["id"])
-	}
-	cands, _ := out["candidates"].([]any)
-	for _, raw := range cands {
-		if cand, _ := raw.(map[string]any); cand["id"] == original["id"] {
-			if cand["match_kind"] != "duplicate" {
-				t.Errorf("reworded report after the backfill: the original's match_kind = %v, want duplicate", cand["match_kind"])
-			}
-			return
-		}
-	}
-	t.Errorf("reworded report after the backfill: candidates = %v, want papercut %v as a duplicate", cands, original["id"])
+	assertRewordedDuplicate(t, c, "reworded report after the backfill", reportCtx, original, "")
 }
 
 // waitForBackfill polls a query-mode search filtered on reportCtx every

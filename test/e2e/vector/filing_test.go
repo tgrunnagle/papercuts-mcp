@@ -43,28 +43,46 @@ const unembeddedOriginal = "Besides a threshold fault, the original or the repor
 func TestFilingFlowReworded(t *testing.T) {
 	c := connect(t)
 	repo := harness.RepoName(t)
-	title, origTitle := rewordedReport["title"].(string), rewordedOriginal["title"].(string)
-	origText := origTitle + "\n" + rewordedOriginal["description"].(string)
-	// Clear of the title rules, the report can be blocked only by the vector
-	// signal.
-	if err := harness.TitleRulesClear(title, origTitle, origText); err != nil {
-		t.Fatal(err)
-	}
+	checkRewordedFixture(t)
 
 	reportCtx := map[string]any{"repo_name": repo}
 	original := c.Seed(harness.With(rewordedOriginal, "context", reportCtx))
+	assertRewordedDuplicate(t, c, "reworded report", reportCtx, original, unembeddedOriginal)
+}
+
+// checkRewordedFixture fails the test unless the reworded pair is clear of
+// the duplicate check's title rules, so the report can be blocked only by the
+// vector signal.
+func checkRewordedFixture(t *testing.T) {
+	t.Helper()
+	title, origTitle := rewordedReport["title"].(string), rewordedOriginal["title"].(string)
+	origText := origTitle + "\n" + rewordedOriginal["description"].(string)
+	if err := harness.TitleRulesClear(title, origTitle, origText); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertRewordedDuplicate reports rewordedReport in reportCtx and fails the
+// test unless it is blocked as a duplicate of original. what names the step in
+// the failure messages, and hint, when not empty, is appended to the message
+// for a report that was not blocked.
+func assertRewordedDuplicate(t *testing.T, c *harness.Client, what string, reportCtx, original map[string]any, hint string) {
+	t.Helper()
 	out := c.Report(harness.With(rewordedReport, "context", reportCtx))
 	if out["status"] != "possible_duplicates" {
-		t.Fatalf("reworded report: status %v, want possible_duplicates with papercut %v. %s", out["status"], original["id"], unembeddedOriginal)
+		if hint != "" {
+			hint = ". " + hint
+		}
+		t.Fatalf("%s: status %v, want possible_duplicates with papercut %v%s", what, out["status"], original["id"], hint)
 	}
 	cands, _ := out["candidates"].([]any)
 	for _, raw := range cands {
 		if cand, _ := raw.(map[string]any); cand["id"] == original["id"] {
 			if cand["match_kind"] != "duplicate" {
-				t.Errorf("reworded report: the original's match_kind = %v, want duplicate", cand["match_kind"])
+				t.Errorf("%s: the original's match_kind = %v, want duplicate", what, cand["match_kind"])
 			}
 			return
 		}
 	}
-	t.Errorf("reworded report: candidates = %v, want papercut %v as a duplicate", cands, original["id"])
+	t.Errorf("%s: candidates = %v, want papercut %v as a duplicate", what, cands, original["id"])
 }
