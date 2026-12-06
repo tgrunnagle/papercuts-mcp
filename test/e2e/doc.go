@@ -27,6 +27,21 @@
 //   - TestRegression: a report of a fixed papercut blocked as a regression,
 //     and the reopen with papercuts_record_occurrence.
 //
+// Two more scenarios take the shapes real use takes next:
+//
+//   - TestConcurrentAgents: five agents, each in its own session, report the
+//     same friction at once and create one papercut, the other four blocked
+//     as its duplicates, then twenty record an occurrence on it at once and
+//     every one is counted.
+//   - TestCrossRepoLifecycle: a papercut reported in one repo, blocking a
+//     report from another, found there through the occurrence and workaround
+//     recorded with that repo's context, then closed as wont_fix, which takes
+//     it out of the duplicate check's pools, given a duplicate, and
+//     reactivated, which puts it back.
+//
+// Concurrency stays inside one test, through the harness's Concurrently; the
+// tests themselves run sequentially.
+//
 // Where a skill's prompt renders ready-made tool calls, a scenario gets the
 // prompt from the instance and runs those exact calls, through the harness's
 // rendered-call helper, Client.RenderedCalls.

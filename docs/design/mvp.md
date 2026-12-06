@@ -1505,7 +1505,15 @@ non-zero with a clear message if any are invalid.
     handled with an occurrence and a workaround, an unrelated report, and a redacted token absent
     from the server logs), **fix mode** (`TestFixMode`: the `papercuts-fix` browses, fix links, and
     `fixed` and `duplicate` resolutions), and **regression** (`TestRegression`: a report of a fixed
-    papercut blocked as a regression, then `reopen: true`). The vector tier runs the two that
+    papercut blocked as a regression, then `reopen: true`). Two more cover the shapes real use
+    takes next: **concurrent agents** (`TestConcurrentAgents`: five sessions report the same
+    friction at once and create one papercut, the other four blocked as its duplicates, then twenty
+    concurrent occurrences on it lose no count) and a **cross-repo lifecycle**
+    (`TestCrossRepoLifecycle`: a repo B report blocked by repo A's papercut, the occurrence and
+    workaround that put it in `papercuts-check`'s repo B browse, a newer workaround from repo A,
+    a `wont_fix` close that takes it out of the pools, a duplicate of it, and the reactivation that
+    puts it back). Concurrency stays within one test, through the harness's concurrent-call helper;
+    the tests themselves run sequentially. The vector tier runs the two that
     depend on meaning rather than words: a task query that finds a workaround by paraphrase
     (`TestWorkaroundModeSemantic`) and a reworded duplicate that only the vector signal blocks
     (`TestFilingFlowReworded`). A report a scenario expects to be created without `confirm_new`

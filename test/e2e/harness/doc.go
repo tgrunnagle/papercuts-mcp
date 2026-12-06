@@ -14,7 +14,13 @@
 //     instance that earlier runs wrote to.
 //   - Every papercut a Client creates is resolved as invalid when its test
 //     ends, so the duplicate check of a later run, which spans every repo but
-//     never checks invalid papercuts, does not meet it again.
+//     never checks invalid papercuts, does not meet it again. Client.Track
+//     registers one that a call outside Client.Report created.
+//   - Tier.Concurrently runs tool calls at once, each in its own session,
+//     released together, and returns one CallOutcome per call, with its
+//     index and tool, without failing the test from another goroutine.
+//     ConcurrentFailureMessage, a pure function over the outcomes, names
+//     each call that returned an error or an isError.
 //   - Client.RenderedCalls gets a prompt and returns its rendered calls: the
 //     fenced json blocks of its argument preamble (JSONBlocks), each a
 //     ready-to-send tool argument object, so a scenario runs the exact calls
