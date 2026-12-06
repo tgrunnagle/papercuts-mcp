@@ -213,15 +213,17 @@ down() {
 }
 
 # run_e2e deploys a fresh instance and runs the e2e tests of the build tag $1
-# against it, then removes it unless KEEP=1.
+# against it, passing any further arguments to go test, then removes it unless
+# KEEP=1.
 run_e2e() {
 	local tag=$1
+	shift
 	# Clear whatever a killed run left behind, then start fresh.
 	down
 	local status=0
 	up || status=$?
 	if [ "$status" -eq 0 ]; then
-		PAPERCUTS_E2E_URL=$url go test -count=1 -tags "$tag" ./test/e2e/... || status=$?
+		PAPERCUTS_E2E_URL=$url go test -count=1 "$@" -tags "$tag" ./test/e2e/... || status=$?
 		if [ "$status" -ne 0 ]; then
 			print_logs papercuts
 		fi
@@ -326,7 +328,10 @@ e2e_vector() {
 	ensure_model "$image" "$model"
 	compose_files+=(-f "$vector_override")
 	export COMPOSE_PROFILES=embeddings EMBEDDING_ENABLED=true
-	run_e2e e2e_vector
+	# Go's default 10-minute test timeout is too short for the tier:
+	# TestEmbedderOutage alone can wait two warm-ups and up to 5.5 minutes for
+	# the backfill worker. 20 minutes stays inside the e2e-vector CI job's 30.
+	run_e2e e2e_vector -timeout 20m
 }
 
 [ $# -eq 1 ] || usage
