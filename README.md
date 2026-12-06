@@ -157,6 +157,45 @@ The client then offers:
 The server's instructions, sent in the MCP handshake, tell agents to search before non-trivial work
 and to report friction that cost them time.
 
+### Reaching sub-agents
+
+In Claude Code, sub-agents get the server's tools but not its handshake instructions, so they
+don't use papercuts unless something else tells them to. Project instructions do reach them, so put
+the guidance in your project's `AGENTS.md` (or `CLAUDE.md`):
+
+```markdown
+## Papercuts
+
+If a papercuts MCP server is connected (tools named `papercuts_*`), use it:
+
+- Before non-trivial work, call `papercuts_search` with this repository's context
+  (`repo_name: <owner/repo>`) to learn known gotchas and workarounds.
+- When something costs you time (a flaky tool, a misleading error, a setup snag),
+  search first, then call `papercuts_record_occurrence` on a match or `papercuts_report`
+  for a new one, and carry on with your task. Never include secrets.
+
+If no such tools are available, ignore this section.
+```
+
+The section names the tools without the `mcp__<server>__` prefix, which depends on the name you
+register the server under. Its last line makes it safe to commit for contributors who don't run the
+server.
+
+How we checked this, with Claude Code 2.1.337 and a headless `claude -p` session that started a
+`general-purpose` sub-agent:
+
+- **Handshake instructions.** With the server connected, the main agent could quote the server's
+  instructions and listed the six `papercuts_*` tools. The sub-agent listed the same six tools but
+  found no papercuts instructions in its context.
+- **Project instructions.** In a checkout whose `CLAUDE.md` imports `AGENTS.md`, both agents
+  answered two questions that only `AGENTS.md` answers, without calling any tools (file-reading
+  tools were disabled). So the sub-agent had `CLAUDE.md` and the `AGENTS.md` it imports in its
+  context.
+
+Both checks rest on the agents' own reports of their context, not on a dump of the prompt. They
+cover only the `general-purpose` sub-agent. Other built-in agents, custom agents, and forks were
+not tested.
+
 **Never put secrets in papercuts**: no tokens, passwords, keys, or credentials, in any field,
 context, or search query. Reports and addendums can't be edited or deleted. The server redacts
 likely secrets on every write (`PAPERCUTS_REDACT=true`) and says what it replaced, but redaction is
