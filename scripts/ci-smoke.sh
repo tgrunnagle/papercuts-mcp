@@ -145,9 +145,12 @@ if [ "$got_auth" = "$want_auth" ]; then
 else
 	fail "the papercuts service's auth variables are $got_auth, want $want_auth"
 fi
-got_auth=$(jqr -c --argjson vars "$auth_vars" '[.services.papercuts.environment | keys[] | select(. as $k | $vars | index($k))]' <<<"$cfg_default")
+# A bare key whose variable is unset resolves to null, which compose leaves
+# out of the container's environment; any string, the empty one included,
+# would reach the server.
+got_auth=$(jqr -c --argjson vars "$auth_vars" '[.services.papercuts.environment | to_entries[] | select(.value != null and (.key as $k | $vars | index($k))) | .key]' <<<"$cfg_default")
 if [ "$got_auth" = '[]' ]; then
-	pass "with the auth variables unset, none appears in the papercuts service"
+	pass "with the auth variables unset, none reaches the papercuts service, not even as an empty string"
 else
 	fail "with the auth variables unset, the papercuts service has $got_auth"
 fi
@@ -174,6 +177,18 @@ if [ "$services" = "papercuts postgres" ]; then
 else
 	fail "the stack has containers '$services', want 'papercuts postgres'"
 fi
+# --- #60 AC5.2: the running server got no auth variable ----------------------
+# Compose passes an unset bare key as an entry without '=', which Docker
+# leaves out of the process environment. (The server would also have refused
+# PAPERCUTS_AUTH_ENABLED set to the empty string, and not reached /readyz.)
+container=$(compose ps -q papercuts | tr -d '\r')
+auth_env=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" | tr -d '\r' | grep '^PAPERCUTS_AUTH_[A-Z_]*=' || true)
+if [ -z "$auth_env" ]; then
+	pass "the papercuts container's environment sets no PAPERCUTS_AUTH_* variable"
+else
+	fail "the papercuts container's environment sets: $auth_env"
+fi
+
 # --- AC6.3: no Ollama image or model was pulled ------------------------------
 if [ -n "$ollama_before" ]; then
 	printf 'skip: an ollama/ollama image was present before the run, so the no-pull check is not meaningful here\n'
