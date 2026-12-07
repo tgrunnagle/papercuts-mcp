@@ -143,20 +143,24 @@ print_state() {
 # signed by it, for its service name and for 127.0.0.1, where the tests reach
 # it. openssl x509 -req with -extfile works the same in OpenSSL and LibreSSL.
 # MSYS_NO_PATHCONV keeps Git Bash from rewriting -subj's /CN=... as a path.
+# openssl's output goes to a log, printed when a step fails. The steps are
+# chained with &&: set -e does not apply inside a function called as an if
+# condition, as deploy is.
 make_certs() {
-	(
-		cd "$work"
-		export MSYS_NO_PATHCONV=1
-		printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' >ca.ext
-		printf 'subjectAltName=DNS:keycloak.papercuts.svc,DNS:keycloak.papercuts.svc.cluster.local,DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' >tls.ext
-		openssl req -new -newkey rsa:2048 -nodes -keyout ca.key -out ca.csr -subj "/CN=papercuts e2e test CA" 2>/dev/null
-		openssl x509 -req -in ca.csr -signkey ca.key -out ca.crt -days 2 -extfile ca.ext 2>/dev/null
-		openssl req -new -newkey rsa:2048 -nodes -keyout tls.key -out tls.csr -subj "/CN=keycloak.papercuts.svc" 2>/dev/null
-		openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out tls.crt -days 2 -extfile tls.ext 2>/dev/null
-	) || {
-		err "openssl could not generate the test CA and Keycloak's certificate"
+	if ! (
+		cd "$work" &&
+			export MSYS_NO_PATHCONV=1 &&
+			printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' >ca.ext &&
+			printf 'subjectAltName=DNS:keycloak.papercuts.svc,DNS:keycloak.papercuts.svc.cluster.local,DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' >tls.ext &&
+			openssl req -new -newkey rsa:2048 -nodes -keyout ca.key -out ca.csr -subj "/CN=papercuts e2e test CA" &&
+			openssl x509 -req -in ca.csr -signkey ca.key -out ca.crt -days 2 -extfile ca.ext &&
+			openssl req -new -newkey rsa:2048 -nodes -keyout tls.key -out tls.csr -subj "/CN=keycloak.papercuts.svc" &&
+			openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out tls.crt -days 2 -extfile tls.ext
+	) >"$work/openssl.log" 2>&1; then
+		err "openssl could not generate the test CA and Keycloak's certificate:"
+		cat "$work/openssl.log" >&2
 		return 1
-	}
+	fi
 }
 
 # forward starts kubectl port-forward from a loopback port to port $2 of the
