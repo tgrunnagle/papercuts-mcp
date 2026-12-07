@@ -105,10 +105,11 @@ forward_port=""
 forward_pid=""
 
 # cleanup stops the port forwards and removes the work directory, on every
-# exit.
+# exit. The ${a[@]+...} form expands an empty array to nothing under set -u
+# in macOS's bash 3.2 too, where "${a[@]}" is an unbound variable.
 cleanup() {
 	local pid
-	for pid in "${forward_pids[@]}"; do
+	for pid in ${forward_pids[@]+"${forward_pids[@]}"}; do
 		kill "$pid" 2>/dev/null || true
 	done
 	rm -rf "$work"
