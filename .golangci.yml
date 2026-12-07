@@ -1,11 +1,12 @@
 version: "2"
 
 run:
-  # Lint the integration tests, internal/testdb, and both e2e tiers too.
+  # Lint the integration tests, internal/testdb, and every e2e tier too.
   build-tags:
     - integration
     - e2e
     - e2e_vector
+    - e2e_kind
 
 linters:
   default: standard

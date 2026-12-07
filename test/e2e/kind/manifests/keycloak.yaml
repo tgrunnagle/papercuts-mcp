@@ -1,0 +1,143 @@
+# Keycloak, the OIDC issuer of the e2e kind tier. Test-only, like
+# test/e2e/compose.vector.yml: not a supported way to deploy papercuts-mcp.
+#
+# Keycloak serves HTTPS on 8443 with a certificate scripts/e2e-kind.sh signs
+# with the run's test CA, from the Secret keycloak-tls. KC_HOSTNAME fixes its
+# issuer to its in-cluster service URL, which the server discovers at startup,
+# whatever host a request names: the tests reach it through a port forward on
+# 127.0.0.1, which the certificate names too.
+#
+# The realm papercuts is imported at startup. Its client papercuts-e2e gets
+# tokens with the password grant (direct access grants) for the user e2e, and
+# an audience mapper puts papercuts, the server's PAPERCUTS_AUTH_AUDIENCE, in
+# the aud of both its access token and its ID token, so the server refuses the
+# ID token for being one (its at_hash), not for its audience. The test code in
+# test/e2e/kind holds the same client, secret, and user.
+#
+# Keycloak, not Dex: every Dex access token is an ID token bound to a random
+# value, at_hash included (Dex v2.46.1, server/tokens/issuer.go), so the
+# server's ID-token guard refuses it. A Keycloak access token has no at_hash.
+#
+# start-dev keeps the realm in its dev-file database inside the container,
+# which goes with the pod. The image is pinned by version and digest
+# (docs/design/mvp.md § 10).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-realm
+  namespace: papercuts
+data:
+  papercuts-realm.json: |
+    {
+      "realm": "papercuts",
+      "enabled": true,
+      "accessTokenLifespan": 900,
+      "clients": [
+        {
+          "clientId": "papercuts",
+          "name": "papercuts-mcp",
+          "enabled": true,
+          "bearerOnly": true
+        },
+        {
+          "clientId": "papercuts-e2e",
+          "name": "papercuts e2e tests",
+          "enabled": true,
+          "publicClient": false,
+          "secret": "papercuts-e2e-client-only",
+          "standardFlowEnabled": false,
+          "directAccessGrantsEnabled": true,
+          "protocolMappers": [
+            {
+              "name": "papercuts audience",
+              "protocol": "openid-connect",
+              "protocolMapper": "oidc-audience-mapper",
+              "config": {
+                "included.client.audience": "papercuts",
+                "access.token.claim": "true",
+                "id.token.claim": "true"
+              }
+            }
+          ]
+        }
+      ],
+      "users": [
+        {
+          "username": "e2e",
+          "email": "e2e@papercuts.test",
+          "emailVerified": true,
+          "firstName": "Papercuts",
+          "lastName": "E2E",
+          "enabled": true,
+          "credentials": [
+            {"type": "password", "value": "papercuts-e2e-only", "temporary": false}
+          ]
+        }
+      ]
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: papercuts
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: keycloak
+  template:
+    metadata:
+      labels:
+        app: keycloak
+    spec:
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
+          args: ["start-dev", "--import-realm"]
+          env:
+            - name: KC_HOSTNAME
+              value: https://keycloak.papercuts.svc:8443
+            - name: KC_HTTP_ENABLED
+              value: "false"
+            - name: KC_HTTPS_PORT
+              value: "8443"
+            - name: KC_HTTPS_CERTIFICATE_FILE
+              value: /etc/keycloak/tls/tls.crt
+            - name: KC_HTTPS_CERTIFICATE_KEY_FILE
+              value: /etc/keycloak/tls/tls.key
+          ports:
+            - containerPort: 8443
+          readinessProbe:
+            httpGet:
+              scheme: HTTPS
+              path: /realms/papercuts/.well-known/openid-configuration
+              port: 8443
+            periodSeconds: 2
+            failureThreshold: 150
+          volumeMounts:
+            - name: realm
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+            - name: tls
+              mountPath: /etc/keycloak/tls
+              readOnly: true
+      volumes:
+        - name: realm
+          configMap:
+            name: keycloak-realm
+        - name: tls
+          secret:
+            secretName: keycloak-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  namespace: papercuts
+spec:
+  selector:
+    app: keycloak
+  ports:
+    - port: 8443
+      targetPort: 8443

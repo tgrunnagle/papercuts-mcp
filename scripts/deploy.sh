@@ -13,6 +13,8 @@
 #   deploy.sh down        remove the instance's containers, network, volumes,
 #                         and image
 #   deploy.sh list        list every instance on the host, from every checkout
+#   deploy.sh name        print this checkout's instance name, for
+#                         scripts/e2e-kind.sh, which names its cluster from it
 #   deploy.sh e2e         run the e2e tier (build tag e2e) against a fresh
 #                         <instance name>-e2e instance, with embeddings off
 #   deploy.sh e2e-vector  run the vector tier (build tag e2e_vector) against a
@@ -57,7 +59,7 @@ readonly fill_container=papercuts-ollama-models-fill
 err() { printf 'error: %s\n' "$*" >&2; }
 
 usage() {
-	printf 'usage: %s up|up-fixed PORT|down|down-fixed PORT|list|e2e|e2e-vector\n' "$0" >&2
+	printf 'usage: %s up|up-fixed PORT|down|down-fixed PORT|list|name|e2e|e2e-vector\n' "$0" >&2
 	exit 2
 }
 
@@ -417,11 +419,15 @@ up-fixed | down-fixed)
 		exit 2
 	fi
 	;;
-up | down | e2e | e2e-vector) [ $# -eq 0 ] || usage ;;
+up | down | e2e | e2e-vector | name) [ $# -eq 0 ] || usage ;;
 *) usage ;;
 esac
 
 instance=$(instance_name)
+if [ "$cmd" = name ]; then
+	printf '%s\n' "$instance"
+	exit 0
+fi
 case "$cmd" in
 e2e) instance=$instance-e2e ;;
 e2e-vector) instance=$instance-e2e-vector ;;

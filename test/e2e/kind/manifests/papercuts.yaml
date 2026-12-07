@@ -1,0 +1,80 @@
+# The server of the e2e kind tier, with auth enabled and Keycloak as the issuer.
+# Test-only, like test/e2e/compose.vector.yml: not a supported way to deploy
+# papercuts-mcp.
+#
+# scripts/e2e-kind.sh replaces __PAPERCUTS_IMAGE__ with the image it built and
+# loaded into the cluster, and __PAPERCUTS_RESOURCE__ with the exact URL the
+# tests dial through a port forward on 127.0.0.1, so the protected resource
+# metadata names the URL a client used. The audience is the Keycloak client
+# papercuts (see keycloak.yaml). The server trusts the run's test CA, which signed
+# Keycloak's certificate, through SSL_CERT_FILE, from the Secret test-ca.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: papercuts
+  namespace: papercuts
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: papercuts
+  template:
+    metadata:
+      labels:
+        app: papercuts
+    spec:
+      containers:
+        - name: papercuts
+          image: __PAPERCUTS_IMAGE__
+          # Loaded with kind load docker-image; never pulled.
+          imagePullPolicy: Never
+          env:
+            - name: PAPERCUTS_DATABASE_URL
+              value: postgres://papercuts@postgres:5432/papercuts?sslmode=disable
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: password
+            - name: EMBEDDING_ENABLED
+              value: "false"
+            - name: PAPERCUTS_LOG_FORMAT
+              value: json
+            - name: PAPERCUTS_AUTH_ENABLED
+              value: "true"
+            - name: PAPERCUTS_AUTH_ISSUER
+              value: https://keycloak.papercuts.svc:8443/realms/papercuts
+            - name: PAPERCUTS_AUTH_RESOURCE
+              value: __PAPERCUTS_RESOURCE__
+            - name: PAPERCUTS_AUTH_AUDIENCE
+              value: papercuts
+            - name: SSL_CERT_FILE
+              value: /etc/papercuts/test-ca/ca.crt
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            periodSeconds: 2
+            failureThreshold: 60
+          volumeMounts:
+            - name: test-ca
+              mountPath: /etc/papercuts/test-ca
+              readOnly: true
+      volumes:
+        - name: test-ca
+          secret:
+            secretName: test-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: papercuts
+  namespace: papercuts
+spec:
+  selector:
+    app: papercuts
+  ports:
+    - port: 8080
+      targetPort: 8080

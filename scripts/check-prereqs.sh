@@ -5,8 +5,9 @@
 # exits non-zero only when go is missing: build, test, and lint need nothing
 # else. Docker problems are warnings, because only the integration and e2e
 # tests need Docker; a missing curl is a warning too, because only the deploy
-# and e2e targets need it. Task and bash need no check: this script runs under
-# them.
+# and e2e targets need it, and so are missing kind, kubectl, and openssl,
+# which only task test:e2e:kind needs. Task and bash need no check: this
+# script runs under them.
 #
 # Runs under Git Bash on Windows and bash on macOS and Linux, so it uses only
 # bash builtins and flags every platform's tools share.
@@ -80,6 +81,20 @@ else
 	printf 'warning: curl not found on PATH; task deploy and task test:e2e need it to poll the server. Install curl: https://curl.se/download.html\n' >&2
 	warnings=$((warnings + 1))
 fi
+
+# Only task test:e2e:kind needs these, so a missing one is a warning.
+kind_tier_tool() {
+	local path
+	if path=$(command -v "$1"); then
+		ok "$1: $path"
+	else
+		printf 'warning: %s not found on PATH; task test:e2e:kind needs it. %s\n' "$1" "$2" >&2
+		warnings=$((warnings + 1))
+	fi
+}
+kind_tier_tool kind "Install kind: https://kind.sigs.k8s.io/docs/user/quick-start/#installation"
+kind_tier_tool kubectl "Install kubectl: https://kubernetes.io/docs/tasks/tools/"
+kind_tier_tool openssl "Install OpenSSL; Git Bash, macOS, and most Linux installs include it"
 
 if [ "$errors" -gt 0 ]; then
 	printf 'Prerequisite check failed: %d error(s), %d warning(s).\n' "$errors" "$warnings" >&2
