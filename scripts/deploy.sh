@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # Deploys and tears down isolated instances of deploy/docker-compose.yml, for
-# the Taskfile's deploy, deploy:down, deploy:list, test:e2e, and
+# the Taskfile's deploy, deploy:fixed, deploy:down, deploy:list, test:e2e, and
 # test:e2e:vector targets.
 #
 #   deploy.sh up          build the image and start this checkout's instance
+#   deploy.sh up-fixed PORT
+#                         the same, but publish the server on 127.0.0.1:PORT
+#                         instead of a port Docker picks
+#   deploy.sh down-fixed PORT
+#                         remove the instance publishing 127.0.0.1:PORT,
+#                         whichever checkout deployed it
 #   deploy.sh down        remove the instance's containers, network, volumes,
 #                         and image
 #   deploy.sh list        list every instance on the host, from every checkout
@@ -22,8 +28,8 @@
 # name is PAPERCUTS_INSTANCE when set, otherwise the checkout directory's base
 # name, lowercased, with every character outside a-z0-9- replaced by -, cut to
 # 40 characters. Every name that could collide (network, volume, image) is
-# derived from the project, and the server's host port is ephemeral, so
-# instances from different checkouts run side by side. The default project
+# derived from the project, and the server's host port is ephemeral (except
+# with up-fixed), so instances from different checkouts run side by side. The default project
 # `papercuts` is never touched.
 #
 # Runs under Git Bash on Windows and bash on macOS and Linux, so it uses only
@@ -51,7 +57,7 @@ readonly fill_container=papercuts-ollama-models-fill
 err() { printf 'error: %s\n' "$*" >&2; }
 
 usage() {
-	printf 'usage: %s up|down|list|e2e|e2e-vector\n' "$0" >&2
+	printf 'usage: %s up|up-fixed PORT|down|down-fixed PORT|list|e2e|e2e-vector\n' "$0" >&2
 	exit 2
 }
 
@@ -212,6 +218,60 @@ down() {
 	printf 'Removed instance %s (compose project %s)\n' "$instance" "$project"
 }
 
+# port_holders prints, one per line, the name and the compose project (empty for
+# a container compose did not start) of each running container that publishes
+# the host port $fixed_port.
+port_holders() {
+	docker ps --filter "publish=$fixed_port" \
+		--format '{{.Names}} {{.Label "com.docker.compose.project"}}' | tr -d '\r'
+}
+
+# up_fixed runs up with the server published on 127.0.0.1:$fixed_port. Docker
+# refuses a port another container already publishes, so it names that
+# container's instance first, rather than leaving the user with compose's bind
+# error. A port held by something other than Docker still fails in compose up.
+up_fixed() {
+	local holder holder_project holder_name
+	holder=$(port_holders)
+	while IFS=' ' read -r holder_name holder_project; do
+		[ -n "$holder_name" ] || continue
+		[ "$holder_project" != "$project" ] || continue
+		if [[ $holder_project == papercuts-* ]]; then
+			err "port $fixed_port is already published by instance ${holder_project#papercuts-} (container $holder_name). Remove it with: task deploy:fixed:down PORT=$fixed_port, or pick another port: task deploy:fixed PORT=<port>"
+		else
+			err "port $fixed_port is already published by container $holder_name. Stop it, or pick another port: task deploy:fixed PORT=<port>"
+		fi
+		return 1
+	done <<<"$holder"
+	export PAPERCUTS_HOST_PORT=$fixed_port
+	if ! up; then
+		err "if port $fixed_port is in use by another program, pick another port: task deploy:fixed PORT=<port>"
+		return 1
+	fi
+}
+
+# down_fixed removes the instance that publishes the host port $fixed_port,
+# whichever checkout deployed it, as down does. It refuses a container that is
+# not a papercuts instance, and succeeds when nothing publishes the port.
+down_fixed() {
+	local holder holder_project holder_name
+	holder=$(port_holders)
+	while IFS=' ' read -r holder_name holder_project; do
+		[ -n "$holder_name" ] || continue
+		if [[ $holder_project != papercuts-?* ]]; then
+			err "port $fixed_port is published by container $holder_name, which is not a papercuts instance; not removing it"
+			return 1
+		fi
+		project=$holder_project
+		instance=${project#papercuts-}
+		# A vector-tier instance has the override's services too.
+		[[ $instance != *-e2e-vector ]] || compose_files+=(-f "$vector_override")
+		down
+		return
+	done <<<"$holder"
+	printf 'No instance publishes port %s; nothing to remove\n' "$fixed_port"
+}
+
 # run_e2e deploys a fresh instance and runs the e2e tests of the build tag $1
 # against it, passing any further arguments to go test, then removes it unless
 # KEEP=1.
@@ -334,16 +394,27 @@ e2e_vector() {
 	run_e2e e2e_vector -timeout 20m
 }
 
-[ $# -eq 1 ] || usage
+[ $# -ge 1 ] || usage
 cmd=$1
+shift
 
+fixed_port=""
 case "$cmd" in
 list)
+	[ $# -eq 0 ] || usage
 	require_docker
 	MSYS_NO_PATHCONV=1 docker compose ls -a --filter name=papercuts-
 	exit 0
 	;;
-up | down | e2e | e2e-vector) ;;
+up-fixed | down-fixed)
+	[ $# -eq 1 ] || usage
+	fixed_port=$1
+	if ! [[ $fixed_port =~ ^[1-9][0-9]{0,4}$ ]] || [ "$fixed_port" -gt 65535 ]; then
+		err "PORT='$fixed_port' is not a valid port: it must be a number from 1 to 65535"
+		exit 2
+	fi
+	;;
+up | down | e2e | e2e-vector) [ $# -eq 0 ] || usage ;;
 *) usage ;;
 esac
 
@@ -360,7 +431,7 @@ if [[ $cmd == e2e* ]] && ! command -v go >/dev/null 2>&1; then
 	err "go is required to run the e2e tests"
 	exit 1
 fi
-if [ "$cmd" != down ] && ! command -v curl >/dev/null 2>&1; then
+if [[ $cmd != down* ]] && ! command -v curl >/dev/null 2>&1; then
 	err "curl is required to poll the server's /readyz"
 	exit 1
 fi
@@ -371,5 +442,5 @@ trap '[ -z "$env_dir" ] || rm -rf "$env_dir"' EXIT
 make_empty_env_file
 
 # Each command runs the function of its name, with - as _ (e2e-vector runs
-# e2e_vector).
+# e2e_vector, up-fixed up_fixed, down-fixed down_fixed).
 "${cmd//-/_}"

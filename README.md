@@ -126,6 +126,28 @@ background worker embeds every papercut it skipped.
 claude mcp add --transport http papercuts http://localhost:8080/mcp
 ```
 
+To give everyone who works in a repository the server, check it in there instead: `claude mcp add
+--scope project …` writes it to `.mcp.json` at the repository root, or write the file yourself:
+
+```json
+{
+  "mcpServers": {
+    "papercuts": {"type": "http", "url": "http://localhost:8080/mcp"}
+  }
+}
+```
+
+Claude Code asks each person to approve a server from `.mcp.json` the first time. To skip that,
+also add this to the repository's `.claude/settings.json`:
+
+```json
+{"enabledMcpjsonServers": ["papercuts"]}
+```
+
+A server started from a checkout of this repository with `task deploy:fixed` is at
+`http://127.0.0.1:28080/mcp` instead (or the port its `PORT=` set); `AGENTS.md` describes the
+deploy targets.
+
 **Any other client** that supports streamable HTTP takes this server entry, under whatever key the
 client uses for its MCP servers (for example `"mcpServers": {"papercuts": …}`):
 

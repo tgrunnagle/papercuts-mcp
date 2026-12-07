@@ -110,6 +110,25 @@ tasks:
     cmds:
       - '"{{.BASH}}" scripts/deploy.sh up'
 
+  # The same instance as deploy, published on a fixed loopback port instead of
+  # an ephemeral one, so an MCP client can keep one URL across redeploys. PORT
+  # sets it: task deploy:fixed PORT=9000. The default, 28080, stays clear of
+  # the 3000/5000/8000/8080/8888 ports dev servers usually take, and of the
+  # ephemeral range Docker assigns from.
+  deploy:fixed:
+    desc: Like deploy, but on 127.0.0.1:PORT (default 28080) rather than a port Docker picks (needs Docker)
+    preconditions: [*bash-precondition]
+    cmds:
+      - '"{{.BASH}}" scripts/deploy.sh up-fixed {{.PORT | default "28080"}}'
+
+  # Removes whichever instance publishes PORT, from any checkout, as
+  # deploy:down would; deploy:down in the checkout that deployed it works too.
+  deploy:fixed:down:
+    desc: Remove the instance published on 127.0.0.1:PORT (default 28080), whichever checkout deployed it
+    preconditions: [*bash-precondition]
+    cmds:
+      - '"{{.BASH}}" scripts/deploy.sh down-fixed {{.PORT | default "28080"}}'
+
   deploy:down:
     desc: Remove this checkout's instance, with its volume and image
     preconditions: [*bash-precondition]
