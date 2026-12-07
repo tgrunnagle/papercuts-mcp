@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/tgrunnagle/papercuts-mcp/internal/auth"
 	"github.com/tgrunnagle/papercuts-mcp/internal/config"
 	"github.com/tgrunnagle/papercuts-mcp/internal/embed"
 	"github.com/tgrunnagle/papercuts-mcp/internal/httpserver"
@@ -108,10 +110,12 @@ var (
 	listening = func(net.Addr) {}
 	// newEmbedder builds the embedder from the EMBEDDING_* configuration.
 	newEmbedder = embed.New
+	// discoveryTimeout bounds the authorization server discovery at startup.
+	discoveryTimeout = 10 * time.Second
 )
 
-// serve runs the server. Startup and shutdown are plain ordered calls: open
-// the pool, migrate, take the serve lock, check the embedding dimension, mark
+// serve runs the server. Startup and shutdown are plain ordered calls: with
+// auth enabled, discover the authorization server; open the pool, migrate, take the serve lock, check the embedding dimension, mark
 // rows from another model stale, start the backfill worker, listen, serve
 // until a signal or until the serve lock is lost; then drain, stop the
 // worker, close the pool, and release the serve lock. New steps are added to
@@ -125,8 +129,14 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 		return exitError
 	}
 	ctx := context.Background()
-	if n, ok := httpserver.BindNotice(cfg.HTTPAddr, cfg.PublishHost); ok {
+	if n, ok := httpserver.BindNotice(cfg.HTTPAddr, cfg.PublishHost, cfg.Auth.Enabled); ok {
 		log.Log(ctx, n.Level, n.Message, slog.String("addr", cfg.HTTPAddr))
+	}
+	// Discovery runs first, so a wrong issuer fails before anything else
+	// starts (docs/design/mvp.md § 9).
+	verifier, err := newVerifier(ctx, cfg, log)
+	if err != nil {
+		return fail(stderr, "serve", err)
 	}
 	pool, runner, closeAll, err := openRunner(ctx, cfg, migrations.Options{EmbeddingDimensions: cfg.Embedding.Dimensions})
 	if err != nil {
@@ -166,6 +176,8 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 		Logger:         log,
 		Ping:           pool.Ping,
 		Migrations:     runner.State,
+		Auth:           cfg.Auth,
+		Verifier:       verifier,
 	})
 	if err != nil {
 		return fail(stderr, "serve", err)
@@ -220,6 +232,23 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 		return fail(stderr, "serve", err)
 	}
 	return exitOK
+}
+
+// newVerifier discovers the authorization server within discoveryTimeout and
+// returns the bearer token verifier, or nil with auth disabled.
+func newVerifier(ctx context.Context, cfg *config.Config, log *slog.Logger) (mcpauth.TokenVerifier, error) {
+	if !cfg.Auth.Enabled {
+		return nil, nil
+	}
+	dctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
+	defer cancel()
+	v, err := auth.New(dctx, cfg.Auth, auth.Options{Logger: log})
+	if err != nil {
+		return nil, fmt.Errorf("cannot discover the authorization server metadata of %s=%s: %w", config.EnvAuthIssuer, cfg.Auth.Issuer, err)
+	}
+	log.InfoContext(ctx, "bearer token authentication enabled",
+		slog.String("issuer", cfg.Auth.Issuer), slog.String("resource", cfg.Auth.Resource))
+	return v.Verify, nil
 }
 
 // buildMCPServer builds the MCP server and the services its tools call:

@@ -3,6 +3,7 @@ package httpserver
 import (
 	"log/slog"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -42,7 +43,7 @@ func TestBindNotice(t *testing.T) {
 		{"[::]:8080", netip.MustParseAddr("127.0.0.1"), info},
 	}
 	for _, tc := range cases {
-		n, ok := BindNotice(tc.addr, tc.publish)
+		n, ok := BindNotice(tc.addr, tc.publish, false)
 		got := none
 		if ok {
 			switch n.Level {
@@ -60,5 +61,25 @@ func TestBindNotice(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("BindNotice(%q, publish %v) = %s, want %s", tc.addr, tc.publish, got, tc.want)
 		}
+	}
+}
+
+// TestBindNoticeAuth covers AC5.1: with auth enabled a non-loopback bind
+// still warns, naming TLS termination, unless the port is published on
+// loopback only, which keeps the info line.
+func TestBindNoticeAuth(t *testing.T) {
+	n, ok := BindNotice("0.0.0.0:8080", netip.Addr{}, true)
+	if !ok || n.Level != slog.LevelWarn || !strings.Contains(n.Message, "TLS-terminating proxy") ||
+		strings.Contains(n.Message, "no authentication") {
+		t.Errorf("auth enabled, publish host unset: %+v, %v; want a warning naming TLS termination", n, ok)
+	}
+	loopback := netip.MustParseAddr("127.0.0.1")
+	want, _ := BindNotice("0.0.0.0:8080", loopback, false)
+	n, ok = BindNotice("0.0.0.0:8080", loopback, true)
+	if !ok || n != want || n.Level != slog.LevelInfo {
+		t.Errorf("auth enabled, published on loopback: %+v, %v; want the loopback info line %+v", n, ok, want)
+	}
+	if _, ok := BindNotice("127.0.0.1:8080", netip.Addr{}, true); ok {
+		t.Error("auth enabled, loopback bind: got a notice, want none")
 	}
 }
