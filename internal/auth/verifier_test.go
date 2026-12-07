@@ -1,0 +1,286 @@
+package auth_test
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
+	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
+
+	"github.com/tgrunnagle/papercuts-mcp/internal/auth"
+	"github.com/tgrunnagle/papercuts-mcp/internal/auth/authtest"
+)
+
+// clock is a settable clock for the verifier.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+func newVerifier(t *testing.T, iss *authtest.Issuer, now func() time.Time) *auth.Verifier {
+	t.Helper()
+	v, err := auth.New(context.Background(), iss.Config(), auth.Options{Now: now})
+	if err != nil {
+		t.Fatalf("auth.New: %v", err)
+	}
+	return v
+}
+
+func b64(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// unsigned builds a compact token with header and claims and an HMAC-SHA256
+// signature under key, or an empty signature when key is nil.
+func unsigned(header, claims map[string]any, key []byte) string {
+	in := b64(header) + "." + b64(claims)
+	if key == nil {
+		return in + "."
+	}
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(in))
+	return in + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+func with(claims map[string]any, k string, v any) map[string]any {
+	out := map[string]any{}
+	for kk, vv := range claims {
+		out[kk] = vv
+	}
+	if v == nil {
+		delete(out, k)
+	} else {
+		out[k] = v
+	}
+	return out
+}
+
+// TestVerifierRejects covers AC3.2: each token is refused as invalid_token.
+func TestVerifierRejects(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	v := newVerifier(t, iss, nil)
+	good := iss.Claims("user-42")
+	now := time.Now()
+	stranger := iss.NewKey(t, "k1", false) // the published kid, another key
+	unpublished := iss.NewKey(t, "k-unpublished", false)
+	pubDER, err := x509.MarshalPKIXPublicKey(iss.Default.Public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ := map[jose.HeaderKey]any{jose.HeaderType: "at+jwt"}
+
+	cases := map[string]string{
+		"bad signature":       stranger.Sign(t, good, typ),
+		"key not in the JWKS": unpublished.Sign(t, good, typ),
+		"alg none":            unsigned(map[string]any{"alg": "none", "kid": "k1", "typ": "at+jwt"}, good, nil),
+		"HS256 with the public key bytes": unsigned(map[string]any{"alg": "HS256", "kid": "k1", "typ": "at+jwt"},
+			good, pubDER),
+		"wrong iss":              iss.Sign(t, with(good, "iss", "https://other.example")),
+		"no aud":                 iss.Sign(t, with(good, "aud", nil)),
+		"aud for another":        iss.Sign(t, with(good, "aud", "https://papercuts.example/other")),
+		"aud list for another":   iss.Sign(t, with(good, "aud", []string{"https://a.example/mcp", "https://b.example/mcp"})),
+		"nonce claim":            iss.Sign(t, with(good, "nonce", "n-1")),
+		"at_hash claim":          iss.Sign(t, with(good, "at_hash", "x")),
+		"c_hash claim":           iss.Sign(t, with(good, "c_hash", "x")),
+		"typ id_token+jwt":       iss.Default.Sign(t, good, map[jose.HeaderKey]any{jose.HeaderType: "id_token+jwt"}),
+		"exp 61s in the past":    iss.Sign(t, with(good, "exp", now.Add(-61*time.Second).Unix())),
+		"nbf 61s in the future":  iss.Sign(t, with(good, "nbf", now.Add(61*time.Second).Unix())),
+		"no exp":                 iss.Sign(t, with(good, "exp", nil)),
+		"exp not a number":       iss.Sign(t, with(good, "exp", "soon")),
+		"no sub":                 iss.Sign(t, with(good, "sub", nil)),
+		"empty sub":              iss.Sign(t, with(good, "sub", "")),
+		"not a JWT":              "not-a-token",
+		"JWS JSON serialization": `{"payload":"` + b64(good) + `","signatures":[]}`,
+	}
+	for name, token := range cases {
+		t.Run(name, func(t *testing.T) {
+			ti, err := v.Verify(context.Background(), token, nil)
+			if !errors.Is(err, mcpauth.ErrInvalidToken) {
+				t.Fatalf("Verify = %+v, %v; want an error wrapping ErrInvalidToken", ti, err)
+			}
+			// The error text is the 401 body: it must not quote the token or
+			// a claim value.
+			if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "user-42") ||
+				strings.Contains(err.Error(), "other.example") {
+				t.Errorf("error %q quotes the token or a claim", err)
+			}
+		})
+	}
+}
+
+func TestVerifierAccepts(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	ec := iss.NewECKey(t, "ec1", true)
+	v := newVerifier(t, iss, nil)
+	good := iss.Claims("user-42")
+	now := time.Now()
+
+	cases := map[string]string{
+		"valid":                    iss.Sign(t, good),
+		"no typ":                   iss.Default.Sign(t, good, nil),
+		"typ JWT":                  iss.Default.Sign(t, good, map[jose.HeaderKey]any{jose.HeaderType: "JWT"}),
+		"typ application/at+jwt":   iss.Default.Sign(t, good, map[jose.HeaderKey]any{jose.HeaderType: "application/AT+JWT"}),
+		"ES256":                    ec.Sign(t, good, nil),
+		"aud with a trailing /":    iss.Sign(t, with(good, "aud", authtest.Resource+"/")),
+		"aud list":                 iss.Sign(t, with(good, "aud", []string{"https://a.example", authtest.Resource})),
+		"exp 30s in the past":      iss.Sign(t, with(good, "exp", now.Add(-30*time.Second).Unix())),
+		"nbf 30s in the future":    iss.Sign(t, with(good, "nbf", now.Add(30*time.Second).Unix())),
+		"fractional exp":           iss.Sign(t, with(good, "exp", float64(now.Add(time.Minute).Unix())+0.5)),
+		"no kid, key found by try": noKid(t, iss, good),
+	}
+	for name, token := range cases {
+		t.Run(name, func(t *testing.T) {
+			ti, err := v.Verify(context.Background(), token, nil)
+			if err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+			if ti.UserID != "user-42" || ti.Expiration.IsZero() {
+				t.Errorf("token info = %+v; want subject user-42 and an expiration", ti)
+			}
+		})
+	}
+}
+
+// noKid signs claims with the default key and no kid header.
+func noKid(t *testing.T, iss *authtest.Issuer, claims map[string]any) string {
+	t.Helper()
+	k := *iss.Default
+	k.ID = ""
+	return k.Sign(t, claims, nil)
+}
+
+func TestVerifierScopes(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	v := newVerifier(t, iss, nil)
+	good := iss.Claims("u")
+	cases := []struct {
+		name   string
+		claims map[string]any
+		want   []string
+	}{
+		{"none", good, nil},
+		{"scope string", with(good, "scope", "papercuts read"), []string{"papercuts", "read"}},
+		{"scp array", with(good, "scp", []string{"papercuts", "read"}), []string{"papercuts", "read"}},
+		{"scp string", with(good, "scp", "papercuts read"), []string{"papercuts", "read"}},
+	}
+	for _, tc := range cases {
+		ti, err := v.Verify(context.Background(), iss.Sign(t, tc.claims), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !slices.Equal(ti.Scopes, tc.want) {
+			t.Errorf("%s: scopes %q, want %q", tc.name, ti.Scopes, tc.want)
+		}
+	}
+	if _, err := v.Verify(context.Background(), iss.Sign(t, with(good, "scope", []int{1})), nil); !errors.Is(err, mcpauth.ErrInvalidToken) {
+		t.Errorf("a non-string scope: %v, want invalid", err)
+	}
+}
+
+// TestVerifierKeyRotation covers AC3.5: a key published after the JWKS was
+// cached is found by refreshing on its unknown kid.
+func TestVerifierKeyRotation(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	clk := &clock{t: time.Now()}
+	v := newVerifier(t, iss, clk.now)
+	if _, err := v.Verify(context.Background(), iss.Token(t, "u"), nil); err != nil {
+		t.Fatalf("token from the startup key: %v", err)
+	}
+	rotated := iss.NewKey(t, "k2", true)
+	clk.advance(auth.RefreshInterval)
+	if _, err := v.Verify(context.Background(), rotated.Sign(t, iss.Claims("u"), nil), nil); err != nil {
+		t.Fatalf("token from the rotated key: %v", err)
+	}
+	if n := iss.JWKSFetches(); n != 2 {
+		t.Errorf("JWKS fetched %d times, want 2 (startup key, then the rotation)", n)
+	}
+}
+
+// TestVerifierRefreshLimit covers AC3.8: unknown kids refresh the JWKS at
+// most once a minute, and each such token is invalid.
+func TestVerifierRefreshLimit(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	clk := &clock{t: time.Now()}
+	v := newVerifier(t, iss, clk.now)
+	unknown := iss.NewKey(t, "", false)
+	claims := iss.Claims("u")
+	for n := range 100 {
+		k := *unknown
+		k.ID = fmt.Sprintf("unknown-%d", n)
+		_, err := v.Verify(context.Background(), k.Sign(t, claims, nil), nil)
+		if !errors.Is(err, mcpauth.ErrInvalidToken) {
+			t.Fatalf("request %d: %v, want invalid", n, err)
+		}
+		clk.advance(500 * time.Millisecond) // 100 requests within 50 s
+	}
+	if n := iss.JWKSFetches(); n > 1 {
+		t.Errorf("100 unknown kids within a minute fetched the JWKS %d times, want at most 1", n)
+	}
+	// A known kid in the same minute needs no fetch either.
+	if _, err := v.Verify(context.Background(), iss.Token(t, "u"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := iss.JWKSFetches(); n > 1 {
+		t.Errorf("JWKS fetched %d times after a known kid, want at most 1", n)
+	}
+	// Once the minute has passed, an unknown kid refreshes again.
+	clk.advance(auth.RefreshInterval)
+	k := *unknown
+	k.ID = "unknown-late"
+	_, _ = v.Verify(context.Background(), k.Sign(t, claims, nil), nil)
+	if n := iss.JWKSFetches(); n != 2 {
+		t.Errorf("JWKS fetched %d times after the minute, want 2", n)
+	}
+}
+
+// TestVerifierUnavailable: a JWKS that cannot be fetched gives
+// ErrUnavailable, not an invalid token, until a fetch succeeds.
+func TestVerifierUnavailable(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	iss.SetJWKSStatus(http.StatusInternalServerError)
+	clk := &clock{t: time.Now()}
+	v := newVerifier(t, iss, clk.now)
+	token := iss.Token(t, "u")
+	for range 2 {
+		_, err := v.Verify(context.Background(), token, nil)
+		if !errors.Is(err, auth.ErrUnavailable) || errors.Is(err, mcpauth.ErrInvalidToken) {
+			t.Fatalf("Verify with the JWKS down = %v; want ErrUnavailable", err)
+		}
+	}
+	if n := iss.JWKSFetches(); n != 1 {
+		t.Errorf("JWKS fetched %d times within a minute, want 1", n)
+	}
+	iss.SetJWKSStatus(http.StatusOK)
+	clk.advance(auth.RefreshInterval)
+	if _, err := v.Verify(context.Background(), token, nil); err != nil {
+		t.Fatalf("Verify once the JWKS is back: %v", err)
+	}
+}
