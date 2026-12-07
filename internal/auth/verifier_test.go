@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -387,9 +389,10 @@ func TestVerifierWaiterCancels(t *testing.T) {
 	}
 }
 
-// TestRedirectRule: the default client follows a redirect to a loopback or
-// https URL, and refuses one to plain HTTP on another host, for discovery
-// and for the JWKS.
+// TestRedirectRule: through the verifier, discovery follows a loopback
+// redirect, and a JWKS redirect to plain HTTP on another host is refused by
+// the redirect rule, not by a failed lookup. TestNewClientRedirects (an
+// internal test) covers the client itself.
 func TestRedirectRule(t *testing.T) {
 	const insecure = "http://keys.example.invalid/jwks"
 	iss := authtest.NewIssuer(t)
@@ -411,7 +414,8 @@ func TestRedirectRule(t *testing.T) {
 	issuer = front.URL
 	cfg := iss.Config()
 	cfg.Issuer = issuer
-	v, err := auth.New(context.Background(), cfg, auth.Options{})
+	var logs bytes.Buffer
+	v, err := auth.New(context.Background(), cfg, auth.Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 	if err != nil {
 		t.Fatalf("discovery through a loopback redirect: %v", err)
 	}
@@ -420,13 +424,8 @@ func TestRedirectRule(t *testing.T) {
 	if _, err := v.Verify(context.Background(), iss.Sign(t, claims), nil); !errors.Is(err, auth.ErrUnavailable) {
 		t.Errorf("JWKS redirected to plain HTTP: %v, want ErrUnavailable", err)
 	}
-
-	redirecting := httptest.NewServer(http.RedirectHandler(insecure, http.StatusFound))
-	t.Cleanup(redirecting.Close)
-	cfg.Issuer = redirecting.URL
-	if _, err := auth.New(context.Background(), cfg, auth.Options{}); err == nil ||
-		!strings.Contains(err.Error(), "no authorization server metadata found") {
-		t.Errorf("discovery redirected to plain HTTP: %v, want it to find no metadata", err)
+	if !strings.Contains(logs.String(), "refusing redirect") {
+		t.Errorf("the JWKS fetch did not fail on the redirect rule; log: %s", logs.String())
 	}
 }
 
