@@ -1,4 +1,4 @@
-//go:build e2e || e2e_vector
+//go:build e2e || e2e_vector || e2e_kind
 
 package harness
 
@@ -30,6 +30,9 @@ type Tier struct {
 	// Target is the command that deploys the tier's instance and runs it,
 	// named in the failure when PAPERCUTS_E2E_URL is unset.
 	Target string
+	// bearer is the access token sent as an Authorization header, or ""
+	// for none. WithBearer sets it; the compose tiers leave it unset.
+	bearer string
 }
 
 var (
@@ -38,7 +41,17 @@ var (
 	// Vector is the tier under test/e2e/vector, against an instance running
 	// the embeddings profile.
 	Vector = Tier{Target: "task test:e2e:vector"}
+	// Kind is the tier under test/e2e/kind, against a kind cluster whose
+	// server has auth enabled. Its tests get a token and call WithBearer.
+	Kind = Tier{Target: "task test:e2e:kind"}
 )
+
+// WithBearer returns a copy of tr whose requests and MCP sessions send token
+// as a bearer token in the Authorization header.
+func (tr Tier) WithBearer(token string) Tier {
+	tr.bearer = token
+	return tr
+}
 
 // EnvURL returns PAPERCUTS_E2E_URL without a trailing slash, or "" when it is
 // unset.
@@ -58,7 +71,8 @@ func (tr Tier) URL(t testing.TB) string {
 }
 
 // Status sends a request with no body to the instance and returns the
-// response's status code.
+// response's status code. With a bearer token it sends the token too, unless
+// header sets Authorization.
 func (tr Tier) Status(t testing.TB, method, path string, header http.Header) int {
 	t.Helper()
 	u := tr.URL(t)
@@ -67,6 +81,9 @@ func (tr Tier) Status(t testing.TB, method, path string, header http.Header) int
 	req, err := http.NewRequestWithContext(ctx, method, u+path, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if tr.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+tr.bearer)
 	}
 	for k, v := range header {
 		req.Header[k] = v
@@ -79,14 +96,38 @@ func (tr Tier) Status(t testing.TB, method, path string, header http.Header) int
 	return resp.StatusCode
 }
 
-// ConnectSession connects an MCP client to the instance at u.
+// ConnectSession connects an MCP client to the instance at u, without
+// credentials.
 func ConnectSession(ctx context.Context, u string) (*mcp.ClientSession, error) {
+	return ConnectSessionBearer(ctx, u, "")
+}
+
+// ConnectSessionBearer connects an MCP client to the instance at u. When
+// bearer is not empty, every request of the session sends it as a bearer
+// token in the Authorization header.
+func ConnectSessionBearer(ctx context.Context, u, bearer string) (*mcp.ClientSession, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "papercuts-e2e", Version: "1"}, nil)
-	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: u + "/mcp"}, nil)
+	transport := &mcp.StreamableClientTransport{Endpoint: u + "/mcp"}
+	if bearer != "" {
+		transport.HTTPClient = &http.Client{Transport: bearerTransport{token: bearer, base: http.DefaultTransport}}
+	}
+	cs, err := client.Connect(ctx, transport, nil)
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s/mcp: %w", u, err)
 	}
 	return cs, nil
+}
+
+// bearerTransport adds a bearer token to every request it sends.
+type bearerTransport struct {
+	token string
+	base  http.RoundTripper
+}
+
+func (b bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer "+b.token)
+	return b.base.RoundTrip(req)
 }
 
 // Client is an MCP session with the instance, bound to one test.
@@ -96,14 +137,15 @@ type Client struct {
 	created []any
 }
 
-// Connect connects to the tier's instance, failing the test when it cannot.
-// The session closes when the test ends.
+// Connect connects to the tier's instance, with its bearer token when it has
+// one, failing the test when it cannot. The session closes when the test
+// ends.
 func (tr Tier) Connect(t *testing.T) *Client {
 	t.Helper()
 	u := tr.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
-	cs, err := ConnectSession(ctx, u)
+	cs, err := ConnectSessionBearer(ctx, u, tr.bearer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +261,8 @@ func (c *Client) resolveCreated() {
 }
 
 // Concurrently runs calls at once against the tier's instance, each in its
-// own MCP session, as concurrent agents would. It connects every session
+// own MCP session (with the tier's bearer token when it has one), as
+// concurrent agents would. It connects every session
 // first, then releases the calls together and waits for all of them, and
 // returns one CallOutcome per call, in order. Each call has the per-call
 // timeout. No call fails the test: the test asserts on the outcomes, and
@@ -233,7 +276,7 @@ func (tr Tier) Concurrently(t *testing.T, calls []Call) []CallOutcome {
 	sessions := make([]*mcp.ClientSession, len(calls))
 	for i := range calls {
 		ctx, cancel := Context()
-		cs, err := ConnectSession(ctx, u)
+		cs, err := ConnectSessionBearer(ctx, u, tr.bearer)
 		cancel()
 		if err != nil {
 			t.Fatalf("concurrent call %d: %v", i, err)
