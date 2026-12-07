@@ -11,8 +11,11 @@ import (
 	"strings"
 	"time"
 
+	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/tgrunnagle/papercuts-mcp/internal/auth"
+	"github.com/tgrunnagle/papercuts-mcp/internal/config"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store/migrations"
 )
 
@@ -31,6 +34,12 @@ type Options struct {
 	Ping func(context.Context) error
 	// Migrations reports the migration state, for /readyz.
 	Migrations func(context.Context) (migrations.State, error)
+	// Auth is the PAPERCUTS_AUTH_* configuration. When Auth.Enabled, /mcp
+	// requires a bearer token and the protected resource metadata is
+	// served.
+	Auth config.Auth
+	// Verifier checks bearer tokens; required when Auth.Enabled.
+	Verifier mcpauth.TokenVerifier
 }
 
 // NewHandler returns the server's mux (docs/design/mvp.md § 8.1):
@@ -46,11 +55,19 @@ type Options struct {
 //   - GET /readyz: 200 when the database answers a ping and the migrations
 //     are current, otherwise 503 with a body naming the cause.
 //
+// With o.Auth.Enabled, /mcp also requires a bearer token, checked after the
+// origin check and before the batch refusal, and GET on the path-inserted
+// protected resource metadata URL (auth.MetadataPath) serves the RFC 9728
+// document without a token. The health endpoints never need one.
+//
 // It adds the request log's and the cancellation's receiving middleware to
 // o.MCP.
 func NewHandler(o Options) (http.Handler, error) {
 	if o.MCP == nil || o.Logger == nil || o.Ping == nil || o.Migrations == nil {
 		return nil, errors.New("httpserver: Options.MCP, Logger, Ping, and Migrations are required")
+	}
+	if o.Auth.Enabled && o.Verifier == nil {
+		return nil, errors.New("httpserver: Options.Verifier is required when Options.Auth.Enabled")
 	}
 	policy, err := newOriginPolicy(o.AllowedOrigins)
 	if err != nil {
@@ -65,10 +82,28 @@ func NewHandler(o Options) (http.Handler, error) {
 		PropagateRequestCancellation: true,
 	})
 
+	mcpChain := refuseBatches(withRequestContext(mcpHandler))
 	mux := http.NewServeMux()
-	mux.Handle("POST /mcp", logMCP(o.Logger, checkOrigin(policy, refuseBatches(withRequestContext(mcpHandler)))))
-	mux.Handle("GET /healthz", logHealth(o.Logger, http.HandlerFunc(healthz)))
-	mux.Handle("GET /readyz", logHealth(o.Logger, readyz(o.Ping, o.Migrations)))
+	if o.Auth.Enabled {
+		mcpChain = requireBearer(o.Auth, o.Verifier, mcpChain)
+		// The metadata path is matched exactly rather than registered as a
+		// pattern, which would read braces in the resource path as
+		// wildcards. Every other path under the prefix, and the bare
+		// prefix, is 404.
+		path := auth.MetadataPath(o.Auth.Resource)
+		metadata := mcpauth.ProtectedResourceMetadataHandler(auth.ResourceMetadata(o.Auth))
+		mux.Handle("GET /.well-known/oauth-protected-resource/", logDebug(o.Logger, "metadata request",
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != path {
+					http.NotFound(w, r)
+					return
+				}
+				metadata.ServeHTTP(w, r)
+			})))
+	}
+	mux.Handle("POST /mcp", logMCP(o.Logger, checkOrigin(policy, mcpChain)))
+	mux.Handle("GET /healthz", logDebug(o.Logger, "health request", http.HandlerFunc(healthz)))
+	mux.Handle("GET /readyz", logDebug(o.Logger, "health request", readyz(o.Ping, o.Migrations)))
 	return mux, nil
 }
 

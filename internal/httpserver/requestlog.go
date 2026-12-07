@@ -25,7 +25,9 @@ import (
 // logged: SDK decode and schema-validation messages can quote the offending
 // value, and this runs before the service redacts anything. Method, tool, and
 // prompt names are client-chosen, even for unknown ones, so they are cut to
-// maxNameLen bytes.
+// maxNameLen bytes. With auth enabled, the line also names the subject of the
+// verified token, cut to maxSubjectLen bytes; a refused request has an error
+// class and no subject. The token itself is never logged.
 
 // requestRecord collects one /mcp request's log fields. The SDK can fill it
 // from its own goroutines, hence the mutex.
@@ -34,6 +36,7 @@ type requestRecord struct {
 	method     string
 	tool       string
 	prompt     string
+	subject    string
 	errClass   string
 	summarized bool
 }
@@ -43,13 +46,19 @@ type recordKey struct{}
 // maxNameLen bounds the method, tool, and prompt names logged.
 const maxNameLen = 64
 
+// maxSubjectLen bounds the subject logged.
+const maxSubjectLen = 256
+
 // boundName cuts s to at most maxNameLen bytes, at a UTF-8 character
 // boundary.
-func boundName(s string) string {
-	if len(s) <= maxNameLen {
+func boundName(s string) string { return bound(s, maxNameLen) }
+
+// bound cuts s to at most n bytes, at a UTF-8 character boundary.
+func bound(s string, n int) string {
+	if len(s) <= n {
 		return s
 	}
-	i := maxNameLen
+	i := n
 	for i > 0 && !utf8.RuneStart(s[i]) {
 		i--
 	}
@@ -69,6 +78,16 @@ func markError(ctx context.Context, class string) {
 		if rec.errClass == "" {
 			rec.errClass = class
 		}
+		rec.mu.Unlock()
+	}
+}
+
+// setSubject records the subject of the verified token of the request ctx
+// belongs to.
+func setSubject(ctx context.Context, subject string) {
+	if rec := recordFrom(ctx); rec != nil {
+		rec.mu.Lock()
+		rec.subject = bound(subject, maxSubjectLen)
 		rec.mu.Unlock()
 	}
 }
@@ -211,6 +230,9 @@ func logMCP(log *slog.Logger, next http.Handler) http.Handler {
 		if rec.prompt != "" {
 			attrs = append(attrs, slog.String("prompt", rec.prompt))
 		}
+		if rec.subject != "" {
+			attrs = append(attrs, slog.String("subject", rec.subject))
+		}
 		attrs = append(attrs, slog.Int("status", sw.code()), slog.Duration("duration", time.Since(start)))
 		class := rec.errClass
 		if class == "" {
@@ -224,14 +246,15 @@ func logMCP(log *slog.Logger, next http.Handler) http.Handler {
 	})
 }
 
-// logHealth writes a debug line per health request; the Docker HEALTHCHECK
-// polls /healthz continuously, so these never log at info.
-func logHealth(log *slog.Logger, next http.Handler) http.Handler {
+// logDebug writes a debug line msg per request, for the health and metadata
+// endpoints; the Docker HEALTHCHECK polls /healthz continuously, so these
+// never log at info.
+func logDebug(log *slog.Logger, msg string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w}
 		next.ServeHTTP(sw, r)
-		log.LogAttrs(r.Context(), slog.LevelDebug, "health request",
+		log.LogAttrs(r.Context(), slog.LevelDebug, msg,
 			slog.String("path", r.URL.Path), slog.Int("status", sw.code()), slog.Duration("duration", time.Since(start)))
 	})
 }

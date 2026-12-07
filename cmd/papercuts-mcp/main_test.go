@@ -137,6 +137,19 @@ func TestCommandScopes(t *testing.T) {
 			t.Errorf("%s: config error on EMBEDDING_DIMENSIONS = %v, want %v (stderr %q)", args, got, wantConfigErr, stderr)
 		}
 	}
+	// Only serve validates the auth variables.
+	kv = validEnv()
+	kv["PAPERCUTS_AUTH_ENABLED"] = "true"
+	kv["PAPERCUTS_AUTH_ISSUER"] = "ftp://idp.example"
+	for args, wantConfigErr := range map[string]bool{
+		"migrate status": false, "migrate down": false, "reindex": false,
+		"migrate up": false, "reembed": false, "version": false, "serve": true,
+	} {
+		_, _, stderr := runWith(strings.Fields(args), kv)
+		if got := strings.Contains(stderr, "PAPERCUTS_AUTH_ISSUER"); got != wantConfigErr {
+			t.Errorf("%s: config error on PAPERCUTS_AUTH_ISSUER = %v, want %v (stderr %q)", args, got, wantConfigErr, stderr)
+		}
+	}
 	// version needs no database URL; TestHealthcheckNeedsOnlyHTTPAddr covers
 	// healthcheck.
 	for _, args := range []string{"version"} {

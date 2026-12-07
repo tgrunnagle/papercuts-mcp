@@ -5,7 +5,8 @@
 #   scripts/ci-smoke.sh
 #
 # It copies deploy/.env.example to deploy/.env, checks the resolved compose
-# config (password handling, published ports, publish host, pins), then runs
+# config (password handling, published ports, publish host, pins, the auth
+# variables' passthrough), then runs
 # the stack with COMPOSE_PROFILES= and EMBEDDING_ENABLED=false, waits for
 # /readyz on 127.0.0.1:8080, sends one MCP tools/list, and stops the server to
 # check its exit code. It always removes the stack, volumes included, and
@@ -132,6 +133,28 @@ else
 	fail "PAPERCUTS_DATABASE_URL is '$url' and PGPASSWORD is '$pgpassword'"
 fi
 
+# --- #60 AC5.2: the auth variables pass through only when set ----------------
+auth_vars='["PAPERCUTS_AUTH_AUDIENCE","PAPERCUTS_AUTH_ENABLED","PAPERCUTS_AUTH_ISSUER","PAPERCUTS_AUTH_RESOURCE","PAPERCUTS_AUTH_SCOPES"]'
+cfg_auth=$(PAPERCUTS_AUTH_ENABLED=true PAPERCUTS_AUTH_ISSUER=https://idp.example/realms/x \
+	PAPERCUTS_AUTH_RESOURCE=https://papercuts.example/mcp PAPERCUTS_AUTH_AUDIENCE=api://papercuts \
+	PAPERCUTS_AUTH_SCOPES='papercuts read' compose --profile '*' config --format json)
+want_auth='{"PAPERCUTS_AUTH_AUDIENCE":"api://papercuts","PAPERCUTS_AUTH_ENABLED":"true","PAPERCUTS_AUTH_ISSUER":"https://idp.example/realms/x","PAPERCUTS_AUTH_RESOURCE":"https://papercuts.example/mcp","PAPERCUTS_AUTH_SCOPES":"papercuts read"}'
+got_auth=$(jqr -cS --argjson vars "$auth_vars" '.services.papercuts.environment | with_entries(select(.key as $k | $vars | index($k)))' <<<"$cfg_auth")
+if [ "$got_auth" = "$want_auth" ]; then
+	pass "the auth variables set in the shell reach the papercuts service"
+else
+	fail "the papercuts service's auth variables are $got_auth, want $want_auth"
+fi
+# A bare key whose variable is unset resolves to null, which compose leaves
+# out of the container's environment; any string, the empty one included,
+# would reach the server.
+got_auth=$(jqr -c --argjson vars "$auth_vars" '[.services.papercuts.environment | to_entries[] | select(.value != null and (.key as $k | $vars | index($k))) | .key]' <<<"$cfg_default")
+if [ "$got_auth" = '[]' ]; then
+	pass "with the auth variables unset, none reaches the papercuts service, not even as an empty string"
+else
+	fail "with the auth variables unset, the papercuts service has $got_auth"
+fi
+
 # --- AC5.1, AC6.1: the stack without Ollama, with the special password -------
 ollama_before=$(docker image ls -q ollama/ollama | tr -d '\r')
 printf "\$ COMPOSE_PROFILES= EMBEDDING_ENABLED=false POSTGRES_PASSWORD='%s' docker compose -f %s up -d --build\n" "$password" "$compose_file"
@@ -154,6 +177,18 @@ if [ "$services" = "papercuts postgres" ]; then
 else
 	fail "the stack has containers '$services', want 'papercuts postgres'"
 fi
+# --- #60 AC5.2: the running server got no auth variable ----------------------
+# Compose passes an unset bare key as an entry without '=', which Docker
+# leaves out of the process environment. (The server would also have refused
+# PAPERCUTS_AUTH_ENABLED set to the empty string, and not reached /readyz.)
+container=$(compose ps -q papercuts | tr -d '\r')
+auth_env=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" | tr -d '\r' | grep '^PAPERCUTS_AUTH_[A-Z_]*=' || true)
+if [ -z "$auth_env" ]; then
+	pass "the papercuts container's environment sets no PAPERCUTS_AUTH_* variable"
+else
+	fail "the papercuts container's environment sets: $auth_env"
+fi
+
 # --- AC6.3: no Ollama image or model was pulled ------------------------------
 if [ -n "$ollama_before" ]; then
 	printf 'skip: an ollama/ollama image was present before the run, so the no-pull check is not meaningful here\n'

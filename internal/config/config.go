@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,11 @@ const (
 	EnvDedupVectorThreshold      = "DEDUP_VECTOR_THRESHOLD"
 	EnvDedupTrigramThreshold     = "DEDUP_TRIGRAM_THRESHOLD"
 	EnvDedupRegressionWindowDays = "DEDUP_REGRESSION_WINDOW_DAYS"
+	EnvAuthEnabled               = "PAPERCUTS_AUTH_ENABLED"
+	EnvAuthIssuer                = "PAPERCUTS_AUTH_ISSUER"
+	EnvAuthResource              = "PAPERCUTS_AUTH_RESOURCE"
+	EnvAuthAudience              = "PAPERCUTS_AUTH_AUDIENCE"
+	EnvAuthScopes                = "PAPERCUTS_AUTH_SCOPES"
 )
 
 // MaxEmbeddingDimensions is the largest vector pgvector's HNSW index supports
@@ -56,6 +62,9 @@ type Scope struct {
 	Database bool
 	// Embedding validates the EMBEDDING_* variables and fills Config.Embedding.
 	Embedding bool
+	// Auth validates the PAPERCUTS_AUTH_* variables and fills Config.Auth.
+	// Only serve sets it.
+	Auth bool
 }
 
 // Scopes used by the subcommands.
@@ -66,8 +75,10 @@ var (
 	// ScopeDatabase is for commands that talk to the database but not the
 	// embedder: migrate down, migrate status, reindex.
 	ScopeDatabase = Scope{Database: true}
-	// ScopeFull is for serve, migrate up, and reembed.
+	// ScopeFull is for migrate up and reembed.
 	ScopeFull = Scope{Database: true, Embedding: true}
+	// ScopeServe is for serve: ScopeFull plus the auth variables.
+	ScopeServe = Scope{Database: true, Embedding: true, Auth: true}
 )
 
 // Config is the typed form of the environment. Its String, GoString, and
@@ -90,6 +101,24 @@ type Config struct {
 	DedupVectorThreshold      float64
 	DedupTrigramThreshold     float64
 	DedupRegressionWindowDays int
+
+	// Auth is zero unless the scope includes Auth.
+	Auth Auth
+}
+
+// Auth holds the PAPERCUTS_AUTH_* variables. When Enabled is false the other
+// fields are zero.
+type Auth struct {
+	Enabled bool
+	// Issuer is the authorization server's issuer identifier, the iss claim.
+	Issuer string
+	// Resource is this server's canonical MCP endpoint URL.
+	Resource string
+	// Audience is the value a token's aud claim must contain; it defaults to
+	// Resource.
+	Audience string
+	// Scopes are required on every request; empty when none are.
+	Scopes []string
 }
 
 // Embedding holds the EMBEDDING_* variables.
@@ -171,6 +200,9 @@ func Load(lookup func(string) (string, bool), scope Scope) (*Config, error) {
 	c.DedupTrigramThreshold = p.unitInterval(EnvDedupTrigramThreshold, 0.6)
 	c.DedupRegressionWindowDays = p.minInt(EnvDedupRegressionWindowDays, 90, 1)
 	c.Redact = p.boolean(EnvRedact, true)
+	if scope.Auth {
+		c.Auth = p.auth()
+	}
 	if len(p.errs) > 0 {
 		return nil, p.errs
 	}
@@ -306,6 +338,102 @@ func (p *parser) httpURL(name, def string) *url.URL {
 		p.fail(name, "must be an http:// or https:// URL with a host, got %q", redactURL(u))
 	}
 	return nil
+}
+
+// auth parses the PAPERCUTS_AUTH_* variables. With auth disabled only
+// PAPERCUTS_AUTH_ENABLED is read.
+func (p *parser) auth() Auth {
+	if !p.boolean(EnvAuthEnabled, false) {
+		return Auth{}
+	}
+	a := Auth{
+		Enabled:  true,
+		Issuer:   p.authURL(EnvAuthIssuer, false),
+		Resource: p.authURL(EnvAuthResource, true),
+	}
+	a.Audience = a.Resource
+	if v, ok := p.lookup(EnvAuthAudience); ok {
+		if v == "" {
+			p.fail(EnvAuthAudience, "must not be empty; unset it to use %s", EnvAuthResource)
+		}
+		a.Audience = v
+	}
+	a.Scopes = p.scopes(EnvAuthScopes)
+	return a
+}
+
+// authURL reads a required issuer or resource URL: https, or http with a
+// loopback host, with a host and no userinfo, query, or fragment. needPath
+// also requires a path other than "/".
+func (p *parser) authURL(name string, needPath bool) string {
+	v, ok := p.lookup(name)
+	if !ok || v == "" {
+		p.fail(name, "is required when %s=true", EnvAuthEnabled)
+		return ""
+	}
+	const want = "must be an https:// URL, or an http:// URL with a loopback host"
+	// A userinfo can hold a password, so that reason does not quote the value.
+	if strings.Contains(v, "@") {
+		p.fail(name, "must not contain userinfo ('@')")
+		return ""
+	}
+	u, err := url.Parse(v)
+	switch {
+	case err != nil:
+		p.fail(name, "%s, got %q, which does not parse", want, v)
+	case u.Opaque != "" || u.Host == "" || u.Hostname() == "":
+		p.fail(name, "%s with a host, got %q", want, v)
+	case u.Scheme != "https" && (u.Scheme != "http" || !IsLoopbackHost(u.Hostname())):
+		p.fail(name, "%s, got %q", want, v)
+	case u.RawQuery != "" || u.ForceQuery:
+		p.fail(name, "must not have a query, got %q", v)
+	case strings.Contains(v, "#"):
+		p.fail(name, "must not have a fragment, got %q", v)
+	case needPath && (u.Path == "" || u.Path == "/"):
+		p.fail(name, "must have a path, such as https://papercuts.example/mcp, got %q", v)
+	default:
+		return v
+	}
+	return ""
+}
+
+// IsLoopbackHost reports whether h, a host without its port, is "localhost"
+// (in any case) or a loopback IP literal. It is the one loopback rule for
+// binds and for the auth URLs.
+func IsLoopbackHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(h)
+	return err == nil && a.Unmap().IsLoopback()
+}
+
+// scopes reads a space- or comma-separated list of OAuth scope names (RFC 6749
+// § 3.3), dropping empty entries and repeats.
+func (p *parser) scopes(name string) []string {
+	v := p.str(name, "")
+	var out []string
+	for _, s := range strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == ',' }) {
+		if !validScopeToken(s) {
+			p.fail(name, "entry %q: a scope name is printable ASCII without spaces, '\"', or '\\'", s)
+			continue
+		}
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// validScopeToken accepts RFC 6749's scope-token: %x21 / %x23-5B / %x5D-7E.
+func validScopeToken(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 func (p *parser) dimensions() int {

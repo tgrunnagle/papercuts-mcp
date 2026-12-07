@@ -19,11 +19,12 @@ metadata that can be. The server stores everything in Postgres with pgvector and
 full-text, trigram, and semantic vector matching. Embeddings come from any OpenAI-compatible
 embeddings API, by default a local Ollama.
 
-> **Local use only.** v1 has no authentication: anyone who can reach the port can read and write
-> every papercut. It is meant to run on your own machine. The compose stack publishes the server's
-> port on the loopback address `127.0.0.1` only, by default, and nothing else in the stack is
-> published. Keep it that way unless you understand the trade-off (see
-> [Publishing on another address](#publishing-on-another-address)).
+> **Local use only, unless you turn on authentication.** Authentication is off by default, and
+> then anyone who can reach the port can read and write every papercut, so the server is meant to
+> run on your own machine. The compose stack publishes the server's port on the loopback address
+> `127.0.0.1` only, by default, and nothing else in the stack is published. Keep it that way unless
+> you understand the trade-off (see [Publishing on another address](#publishing-on-another-address)),
+> or set up [Authentication](#authentication) and a TLS-terminating proxy in front of the server.
 
 The design, with every decision behind it, is in [`docs/design/mvp.md`](docs/design/mvp.md).
 
@@ -325,6 +326,11 @@ table through from `deploy/.env` (or the shell) when it is set there. The image 
 | `DEDUP_TRIGRAM_THRESHOLD` | `0.6` | Title similarity at which a new report is an outright duplicate, in (0, 1]. |
 | `DEDUP_REGRESSION_WINDOW_DAYS` | `90` | How many days back fixed papercuts are checked for regressions. |
 | `PAPERCUTS_REDACT` | `true` | Redact likely secrets on every write. A safety net, not a guarantee. |
+| `PAPERCUTS_AUTH_ENABLED` | `false` | `true` makes `POST /mcp` require a bearer token; see [Authentication](#authentication). With `false`, the other `PAPERCUTS_AUTH_*` variables are ignored. |
+| `PAPERCUTS_AUTH_ISSUER` | unset | Required with auth. The authorization server's issuer identifier, exactly as its tokens' `iss` claim has it: an `https://` URL, or `http://` with a loopback host, with no query, fragment, or user info. |
+| `PAPERCUTS_AUTH_RESOURCE` | unset | Required with auth. The exact URL clients put in their MCP config, such as `https://papercuts.example/mcp`; the same URL rule, with a path. |
+| `PAPERCUTS_AUTH_AUDIENCE` | the resource | The value a token's `aud` claim must contain, for issuers that cannot put a URL there. Never a client ID. |
+| `PAPERCUTS_AUTH_SCOPES` | empty | Space- or comma-separated scope names; a token must carry every one. |
 
 **Where papercut text goes.** The embedder receives the text of every papercut (title,
 description, and current workaround) and every search query, after redaction. With the default
@@ -339,8 +345,9 @@ Ollama setup it never leaves your machine. With a hosted `EMBEDDING_BASE_URL`, s
 The server's port is published on `PAPERCUTS_PUBLISH_HOST`, `127.0.0.1` by default. To publish it
 on another address, set `PAPERCUTS_PUBLISH_HOST` in `deploy/.env` to that IP address (an IP literal:
 compose rejects `localhost` in a port mapping), for example `0.0.0.0` for every interface. The
-server then logs a warning at startup that it is reachable from other hosts without
-authentication.
+server then logs a warning at startup: without authentication, that it is reachable from other
+hosts; with [authentication](#authentication), that bearer tokens cross plain HTTP unless a
+TLS-terminating proxy fronts it.
 
 Do **not** add a `ports` entry in a compose override file instead. Compose appends override ports
 to the ones already mapped rather than replacing them, so the server would be published on an
@@ -369,6 +376,71 @@ model is pinned by tag. Changing the model is deliberate:
   `reembed --dims N` refuses to run while a server is running, and `N` must equal
   `EMBEDDING_DIMENSIONS`. It changes the column and re-embeds every papercut before it exits.
 
+## Authentication
+
+With `PAPERCUTS_AUTH_ENABLED=true` the server is an OAuth 2.1 resource server, as the
+[MCP authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
+describes. `POST /mcp` accepts only a JWT access token from your authorization server (the
+**issuer**), issued for this server, in an `Authorization: Bearer` header. `/healthz` and
+`/readyz` never need one. The server does not issue tokens or register clients: those are the
+issuer's job, and any issuer that publishes OAuth or OpenID Connect discovery metadata and signs
+JWT access tokens with an asymmetric key works (Keycloak, Dex, Auth0, Okta, Entra ID, and others).
+
+```sh
+# deploy/.env
+PAPERCUTS_AUTH_ENABLED=true
+PAPERCUTS_AUTH_ISSUER=https://idp.example/realms/papercuts
+PAPERCUTS_AUTH_RESOURCE=https://papercuts.example/mcp
+# Optional: require a scope the issuer grants for this server.
+PAPERCUTS_AUTH_SCOPES=papercuts
+```
+
+**How a client finds the issuer.** A request without a token gets `401` with a
+`WWW-Authenticate: Bearer resource_metadata="…"` header naming the server's protected resource
+metadata (RFC 9728), at `/.well-known/oauth-protected-resource` followed by the resource's path,
+for the example above `https://papercuts.example/.well-known/oauth-protected-resource/mcp`. It
+names the issuer, and the client signs the user in there and comes back with a token. In Claude
+Code, add the server by its resource URL and run `/mcp` to sign in:
+
+```sh
+claude mcp add --transport http papercuts https://papercuts.example/mcp
+```
+
+Other clients that implement the MCP authorization specification work the same way. Register the
+client with your issuer as it requires (some issuers accept dynamic client registration; others
+need a client ID configured in the client).
+
+**What the server checks.** The token must be signed with RS, PS, ES, or EdDSA by a key in the
+issuer's JWKS; its `iss` must equal `PAPERCUTS_AUTH_ISSUER`; its `aud` must contain the audience
+(`PAPERCUTS_AUTH_AUDIENCE`, by default the resource; one trailing `/` does not matter); `exp`
+must be present and in the future, and `nbf`, when present, passed, each with 60 seconds of
+leeway; `sub` must be present; and every scope in `PAPERCUTS_AUTH_SCOPES` must appear in its
+`scope` or `scp` claim. A token that fails gets `401` with `error="invalid_token"`, and a missing
+scope gets `403` with `error="insufficient_scope"`. When the server cannot fetch the issuer's
+keys, the request gets `503`, so the client keeps its token and retries. The request log names the
+token's subject on each request, and never the token.
+
+- **The resource must match exactly.** Set `PAPERCUTS_AUTH_RESOURCE` to the exact URL clients put
+  in their MCP config, scheme, host, port, and path, with no trailing `/`. Clients compare the
+  metadata's `resource` with that URL byte for byte and refuse the server when they differ.
+- **The audience is never a client ID.** Override `PAPERCUTS_AUTH_AUDIENCE` only for an issuer
+  that cannot put the resource URL in `aud`, such as Entra ID's `api://` identifiers. An OpenID
+  Connect ID token from the same issuer carries the client ID as its `aud`, so an audience set to
+  a client ID would let ID tokens through. The server refuses tokens that look like ID tokens (a
+  `nonce`, `at_hash`, or `c_hash` claim, or a `typ` other than `at+jwt` or `JWT`), but that check
+  cannot catch every one.
+- **The issuer must be reachable at its own name.** The server fetches the issuer's metadata from
+  `PAPERCUTS_AUTH_ISSUER` at startup, and exits if it cannot within 10 seconds or the metadata
+  names another issuer. An issuer reached at one URL but stamping another in its tokens is not
+  supported. An issuer outage at startup leaves the server stopped until it is started again.
+- **Put TLS in front of it.** The server speaks plain HTTP, and a bearer token crosses plain HTTP
+  in cleartext. Publish it beyond loopback only behind a reverse proxy that terminates TLS, and
+  set `PAPERCUTS_AUTH_RESOURCE` to the proxy's `https://` URL. Until then the server logs a
+  warning at startup on a non-loopback bind.
+
+Any valid token can read and write every papercut: there are no per-user permissions, and
+papercuts do not record who reported them.
+
 ## Run without compose
 
 The image runs on its own against any Postgres 17 with pgvector 0.8 or later that the container can
@@ -393,9 +465,11 @@ Start the server once Postgres accepts connections (a few seconds after its firs
 server exits if it cannot connect. To use embeddings, point `EMBEDDING_BASE_URL` at a reachable
 embedder instead of disabling them.
 
-> **Warning:** never publish the port as `-p 8080:8080`. That publishes the unauthenticated server
-> on every interface of the host, and Docker's port publishing bypasses host firewalls such as ufw,
-> so anyone on your network can read and write your papercuts.
+> **Warning:** with authentication off (the default), never publish the port as `-p 8080:8080`.
+> That publishes the unauthenticated server on every interface of the host, and Docker's port
+> publishing bypasses host firewalls such as ufw, so anyone on your network can read and write your
+> papercuts. With [authentication](#authentication) on, publish it only behind a TLS-terminating
+> proxy.
 
 The image's `HEALTHCHECK` runs `papercuts-mcp healthcheck`, which sends `GET /healthz` to the
 server inside the container, so `docker ps` shows the container's health.

@@ -1,6 +1,6 @@
 # papercuts-mcp — Design (v1 / MVP)
 
-Status: v1 implemented (#10 and its sub-issues; packaging and docs in #26) · Last updated: 2026-12-04
+Status: v1 implemented (#10 and its sub-issues; packaging and docs in #26; optional OAuth resource server in #60) · Last updated: 2026-12-07
 
 ## 1. Summary
 
@@ -18,8 +18,10 @@ An agent uses the retrieved papercuts in one of two ways, depending on why the s
 
 v1 is a single Go binary that serves MCP over **streamable HTTP only**. It stores data in **Postgres
 (with pgvector)**, gets embeddings from any **OpenAI-compatible embeddings API** (Ollama by
-default), ships as a **Docker** image with a docker-compose stack, and has **no auth**: it is meant
-for local deployment.
+default), and ships as a **Docker** image with a docker-compose stack. It is meant for local
+deployment: **auth is optional and off by default**. With `PAPERCUTS_AUTH_ENABLED=true` it is an
+OAuth 2.1 resource server that accepts only JWT access tokens from one configured issuer (§8.1,
+§9), which, behind a TLS-terminating proxy, allows a non-localhost deployment.
 
 ### 1.1 Goals (v1)
 
@@ -45,7 +47,9 @@ for local deployment.
 
 ### 1.2 Non-goals (v1)
 
-- Authentication, authorization, multi-tenancy (v2).
+- Per-principal authorization and multi-tenancy (v2). Authentication is optional and off by
+  default; any valid token can read and write everything (§8.1).
+- Being an authorization server: issuing tokens or registering clients is the issuer's job.
 - stdio or SSE transports.
 - Editing or deleting reports and addendums, and merging duplicates (v2).
 - A UI of any kind.
@@ -66,7 +70,7 @@ for local deployment.
 | D7 | **Soft-block duplicate check on report** | If a new report closely matches an active papercut, or a recently fixed one (a possible regression), the server **does not create it**. It returns the candidates, and the agent either records an occurrence or retries with `confirm_new: true`. In practice agents don't go back and clean up duplicates after creating them, so the check happens before creation. |
 | D8 | **One OpenAI-compatible `/v1/embeddings` client** | Works with Ollama (the compose default, fully local), OpenAI, vLLM, LM Studio, and others. If the embedder is unavailable, search falls back to full-text plus trigram. |
 | D9 | **Skills authored once as embedded markdown** | Each skill is served as a static `skill://<name>/SKILL.md` resource with frontmatter, laid out as the MCP Skills extension (SEP-2640) maps skills to resources, and as an MCP prompt, where arguments are templated in. v1 does not declare the extension or serve `skills/list` and `skills/get`: no released go-sdk supports it natively and Claude Code 2.1.337 does not call it (§8.4, Outcome C). It is added, without changing content or URIs, once a client uses it. The server's `instructions` point agents to both. |
-| D10 | **Integer IDs** | Short IDs (`42`) cost agents fewer tokens and are harder to mistype than UUIDs. Exposing them is fine while there is no auth or multi-tenancy (revisit in v2). |
+| D10 | **Integer IDs** | Short IDs (`42`) cost agents fewer tokens and are harder to mistype than UUIDs. Exposing them is fine while there is no multi-tenancy (revisit in v2). Optional auth without multi-tenancy does not change this: every principal with a valid token may read and write every papercut. |
 | D11 | **`simple` full-text configuration** | Papercut text is mostly commands, flags, and paths, which English stemming mangles. Trigram and vector search cover fuzzy and semantic matching. |
 
 ---
@@ -75,7 +79,8 @@ for local deployment.
 
 ```mermaid
 flowchart LR
-  A[Agent / MCP client] -- streamable HTTP POST /mcp --> H[HTTP server<br/>origin check, logging]
+  A[Agent / MCP client] -- streamable HTTP POST /mcp --> H[HTTP server<br/>origin check, bearer check, logging]
+  H -. metadata, JWKS, when auth is on .-> I[OAuth issuer]
   H --> M[MCP server<br/>tools · prompts · resources]
   M --> S[papercuts service<br/>validation, dedup, state rules]
   S --> Q[search<br/>FTS · trigram · vector · RRF]
@@ -102,7 +107,10 @@ internal/papercuts/       domain types, validation, service (business rules), du
 internal/redact/          secret redaction (§4.4); depends on nothing else in the module
 internal/mcpserver/       tool/prompt/resource registration + handlers
 internal/skills/          embedded skill markdown + templating
-internal/httpserver/      mux, /mcp, /healthz, /readyz, origin middleware, shutdown
+internal/httpserver/      mux, /mcp, /healthz, /readyz, protected resource metadata, origin and bearer
+                          middleware, shutdown
+internal/auth/            OAuth resource server: issuer discovery, JWT verifier and JWKS cache, protected
+                          resource metadata (RFC 9728); depends only on internal/config in the module
 test/e2e/                 e2e tests against a deployed instance over HTTP (build tag `e2e`; run by `task test:e2e`)
 test/e2e/harness/         the e2e tiers' shared client: tool calls, run tags, cleanup
 test/e2e/vector/          the e2e vector tier (build tag `e2e_vector`; run by `task test:e2e:vector`),
@@ -120,7 +128,9 @@ CLAUDE.md                 imports AGENTS.md for Claude Code
 
 ### 3.2 Process and binary
 
-- `papercuts-mcp serve` (default). Runs pending migrations unless `PAPERCUTS_AUTO_MIGRATE=false`,
+- `papercuts-mcp serve` (default). With auth enabled, first discovers the authorization server's
+  metadata (§9) and exits 1 naming the issuer when it cannot. Runs pending migrations unless
+  `PAPERCUTS_AUTO_MIGRATE=false`,
   checks that the embedding config matches the DB, starts the backfill worker, and serves HTTP.
   Migrations run through goose's Postgres session locker (an advisory lock), so two processes
   starting together don't run them concurrently. `serve` exits 1 before any later startup step
@@ -149,10 +159,12 @@ CLAUDE.md                 imports AGENTS.md for Claude Code
   (including `healthcheck`, because Docker reserves `HEALTHCHECK` status 2); 2 on a usage error
   (unknown subcommand, argument, or flag).
 - **Configuration scope.** Each subcommand validates only the variables it needs: `version` and
-  `healthcheck` validate every variable except `PAPERCUTS_DATABASE_URL` and `EMBEDDING_*`, so a
-  malformed `PAPERCUTS_LOG_LEVEL`, for example, still fails them; `migrate down`,
-  `migrate status`, and `reindex` skip only the `EMBEDDING_*` variables (§6.4); `serve`,
-  `migrate up`, and `reembed` validate all of them. A configuration error prints one line per
+  `healthcheck` validate every variable except `PAPERCUTS_DATABASE_URL`, `EMBEDDING_*`, and
+  `PAPERCUTS_AUTH_*`, so a malformed `PAPERCUTS_LOG_LEVEL`, for example, still fails them;
+  `migrate down`, `migrate status`, and `reindex` also skip the `EMBEDDING_*` variables (§6.4);
+  `migrate up` and `reembed` skip only the `PAPERCUTS_AUTH_*` variables; `serve` validates all of
+  them. In `internal/config` this is `Scope`: `Database`, `Embedding`, and `Auth`, which only
+  `serve` sets. A configuration error prints one line per
   invalid variable on stderr and exits 1.
 - Graceful shutdown on SIGINT/SIGTERM: stop accepting connections, drain in-flight requests
   (15 s timeout), stop the worker, close the pool. A second signal during shutdown kills the
@@ -1014,6 +1026,43 @@ by the opt-in calibration test against a real model (§11).
   for `https`, 80 for `http`), because browsers omit a default port. `*` is accepted only as the
   whole port, and then matches any port or none; no other wildcard form exists. `Origin: null` is
   refused.
+- **Authorization (optional, off by default).** With `PAPERCUTS_AUTH_ENABLED=true` the server is an
+  OAuth 2.1 resource server, as the MCP authorization specification (2025-11-25) requires of an HTTP
+  server (`internal/auth`):
+  - **Middleware order** on `POST /mcp`: request log, origin check, bearer check, batch refusal,
+    then the SDK. A refused request is still logged, and a foreign origin gets its 403 before its
+    token is examined. The bearer check is the SDK's `auth.RequireBearerToken` with a thin wrapper
+    that records the request log's error class for every refusal and turns an unreachable JWKS
+    into 503 (the SDK answers 500 for any verifier error other than an invalid token, and never
+    calls the request log).
+  - **Responses.** No token: 401 with `WWW-Authenticate: Bearer resource_metadata="<url>"`. An
+    invalid token: the same, plus `error="invalid_token"`. A missing scope: 403 with
+    `error="insufficient_scope"` and `scope="<configured scopes>"` (a `scope` parameter rides on
+    the 401s too when scopes are configured). The JWKS cannot be fetched: 503, so the client does
+    not discard a token that may be valid. Bodies are fixed strings: never the token, a claim value,
+    or a JWKS fetch error.
+  - **Token rules.** A compact JWS signed with RS256/384/512, PS256/384/512, ES256/384/512, or
+    EdDSA by a key in the issuer's JWKS (`none` and HMAC are refused at parse); `iss` equal to the
+    issuer; `aud` present and containing the audience, compared as `oauthex.MatchesResource`
+    compares (one trailing `/` is insignificant); `exp` present and in the future and `nbf`, when
+    present, passed, each with 60 s of leeway (the SDK middleware checks `exp` again, with
+    `ClockSkew` 60 s); a non-empty `sub`; no `nonce`, `at_hash`, or `c_hash`, and a `typ` header,
+    when present, of `at+jwt` or `JWT` (case-insensitive, optional `application/` prefix), so OIDC
+    ID tokens are refused; and every configured scope in `scope` (space-separated) or `scp` (an
+    array, or a space-separated string as Entra sends it).
+  - **JWKS cache.** The keys are fetched on the first verification, not at startup. A token whose
+    `kid` is not cached refreshes the JWKS at most once per minute; an unknown `kid` within that
+    minute is an invalid token, with no fetch, unless the last fetch failed, when the request gets
+    503. A token without a `kid` is tried against every cached key.
+  - **Protected resource metadata** (RFC 9728): `GET /.well-known/oauth-protected-resource<resource
+    path>` (for `https://h.example/papercuts/mcp`, `/.well-known/oauth-protected-resource/papercuts/mcp`)
+    serves `resource` (exactly `PAPERCUTS_AUTH_RESOURCE`), `authorization_servers: [<issuer>]`,
+    `scopes_supported` when scopes are configured, `bearer_methods_supported: ["header"]`, and
+    `resource_name: "papercuts-mcp"`, without a token. The go-sdk client requires the document's
+    `resource` to equal, byte for byte, the resource its URL was built from, and builds the root
+    `/.well-known/oauth-protected-resource` from the bare origin, so only the path-inserted URL is
+    served; the root and every other path under the prefix are 404. It is mounted only with auth
+    enabled. `/healthz` and `/readyz` never need a token.
 - `GET /healthz` (process alive) and `GET /readyz` (DB ping succeeds and migrations are current).
   Migrations are **current** when no embedded migration is pending and the database is not ahead
   of the binary (it has no applied version the binary does not embed). The migration runner's
@@ -1025,10 +1074,13 @@ by the opt-in calibration test against a real model (§11).
   request failed. Tool and prompt arguments are **not** logged, and the request body is never
   re-read: the SDK's request-summary hook and a receiving middleware supply the fields. `error` is
   a class, never a message (for example `invalid_arguments`, `invalid_params`, `parse_error`,
-  `tool_error`, `forbidden_origin`, `batch_not_supported`), because SDK schema-validation and
-  JSON-decode messages can quote the offending value and this logging runs before the service
-  redacts anything. `method`, `tool`, and `prompt` are client-chosen even when unknown, so each is
-  cut to 64 bytes.
+  `tool_error`, `forbidden_origin`, `batch_not_supported`, and with auth `unauthorized` (no
+  token), `invalid_token`, `insufficient_scope`, and `auth_unavailable` (the 503)), because SDK
+  schema-validation and JSON-decode messages can quote the offending value and this logging runs
+  before the service redacts anything. `method`, `tool`, and `prompt` are client-chosen even when
+  unknown, so each is cut to 64 bytes. With auth, a request whose token was verified also logs
+  `subject`, the token's `sub` cut to 256 bytes; a refused request logs its class and no subject.
+  The token itself is never logged.
   `/healthz` and `/readyz` requests log at debug only, because the Docker `HEALTHCHECK` polls
   `/healthz` continuously.
 
@@ -1318,7 +1370,7 @@ non-zero with a clear message if any are invalid.
 
 | Variable | Default | Notes |
 |----------|---------|-------|
-| `PAPERCUTS_HTTP_ADDR` | `127.0.0.1:8080` | Loopback by default, because there is no auth. The Docker image sets `0.0.0.0:8080`. `serve` logs a warning when bound to a non-loopback address, unless `PAPERCUTS_PUBLISH_HOST` is a loopback address. |
+| `PAPERCUTS_HTTP_ADDR` | `127.0.0.1:8080` | Loopback by default, because auth is off by default, and with auth the server still speaks plain HTTP. The Docker image sets `0.0.0.0:8080`. `serve` logs a warning when bound to a non-loopback address, unless `PAPERCUTS_PUBLISH_HOST` is a loopback address. |
 | `PAPERCUTS_PUBLISH_HOST` | unset | The host address the container's port is published on. docker-compose uses this one value for both its port mapping and the container's environment (§10), so in the default stack the two can't disagree. Compose appends `ports` from override files instead of replacing them, so an override that adds a mapping publishes an address the warning doesn't know about; the README says to change `PAPERCUTS_PUBLISH_HOST` instead. When it is a loopback address, the non-loopback warning becomes an info line saying the server relies on loopback publishing; when it is anything else, or unset (a bare `docker run`), the warning stays. |
 | `PAPERCUTS_DATABASE_URL` | — (required) | libpq / pgx URL. pgx also honors the libpq variables (`PGPASSWORD`, …), so the password can be kept out of the URL. |
 | `PAPERCUTS_AUTO_MIGRATE` | `true` | |
@@ -1337,6 +1389,11 @@ non-zero with a clear message if any are invalid.
 | `DEDUP_VECTOR_THRESHOLD` / `DEDUP_TRIGRAM_THRESHOLD` | `0.85` / `0.6` | Thresholds for an outright match. The two-of-three floors are fixed (§7.4). |
 | `DEDUP_REGRESSION_WINDOW_DAYS` | `90` | Integer number of days. How far back fixed papercuts are checked for regressions (§7.4). |
 | `PAPERCUTS_REDACT` | `true` | Secret redaction on write (§4.4). |
+| `PAPERCUTS_AUTH_ENABLED` | `false` | Makes `/mcp` require a bearer token (§8.1). |
+| `PAPERCUTS_AUTH_ISSUER` | unset | Required when enabled. The authorization server's issuer identifier, its tokens' `iss`. |
+| `PAPERCUTS_AUTH_RESOURCE` | unset | Required when enabled. This server's canonical MCP endpoint URL, the `resource` in the protected resource metadata; the exact URL clients configure, with no trailing `/`. |
+| `PAPERCUTS_AUTH_AUDIENCE` | the resource | The value a token's `aud` must contain. For issuers that cannot put a URL in `aud`, such as Entra's `api://` identifiers. Never a client ID: an OIDC ID token from the same issuer carries that as its `aud`. |
+| `PAPERCUTS_AUTH_SCOPES` | empty | Scope names every request's token must carry. |
 
 **Validation rules** (enforced by `internal/config`; every violation is reported, not only the first):
 
@@ -1366,9 +1423,32 @@ non-zero with a clear message if any are invalid.
 - `SEARCH_TRIGRAM_THRESHOLD`, `DEDUP_VECTOR_THRESHOLD`, and `DEDUP_TRIGRAM_THRESHOLD` are numbers in
   (0, 1]. `DEDUP_REGRESSION_WINDOW_DAYS` is an integer of at least 1.
 - `EMBEDDING_API_KEY` and the two prefixes accept any string. The API key is never printed.
+- `PAPERCUTS_AUTH_ENABLED` is a boolean. Only `serve` reads the auth variables (`Scope.Auth`), and
+  with auth disabled it reads only `PAPERCUTS_AUTH_ENABLED`, so a malformed issuer is not an
+  error then. `PAPERCUTS_AUTH_ISSUER` and `PAPERCUTS_AUTH_RESOURCE` are an `https` URL, or `http`
+  with a loopback host (a loopback IP literal or `localhost`), with a host and no userinfo, query,
+  or fragment; the resource's path is not empty or `/`. `PAPERCUTS_AUTH_AUDIENCE`, when set, is
+  any non-empty string. `PAPERCUTS_AUTH_SCOPES` is space- or comma-separated RFC 6749 scope
+  tokens; repeats are dropped. `Config.String` and `LogValue` show every auth setting, since none
+  is secret.
+- **Issuer discovery.** With auth enabled, `serve` fetches the issuer's metadata before anything
+  else at startup, with a 10 s budget, in the MCP authorization spec's order: for an issuer with a
+  path such as `https://idp.example/realms/x`,
+  `https://idp.example/.well-known/oauth-authorization-server/realms/x` (RFC 8414 § 3.1), then
+  `https://idp.example/.well-known/openid-configuration/realms/x`, then
+  `https://idp.example/realms/x/.well-known/openid-configuration`; without a path,
+  `/.well-known/oauth-authorization-server` then `/.well-known/openid-configuration`. A URL that
+  does not answer 200 with a JSON document moves on to the next. The document's `issuer` must
+  equal the configured value, and its `jwks_uri` follows the issuer's URL rule. When discovery
+  fails, `serve` exits 1 naming the issuer before it listens. The issuer must be reachable at the
+  URL that appears in its tokens' `iss`; a split-horizon issuer is not supported.
 - **Loopback binds.** A bind counts as loopback only when its host is a loopback IP literal
   (`127.0.0.0/8`, `::1`) or `localhost`. An empty host, `0.0.0.0`, `[::]`, any other address, and
   any other hostname are non-loopback. `serve` logs the warning (or the info line) once at startup.
+  With auth enabled the warning stays, with a message naming a TLS-terminating proxy as the
+  requirement: a bearer token crosses plain HTTP in cleartext (RFC 6750 § 5.3), and the server
+  does not terminate TLS. The loopback-publishing info line still replaces it when
+  `PAPERCUTS_PUBLISH_HOST` is loopback.
 
 ---
 
@@ -1417,23 +1497,27 @@ non-zero with a clear message if any are invalid.
     or `#` needs no URL encoding. Depends on postgres (healthy) and on ollama-pull (completed,
     `required: false`, so the stack starts without the profile). Port published as
     `"${PAPERCUTS_PUBLISH_HOST:-127.0.0.1}:${PAPERCUTS_HOST_PORT:-8080}:8080"` (loopback by default,
-    since there is no auth; `PAPERCUTS_HOST_PORT=0` lets Docker pick a free port, which the deploy
+    since auth is off by default; `PAPERCUTS_HOST_PORT=0` lets Docker pick a free port, which the deploy
     targets use), and the same `PAPERCUTS_PUBLISH_HOST` value is passed into the container, so changing
     the published address brings the warning back. The README's override guidance says to change
     `PAPERCUTS_PUBLISH_HOST` rather than add a `ports` entry, which compose would append (§9).
     `EMBEDDING_ENABLED` defaults to `true` and `EMBEDDING_MODEL` to the pulled tag; every other §9
-    variable except `PAPERCUTS_HTTP_ADDR` passes through from `deploy/.env` or the shell when set
-    there. `stop_grace_period: 20s`, because the server drains for up to 15 s and Docker's default
+    variable except `PAPERCUTS_HTTP_ADDR`, the five `PAPERCUTS_AUTH_*` variables included, passes
+    through from `deploy/.env` or the shell when set there, in the bare-key form, so an unset
+    variable stays unset in the container. `stop_grace_period: 20s`, because the server drains for up to 15 s and Docker's default
     grace is 10 s.
   - `deploy/.env.example` sets `COMPOSE_PROFILES=embeddings`, so `up` includes Ollama by default;
-    `COMPOSE_PROFILES=` in the shell overrides it. The deploy targets clear it.
+    `COMPOSE_PROFILES=` in the shell overrides it. The deploy targets clear it. It lists the
+    `PAPERCUTS_AUTH_*` variables commented out; the deploy targets unset them, so every instance
+    runs with auth off.
 - **Pinned versions.** Images are pinned by version or digest, and the model by tag, because a new
   Ollama or model build can change vectors and make stored embeddings incomparable without any
   error. Dependabot (or Renovate) proposes updates for images, Go modules, and Actions; a model
   change is a deliberate `reembed`.
 - **Running the image without compose.** The README documents only
-  `docker run -p 127.0.0.1:8080:8080 …`, and warns that `-p 8080:8080` publishes the
-  unauthenticated server on every host interface, bypassing host firewalls such as ufw.
+  `docker run -p 127.0.0.1:8080:8080 …`, and warns that, with auth off, `-p 8080:8080` publishes
+  the unauthenticated server on every host interface, bypassing host firewalls such as ufw; with
+  auth on, it says to publish only behind a TLS-terminating proxy.
 - **Client setup (documented in the README):**
   `claude mcp add --transport http papercuts http://localhost:8080/mcp`, plus the generic
   `{"type": "http", "url": "http://localhost:8080/mcp"}` JSON config snippet.
@@ -1772,9 +1856,10 @@ worker runs inside `serve`.
 ## 13. Future phases: requirements only
 
 ### v2
-- **Authentication and authorization.** Implement the MCP authorization spec (OAuth 2.1 resource
-  server) and/or static API keys for simpler deployments. Track per-principal reporter identity.
-  Allow safe non-localhost deployment.
+- **Authentication and authorization.** The OAuth 2.1 resource server shipped in v1 (#60, §8.1).
+  Still to come: static API keys for simpler deployments, opaque tokens through introspection
+  (RFC 7662), per-principal or per-tool authorization, and per-principal reporter identity (the
+  token's subject recorded on papercuts and addendums, a schema change).
 - **Multi-tenancy.** Workspaces/projects with isolated papercuts. Possibly non-enumerable public
   IDs.
 - **Duplicate management.** Merge papercuts (moving occurrences and addendums), and find duplicates
@@ -1829,6 +1914,9 @@ worker runs inside `serve`.
 | Keep a history of state changes when metadata is editable? | Yes, as server-written `state_change` addendums (§4.2, §4.5). | Without it, reactivating a papercut erases how it was fixed, and v2's `regressed` stage would have no data. Other metadata edits stay history-free until v2. |
 | Serve skills through the Skills extension (SEP-2640) in v1? | No: prompts and plain `skill://` resources only (§8.4, Outcome C). | go-sdk v1.9.0 has no native support. Custom `skills/list` and `skills/get` handlers work, but Claude Code 2.1.337 never calls them. |
 | What can `duplicate_of` point to? | Any other papercut that isn't itself a duplicate, active or not (§4.5). | A late-found duplicate of a fixed or `wont_fix` papercut can still be linked. Cycles can't form; chains are followed to the root. |
+| How are JWT access tokens verified? | `github.com/go-jose/go-jose/v4` parses and checks signatures; discovery and the JWKS cache are hand-written in `internal/auth` (§8.1). | Every acceptance rule (algorithm list, leeway, the ID-token guard, the once-a-minute refresh, 503 on an unreachable JWKS) is the package's own, so no library default has to be found and switched off. |
+| What audience must a token carry? | The resource URL by default; `PAPERCUTS_AUTH_AUDIENCE` overrides it, never with a client ID. Tokens that look like OIDC ID tokens are refused (§8.1). | The resource URL is what RFC 8707 resource indicators put in `aud`, and an ID token never carries it. An override is needed for issuers such as Entra; set to a client ID it would admit ID tokens, which the heuristic guard (`nonce`, `at_hash`, `c_hash`, `typ`) catches only in part. |
+| Discover the issuer at startup or on first use? | At startup, with a 10 s budget; `serve` exits 1 when it fails (§9). | A misconfigured issuer shows at once rather than as 401s later. The cost, accepted, is that an issuer outage at boot leaves the server down until it is started again, since the `papercuts` service has no restart policy. |
 
 ---
 

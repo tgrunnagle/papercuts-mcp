@@ -74,6 +74,23 @@ func (c Config) attrs() []slog.Attr {
 		slog.Float64("dedup_vector_threshold", c.DedupVectorThreshold),
 		slog.Float64("dedup_trigram_threshold", c.DedupTrigramThreshold),
 		slog.Int("dedup_regression_window_days", c.DedupRegressionWindowDays),
+		{Key: "auth", Value: c.Auth.LogValue()},
+	}
+}
+
+// String lists every auth setting; none is secret.
+func (a Auth) String() string { return listAttrs(a.attrs()) }
+
+// LogValue logs the auth settings as a group.
+func (a Auth) LogValue() slog.Value { return slog.GroupValue(a.attrs()...) }
+
+func (a Auth) attrs() []slog.Attr {
+	return []slog.Attr{
+		slog.Bool("enabled", a.Enabled),
+		slog.String("issuer", a.Issuer),
+		slog.String("resource", a.Resource),
+		slog.String("audience", a.Audience),
+		slog.String("scopes", strings.Join(a.Scopes, " ")),
 	}
 }
 
