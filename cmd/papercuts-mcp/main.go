@@ -120,7 +120,7 @@ func serve(args []string, lookup env, stderr io.Writer) int {
 	if code, ok := parseFlags(newFlagSet("serve", stderr), args, 0); !ok {
 		return code
 	}
-	cfg, log, ok := setup(config.ScopeFull, lookup, stderr)
+	cfg, log, ok := setup(config.ScopeServe, lookup, stderr)
 	if !ok {
 		return exitError
 	}
