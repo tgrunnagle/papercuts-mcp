@@ -50,8 +50,11 @@ func TestServeAuthDiscoveryFails(t *testing.T) {
 
 	for name, issuer := range map[string]string{"500": failing.URL, "hangs": hanging.URL, "mismatched issuer": mismatched.URL} {
 		t.Run(name, func(t *testing.T) {
+			// The environment starts the test database, which must not count
+			// against the discovery budget.
+			env := authServeEnv(t, issuer)
 			start := time.Now()
-			code, stderr, listened := serveUntilListen(t, authServeEnv(t, issuer))
+			code, stderr, listened := serveUntilListen(t, env)
 			if code != exitError || listened {
 				t.Errorf("exit %d, listened %v; want exit 1 before listening (stderr %q)", code, listened, stderr)
 			}
