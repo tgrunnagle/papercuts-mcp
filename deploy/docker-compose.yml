@@ -120,9 +120,18 @@ services:
       DEDUP_TRIGRAM_THRESHOLD:
       DEDUP_REGRESSION_WINDOW_DAYS:
       PAPERCUTS_REDACT:
-    # Loopback by default, because the server has no auth. To publish
-    # elsewhere change PAPERCUTS_PUBLISH_HOST rather than adding a ports
-    # entry in an override, which compose would append. PAPERCUTS_HOST_PORT=0
+      # Bearer token authentication, off by default (README.md,
+      # "Authentication").
+      PAPERCUTS_AUTH_ENABLED:
+      PAPERCUTS_AUTH_ISSUER:
+      PAPERCUTS_AUTH_RESOURCE:
+      PAPERCUTS_AUTH_AUDIENCE:
+      PAPERCUTS_AUTH_SCOPES:
+    # Loopback by default, because auth is off by default, and with auth the
+    # server still speaks plain HTTP: anything else belongs behind a
+    # TLS-terminating proxy. To publish elsewhere change
+    # PAPERCUTS_PUBLISH_HOST rather than adding a ports entry in an override,
+    # which compose would append. PAPERCUTS_HOST_PORT=0
     # lets Docker pick a free port (the deploy targets do this).
     ports:
       - "${PAPERCUTS_PUBLISH_HOST:-127.0.0.1}:${PAPERCUTS_HOST_PORT:-8080}:8080"

@@ -100,8 +100,9 @@ require_docker() {
 
 # Every server variable the compose file passes through from deploy/.env or
 # the shell, plus the ones it builds the database URL and the model from.
-# set_instance_env unsets them, so the server's defaults apply in an instance.
-# PAPERCUTS_LOG_LEVEL and PAPERCUTS_LOG_FORMAT pass through on purpose.
+# set_instance_env unsets them, so the server's defaults apply in an instance,
+# auth off included. PAPERCUTS_LOG_LEVEL and PAPERCUTS_LOG_FORMAT pass through
+# on purpose.
 readonly instance_unset_vars=(
 	PAPERCUTS_AUTO_MIGRATE PAPERCUTS_ALLOWED_ORIGINS
 	EMBEDDING_MODEL EMBEDDING_BASE_URL EMBEDDING_DIMENSIONS
@@ -109,6 +110,8 @@ readonly instance_unset_vars=(
 	EMBEDDING_QUERY_PREFIX EMBEDDING_TIMEOUT EMBEDDING_BACKFILL_INTERVAL
 	SEARCH_TRIGRAM_THRESHOLD DEDUP_VECTOR_THRESHOLD DEDUP_TRIGRAM_THRESHOLD
 	DEDUP_REGRESSION_WINDOW_DAYS PAPERCUTS_REDACT
+	PAPERCUTS_AUTH_ENABLED PAPERCUTS_AUTH_ISSUER PAPERCUTS_AUTH_RESOURCE
+	PAPERCUTS_AUTH_AUDIENCE PAPERCUTS_AUTH_SCOPES
 	POSTGRES_USER POSTGRES_DB
 )
 
@@ -116,8 +119,8 @@ readonly instance_unset_vars=(
 # settings, and compose() never reads deploy/.env, so the user's stack settings
 # (the embeddings profile, dedup thresholds, a hosted embedder, ...) reach an
 # instance from neither deploy/.env nor the caller's shell, and a value in the
-# shell cannot widen the publish address: the server has no auth, and on Linux
-# a 0.0.0.0 publish bypasses host firewalls. PAPERCUTS_HOST_PORT=0 makes Docker
+# shell cannot widen the publish address: an instance runs with auth off, and
+# on Linux a 0.0.0.0 publish bypasses host firewalls. PAPERCUTS_HOST_PORT=0 makes Docker
 # assign a free port (an empty value would fall back to 8080). The password is
 # a fixed local-only one: the database is reachable only from the instance's
 # own network. COMPOSE_PROFILES is cleared in case the caller's shell sets it,

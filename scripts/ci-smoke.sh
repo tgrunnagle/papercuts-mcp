@@ -5,7 +5,8 @@
 #   scripts/ci-smoke.sh
 #
 # It copies deploy/.env.example to deploy/.env, checks the resolved compose
-# config (password handling, published ports, publish host, pins), then runs
+# config (password handling, published ports, publish host, pins, the auth
+# variables' passthrough), then runs
 # the stack with COMPOSE_PROFILES= and EMBEDDING_ENABLED=false, waits for
 # /readyz on 127.0.0.1:8080, sends one MCP tools/list, and stops the server to
 # check its exit code. It always removes the stack, volumes included, and
@@ -130,6 +131,25 @@ if [[ $url != *"$password"* && $url != *p@ss* && $pgpassword == "$password" ]]; 
 	pass "PAPERCUTS_DATABASE_URL ($url) has no password; PGPASSWORD carries it"
 else
 	fail "PAPERCUTS_DATABASE_URL is '$url' and PGPASSWORD is '$pgpassword'"
+fi
+
+# --- #60 AC5.2: the auth variables pass through only when set ----------------
+auth_vars='["PAPERCUTS_AUTH_AUDIENCE","PAPERCUTS_AUTH_ENABLED","PAPERCUTS_AUTH_ISSUER","PAPERCUTS_AUTH_RESOURCE","PAPERCUTS_AUTH_SCOPES"]'
+cfg_auth=$(PAPERCUTS_AUTH_ENABLED=true PAPERCUTS_AUTH_ISSUER=https://idp.example/realms/x \
+	PAPERCUTS_AUTH_RESOURCE=https://papercuts.example/mcp PAPERCUTS_AUTH_AUDIENCE=api://papercuts \
+	PAPERCUTS_AUTH_SCOPES='papercuts read' compose --profile '*' config --format json)
+want_auth='{"PAPERCUTS_AUTH_AUDIENCE":"api://papercuts","PAPERCUTS_AUTH_ENABLED":"true","PAPERCUTS_AUTH_ISSUER":"https://idp.example/realms/x","PAPERCUTS_AUTH_RESOURCE":"https://papercuts.example/mcp","PAPERCUTS_AUTH_SCOPES":"papercuts read"}'
+got_auth=$(jqr -cS --argjson vars "$auth_vars" '.services.papercuts.environment | with_entries(select(.key as $k | $vars | index($k)))' <<<"$cfg_auth")
+if [ "$got_auth" = "$want_auth" ]; then
+	pass "the auth variables set in the shell reach the papercuts service"
+else
+	fail "the papercuts service's auth variables are $got_auth, want $want_auth"
+fi
+got_auth=$(jqr -c --argjson vars "$auth_vars" '[.services.papercuts.environment | keys[] | select(. as $k | $vars | index($k))]' <<<"$cfg_default")
+if [ "$got_auth" = '[]' ]; then
+	pass "with the auth variables unset, none appears in the papercuts service"
+else
+	fail "with the auth variables unset, the papercuts service has $got_auth"
 fi
 
 # --- AC5.1, AC6.1: the stack without Ollama, with the special password -------
