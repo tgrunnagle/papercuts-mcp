@@ -56,11 +56,11 @@ the stack needs to start without Ollama. Run every command below from the reposi
 4. Check that the server is ready:
 
    ```sh
-   curl http://localhost:8080/readyz
+   curl http://127.0.0.1:8080/readyz
    ```
 
    It prints `ready` once the database is reachable and migrated. `GET /healthz` says only that the
-   process is alive. The MCP endpoint is `http://localhost:8080/mcp`.
+   process is alive. The MCP endpoint is `http://127.0.0.1:8080/mcp`.
 
 Other everyday commands:
 
@@ -120,10 +120,14 @@ background worker embeds every papercut it skipped.
 
 ## Connect a client
 
+The URLs below are for the [Quickstart](#quickstart) stack, on port 8080. A server started from a
+checkout of this repository with `task deploy:fixed` is at `http://127.0.0.1:28080/mcp` instead (or
+the port its `PORT=` set); `AGENTS.md` describes the deploy targets.
+
 **Claude Code:**
 
 ```sh
-claude mcp add --transport http papercuts http://localhost:8080/mcp
+claude mcp add --transport http papercuts http://127.0.0.1:8080/mcp
 ```
 
 To give everyone who works in a repository the server, check it in there instead: `claude mcp add
@@ -132,7 +136,7 @@ To give everyone who works in a repository the server, check it in there instead
 ```json
 {
   "mcpServers": {
-    "papercuts": {"type": "http", "url": "http://localhost:8080/mcp"}
+    "papercuts": {"type": "http", "url": "http://127.0.0.1:8080/mcp"}
   }
 }
 ```
@@ -144,15 +148,11 @@ also add this to the repository's `.claude/settings.json`:
 {"enabledMcpjsonServers": ["papercuts"]}
 ```
 
-A server started from a checkout of this repository with `task deploy:fixed` is at
-`http://127.0.0.1:28080/mcp` instead (or the port its `PORT=` set); `AGENTS.md` describes the
-deploy targets.
-
 **Any other client** that supports streamable HTTP takes this server entry, under whatever key the
 client uses for its MCP servers (for example `"mcpServers": {"papercuts": …}`):
 
 ```json
-{"type": "http", "url": "http://localhost:8080/mcp"}
+{"type": "http", "url": "http://127.0.0.1:8080/mcp"}
 ```
 
 The client then offers:
@@ -386,7 +386,7 @@ docker run -d --name papercuts-mcp --network papercuts -p 127.0.0.1:8080:8080 \
   -e PAPERCUTS_DATABASE_URL='postgres://papercuts@papercuts-db:5432/papercuts?sslmode=disable' \
   -e PGPASSWORD=change-me -e EMBEDDING_ENABLED=false \
   papercuts-mcp
-curl http://localhost:8080/readyz
+curl http://127.0.0.1:8080/readyz
 ```
 
 Start the server once Postgres accepts connections (a few seconds after its first start); the
