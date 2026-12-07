@@ -114,12 +114,13 @@ var (
 	discoveryTimeout = 10 * time.Second
 )
 
-// serve runs the server. Startup and shutdown are plain ordered calls: with
-// auth enabled, discover the authorization server; open the pool, migrate, take the serve lock, check the embedding dimension, mark
-// rows from another model stale, start the backfill worker, listen, serve
-// until a signal or until the serve lock is lost; then drain, stop the
-// worker, close the pool, and release the serve lock. New steps are added to
-// these sequences as plain calls; there is no hook registry.
+// serve runs the server. Startup and shutdown are plain ordered calls:
+// discover the authorization server (with auth enabled), open the pool,
+// migrate, take the serve lock, check the embedding dimension, mark rows from
+// another model stale, start the backfill worker, listen, serve until a
+// signal or until the serve lock is lost; then drain, stop the worker, close
+// the pool, and release the serve lock. New steps are added to these
+// sequences as plain calls; there is no hook registry.
 func serve(args []string, lookup env, stderr io.Writer) int {
 	if code, ok := parseFlags(newFlagSet("serve", stderr), args, 0); !ok {
 		return code

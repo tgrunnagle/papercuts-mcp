@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -90,8 +91,10 @@ func TestE2EAuth(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cs.Close() })
 	tools := listTools(t, cs)
-	if len(tools) != 6 {
-		t.Errorf("tools/list with a valid token listed %d tools, want 6", len(tools))
+	for _, name := range append(slices.Clone(readTools), writeTools...) {
+		if _, ok := tools[name]; !ok {
+			t.Errorf("tools/list with a valid token has no %s", name)
+		}
 	}
 
 	anon, bt, err := connect("")

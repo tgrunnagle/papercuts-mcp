@@ -429,3 +429,47 @@ func TestRedirectRule(t *testing.T) {
 		t.Errorf("discovery redirected to plain HTTP: %v, want it to find no metadata", err)
 	}
 }
+
+// TestVerifierKeyFiltering: the JWKS's symmetric, private, and encryption
+// keys are never used, a key published for another alg does not verify a
+// token, and a JWKS that is not JSON makes the keys unavailable.
+func TestVerifierKeyFiltering(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	priv := iss.NewKey(t, "priv", false)
+	enc := iss.NewKey(t, "enc", false)
+	rs512 := iss.NewKey(t, "rs512", false)
+	iss.PublishJWK(jose.JSONWebKey{Key: []byte("0123456789abcdef0123456789abcdef"), KeyID: "oct", Algorithm: "HS256", Use: "sig"})
+	iss.PublishJWK(jose.JSONWebKey{Key: priv.Private, KeyID: "priv", Algorithm: "RS256", Use: "sig"})
+	iss.PublishJWK(jose.JSONWebKey{Key: enc.Public, KeyID: "enc", Algorithm: "RS256", Use: "enc"})
+	iss.PublishJWK(jose.JSONWebKey{Key: rs512.Public, KeyID: "rs512", Algorithm: "RS512", Use: "sig"})
+	v := newVerifier(t, iss, nil)
+	claims := iss.Claims("u")
+	// The default key's signature under the oct key's kid.
+	octKid := *iss.Default
+	octKid.ID = "oct"
+
+	cases := map[string]struct {
+		token, reason string
+	}{
+		"symmetric key":       {octKid.Sign(t, claims, nil), "signing key not in the issuer's JWKS"},
+		"private key":         {priv.Sign(t, claims, nil), "signing key not in the issuer's JWKS"},
+		"encryption key":      {enc.Sign(t, claims, nil), "signing key not in the issuer's JWKS"},
+		"key for another alg": {rs512.Sign(t, claims, nil), "signature does not verify"},
+	}
+	for name, tc := range cases {
+		_, err := v.Verify(context.Background(), tc.token, nil)
+		if !errors.Is(err, mcpauth.ErrInvalidToken) || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%s: %v; want invalid with %q", name, err, tc.reason)
+		}
+	}
+	if _, err := v.Verify(context.Background(), iss.Token(t, "u"), nil); err != nil {
+		t.Errorf("the published signature key next to the skipped ones: %v", err)
+	}
+
+	bad := authtest.NewIssuer(t)
+	bad.SetJWKSBody("<html>not a key set</html>")
+	vb := newVerifier(t, bad, nil)
+	if _, err := vb.Verify(context.Background(), bad.Token(t, "u"), nil); !errors.Is(err, auth.ErrUnavailable) {
+		t.Errorf("JWKS body that is not JSON: %v, want ErrUnavailable", err)
+	}
+}

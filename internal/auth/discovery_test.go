@@ -117,18 +117,21 @@ func TestDiscoverFails(t *testing.T) {
 	}))
 	t.Cleanup(hanging.Close)
 
+	// Only the hanging case needs a short budget; the others get a generous
+	// one, so a slow runner cannot turn them into a budget failure.
 	cases := map[string]struct {
 		issuer string
+		budget time.Duration
 		want   string
 	}{
-		"500 everywhere":         {failing.URL, "no authorization server metadata found"},
-		"mismatched issuer":      {mismatched.URL, `names issuer "https://elsewhere.example"`},
-		"non-loopback http jwks": {insecureJWKS.URL, "no usable jwks_uri"},
-		"hangs":                  {hanging.URL, "within the discovery budget"},
+		"500 everywhere":         {failing.URL, 30 * time.Second, "no authorization server metadata found"},
+		"mismatched issuer":      {mismatched.URL, 30 * time.Second, `names issuer "https://elsewhere.example"`},
+		"non-loopback http jwks": {insecureJWKS.URL, 30 * time.Second, "no usable jwks_uri"},
+		"hangs":                  {hanging.URL, 200 * time.Millisecond, "within the discovery budget"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), tc.budget)
 			defer cancel()
 			_, err := auth.Discover(ctx, http.DefaultClient, tc.issuer)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {

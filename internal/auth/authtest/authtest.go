@@ -41,6 +41,8 @@ type Issuer struct {
 
 	mu         sync.Mutex
 	published  []*Key
+	raw        []jose.JSONWebKey
+	body       string
 	jwksStatus int
 	jwksHook   func()
 	fetches    atomic.Int64
@@ -85,13 +87,35 @@ func (i *Issuer) serveJWKS(w http.ResponseWriter, _ *http.Request) {
 	for _, k := range i.published {
 		set.Keys = append(set.Keys, jose.JSONWebKey{Key: k.Public, KeyID: k.ID, Algorithm: string(k.Alg), Use: "sig"})
 	}
+	set.Keys = append(set.Keys, i.raw...)
+	body := i.body
 	i.mu.Unlock()
 	if status != http.StatusOK {
 		http.Error(w, "jwks unavailable", status)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if body != "" {
+		_, _ = w.Write([]byte(body))
+		return
+	}
 	_ = json.NewEncoder(w).Encode(set)
+}
+
+// PublishJWK adds k to the JWKS exactly as given: a private, symmetric, or
+// encryption key is published as such.
+func (i *Issuer) PublishJWK(k jose.JSONWebKey) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.raw = append(i.raw, k)
+}
+
+// SetJWKSBody makes /jwks answer body instead of the key set; "" restores
+// the key set.
+func (i *Issuer) SetJWKSBody(body string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.body = body
 }
 
 // NewKey makes an RS256 key with kid id, published in the JWKS when publish
