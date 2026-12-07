@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/tgrunnagle/papercuts-mcp/internal/config"
 )
 
 // maxDocumentSize bounds a metadata document or JWKS read from the issuer.
@@ -132,7 +134,7 @@ func checkURL(s string) error {
 		return fmt.Errorf("%q is not an absolute URL", s)
 	case u.Scheme == "https":
 		return nil
-	case u.Scheme == "http" && isLoopback(u.Hostname()):
+	case u.Scheme == "http" && config.IsLoopbackHost(u.Hostname()):
 		return nil
 	}
 	return fmt.Errorf("%q is not https, or http with a loopback host", s)

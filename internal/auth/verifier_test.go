@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -86,9 +87,11 @@ func with(claims map[string]any, k string, v any) map[string]any {
 // TestVerifierRejects covers AC3.2: each token is refused as invalid_token.
 func TestVerifierRejects(t *testing.T) {
 	iss := authtest.NewIssuer(t)
-	v := newVerifier(t, iss, nil)
 	good := iss.Claims("user-42")
 	now := time.Now()
+	// The verifier's clock stays at now, so the key generation below does
+	// not move the exp and nbf cases across their leeway.
+	v := newVerifier(t, iss, func() time.Time { return now })
 	stranger := iss.NewKey(t, "k1", false) // the published kid, another key
 	unpublished := iss.NewKey(t, "k-unpublished", false)
 	pubDER, err := x509.MarshalPKIXPublicKey(iss.Default.Public)
@@ -338,5 +341,91 @@ func TestVerifierCachedKeyDuringFetch(t *testing.T) {
 	close(release)
 	if err := <-done; !errors.Is(err, mcpauth.ErrInvalidToken) {
 		t.Errorf("unknown kid after the fetch: %v, want invalid", err)
+	}
+}
+
+// TestVerifierWaiterCancels: a request waiting for a JWKS fetch in flight
+// returns once its own context ends, without waiting for the fetch.
+func TestVerifierWaiterCancels(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	v := newVerifier(t, iss, nil)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	iss.OnJWKS(func() {
+		once.Do(func() { close(entered) })
+		<-release
+	})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	token := iss.Token(t, "u")
+	go func() { _, _ = v.Verify(context.Background(), token, nil) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no JWKS fetch started")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := v.Verify(ctx, token, nil)
+		done <- err
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, auth.ErrUnavailable) {
+			t.Errorf("cancelled waiter: %v, want ErrUnavailable", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("a cancelled request kept waiting for the JWKS fetch in flight")
+	}
+	releaseOnce.Do(func() { close(release) })
+	// Once the fetch ends, the key is cached for the next request.
+	if _, err := v.Verify(context.Background(), token, nil); err != nil {
+		t.Errorf("after the fetch: %v", err)
+	}
+}
+
+// TestRedirectRule: the default client follows a redirect to a loopback or
+// https URL, and refuses one to plain HTTP on another host, for discovery
+// and for the JWKS.
+func TestRedirectRule(t *testing.T) {
+	const insecure = "http://keys.example.invalid/jwks"
+	iss := authtest.NewIssuer(t)
+	var issuer string
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/oauth-authorization-server":
+			// A loopback redirect is followed.
+			http.Redirect(w, r, issuer+"/meta", http.StatusFound)
+		case "/meta":
+			_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "jwks_uri": issuer + "/jwks"})
+		case "/jwks":
+			http.Redirect(w, r, insecure, http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(front.Close)
+	issuer = front.URL
+	cfg := iss.Config()
+	cfg.Issuer = issuer
+	v, err := auth.New(context.Background(), cfg, auth.Options{})
+	if err != nil {
+		t.Fatalf("discovery through a loopback redirect: %v", err)
+	}
+	claims := iss.Claims("u")
+	claims["iss"] = issuer
+	if _, err := v.Verify(context.Background(), iss.Sign(t, claims), nil); !errors.Is(err, auth.ErrUnavailable) {
+		t.Errorf("JWKS redirected to plain HTTP: %v, want ErrUnavailable", err)
+	}
+
+	redirecting := httptest.NewServer(http.RedirectHandler(insecure, http.StatusFound))
+	t.Cleanup(redirecting.Close)
+	cfg.Issuer = redirecting.URL
+	if _, err := auth.New(context.Background(), cfg, auth.Options{}); err == nil ||
+		!strings.Contains(err.Error(), "no authorization server metadata found") {
+		t.Errorf("discovery redirected to plain HTTP: %v, want it to find no metadata", err)
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -69,24 +68,22 @@ type Verifier struct {
 	now      func() time.Time
 	log      *slog.Logger
 
-	// fetchMu serializes JWKS fetches: a request that needs keys the cache
-	// lacks waits for a fetch in flight instead of starting another. A
-	// request the cache can answer never takes it.
-	fetchMu sync.Mutex
 	// mu guards the cache below. It is never held across a fetch.
 	mu        sync.RWMutex
 	keys      []jose.JSONWebKey
 	attempted bool      // a fetch has been tried
 	lastFetch time.Time // when the last fetch was tried
 	lastErr   error     // the last fetch's error, nil when it succeeded
+	// fetching is closed when the fetch in flight ends; nil when none is.
+	// A request that needs keys the cache lacks waits on it, or on its own
+	// context, instead of starting another fetch.
+	fetching chan struct{}
 }
 
 // New discovers cfg.Issuer's metadata (see Discover) within ctx and returns a
 // verifier for cfg. The JWKS is fetched on the first verification.
 func New(ctx context.Context, cfg config.Auth, o Options) (*Verifier, error) {
-	if o.Client == nil {
-		o.Client = &http.Client{Timeout: fetchTimeout}
-	}
+	o = o.withDefaults()
 	md, err := Discover(ctx, o.Client, cfg.Issuer)
 	if err != nil {
 		return nil, err
@@ -97,12 +94,7 @@ func New(ctx context.Context, cfg config.Auth, o Options) (*Verifier, error) {
 // NewWithMetadata returns a verifier for cfg that fetches keys from md's
 // jwks_uri, without discovery.
 func NewWithMetadata(cfg config.Auth, md *ServerMetadata, o Options) *Verifier {
-	if o.Client == nil {
-		o.Client = &http.Client{Timeout: fetchTimeout}
-	}
-	if o.Now == nil {
-		o.Now = time.Now
-	}
+	o = o.withDefaults()
 	return &Verifier{
 		issuer:   cfg.Issuer,
 		audience: cfg.Audience,
@@ -110,6 +102,35 @@ func NewWithMetadata(cfg config.Auth, md *ServerMetadata, o Options) *Verifier {
 		client:   o.Client,
 		now:      o.Now,
 		log:      o.Logger,
+	}
+}
+
+// withDefaults fills in the zero fields of o.
+func (o Options) withDefaults() Options {
+	if o.Client == nil {
+		o.Client = newClient()
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return o
+}
+
+// newClient is the default client for the metadata and the JWKS. It follows
+// a redirect only to a URL that passes the issuer's own rule (https, or http
+// with a loopback host), so a redirect cannot move a fetch to plain HTTP.
+func newClient() *http.Client {
+	return &http.Client{
+		Timeout: fetchTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if err := checkURL(req.URL.String()); err != nil {
+				return fmt.Errorf("refusing redirect: %w", err)
+			}
+			return nil
+		},
 	}
 }
 
@@ -286,42 +307,50 @@ func tokenScopes(c map[string]json.RawMessage) ([]string, bool) {
 
 // keysFor returns the cached keys that may have signed a token with kid: the
 // key with that kid, or every key when kid is empty. When there is none, it
-// refreshes the JWKS, at most once per RefreshInterval. A kid still unknown
-// afterwards is an invalid token, unless the last fetch failed, when the
-// verifier cannot tell and returns ErrUnavailable.
+// refreshes the JWKS, at most once per RefreshInterval, or waits for the
+// fetch already in flight; a request whose context ends while it waits
+// returns ErrUnavailable. A kid still unknown afterwards is an invalid
+// token, unless the last fetch failed, when the verifier cannot tell and
+// returns ErrUnavailable.
 func (v *Verifier) keysFor(ctx context.Context, kid string) ([]jose.JSONWebKey, error) {
-	if ks, _, _ := v.cached(kid); len(ks) > 0 {
-		return ks, nil
-	}
-	v.fetchMu.Lock()
-	defer v.fetchMu.Unlock()
-	// A fetch that finished while this request waited may have brought the
-	// key, or used up this interval's fetch.
-	ks, due, _ := v.cached(kid)
-	if len(ks) > 0 {
-		return ks, nil
-	}
-	if due {
-		v.refresh(ctx)
-	}
-	ks, _, lastErr := v.cached(kid)
-	if len(ks) > 0 {
-		return ks, nil
-	}
-	if lastErr != nil {
-		return nil, ErrUnavailable
-	}
-	return nil, invalid("signing key not in the issuer's JWKS")
-}
-
-// cached returns the cached keys for kid, whether a fetch is due (none has
-// been tried, or the last is at least RefreshInterval old), and the last
-// fetch's error.
-func (v *Verifier) cached(kid string) (keys []jose.JSONWebKey, due bool, lastErr error) {
 	v.mu.RLock()
-	defer v.mu.RUnlock()
-	due = !v.attempted || v.now().Sub(v.lastFetch) >= RefreshInterval
-	return match(v.keys, kid), due, v.lastErr
+	ks := match(v.keys, kid)
+	v.mu.RUnlock()
+	if len(ks) > 0 {
+		return ks, nil
+	}
+	for {
+		v.mu.Lock()
+		// A fetch that ended while this request waited may have brought the
+		// key, or used up this interval's fetch.
+		if ks := match(v.keys, kid); len(ks) > 0 {
+			v.mu.Unlock()
+			return ks, nil
+		}
+		if wait := v.fetching; wait != nil {
+			v.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, ErrUnavailable
+			}
+		}
+		if v.attempted && v.now().Sub(v.lastFetch) < RefreshInterval {
+			lastErr := v.lastErr
+			v.mu.Unlock()
+			if lastErr != nil {
+				return nil, ErrUnavailable
+			}
+			return nil, invalid("signing key not in the issuer's JWKS")
+		}
+		done := make(chan struct{})
+		v.fetching = done
+		v.attempted = true
+		v.lastFetch = v.now()
+		v.mu.Unlock()
+		v.refresh(ctx, done)
+	}
 }
 
 func match(keys []jose.JSONWebKey, kid string) []jose.JSONWebKey {
@@ -336,14 +365,11 @@ func match(keys []jose.JSONWebKey, kid string) []jose.JSONWebKey {
 	return nil
 }
 
-// refresh fetches the JWKS; the caller holds fetchMu. The fetch outlives a
-// cancelled request, so a client that hangs up does not cost every other
-// request the refresh. On failure the cached keys stay.
-func (v *Verifier) refresh(ctx context.Context) {
-	v.mu.Lock()
-	v.attempted = true
-	v.lastFetch = v.now()
-	v.mu.Unlock()
+// refresh fetches the JWKS for the fetch keysFor started, and closes done
+// when it ends. The fetch outlives a cancelled request, so a client that hangs
+// up does not cost every other request the refresh. On failure the cached
+// keys stay.
+func (v *Verifier) refresh(ctx context.Context, done chan struct{}) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
 	defer cancel()
 	keys, err := v.fetchKeys(ctx)
@@ -352,6 +378,8 @@ func (v *Verifier) refresh(ctx context.Context) {
 	if err == nil {
 		v.keys = keys
 	}
+	v.fetching = nil
+	close(done)
 	v.mu.Unlock()
 	if err != nil && v.log != nil {
 		v.log.WarnContext(ctx, "cannot fetch the authorization server's JWKS; tokens signed by keys not cached get 503",
@@ -381,12 +409,4 @@ func (v *Verifier) fetchKeys(ctx context.Context) ([]jose.JSONWebKey, error) {
 		keys = append(keys, k)
 	}
 	return keys, nil
-}
-
-func isLoopback(h string) bool {
-	if strings.EqualFold(h, "localhost") {
-		return true
-	}
-	a, err := netip.ParseAddr(h)
-	return err == nil && a.Unmap().IsLoopback()
 }

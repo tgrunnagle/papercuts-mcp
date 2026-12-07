@@ -4,7 +4,8 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"strings"
+
+	"github.com/tgrunnagle/papercuts-mcp/internal/config"
 )
 
 // Notice is a startup message about the HTTP bind address.
@@ -50,12 +51,5 @@ func BindNotice(addr string, publishHost netip.Addr, authEnabled bool) (n Notice
 
 func isLoopbackHost(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip, err := netip.ParseAddr(host)
-	return err == nil && ip.Unmap().IsLoopback()
+	return err == nil && config.IsLoopbackHost(host)
 }

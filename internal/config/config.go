@@ -383,7 +383,7 @@ func (p *parser) authURL(name string, needPath bool) string {
 		p.fail(name, "%s, got %q, which does not parse", want, v)
 	case u.Opaque != "" || u.Host == "" || u.Hostname() == "":
 		p.fail(name, "%s with a host, got %q", want, v)
-	case u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHostname(u.Hostname())):
+	case u.Scheme != "https" && (u.Scheme != "http" || !IsLoopbackHost(u.Hostname())):
 		p.fail(name, "%s, got %q", want, v)
 	case u.RawQuery != "" || u.ForceQuery:
 		p.fail(name, "must not have a query, got %q", v)
@@ -397,9 +397,10 @@ func (p *parser) authURL(name string, needPath bool) string {
 	return ""
 }
 
-// isLoopbackHostname reports whether h, a URL host without its port, is
-// "localhost" or a loopback IP literal.
-func isLoopbackHostname(h string) bool {
+// IsLoopbackHost reports whether h, a host without its port, is "localhost"
+// (in any case) or a loopback IP literal. It is the one loopback rule for
+// binds and for the auth URLs.
+func IsLoopbackHost(h string) bool {
 	if strings.EqualFold(h, "localhost") {
 		return true
 	}
