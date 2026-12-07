@@ -69,9 +69,12 @@ type Verifier struct {
 	now      func() time.Time
 	log      *slog.Logger
 
-	// mu guards the key cache. It is held across a fetch, so requests that
-	// arrive during one wait for it instead of fetching again.
-	mu        sync.Mutex
+	// fetchMu serializes JWKS fetches: a request that needs keys the cache
+	// lacks waits for a fetch in flight instead of starting another. A
+	// request the cache can answer never takes it.
+	fetchMu sync.Mutex
+	// mu guards the cache below. It is never held across a fetch.
+	mu        sync.RWMutex
 	keys      []jose.JSONWebKey
 	attempted bool      // a fetch has been tried
 	lastFetch time.Time // when the last fetch was tried
@@ -287,21 +290,38 @@ func tokenScopes(c map[string]json.RawMessage) ([]string, bool) {
 // afterwards is an invalid token, unless the last fetch failed, when the
 // verifier cannot tell and returns ErrUnavailable.
 func (v *Verifier) keysFor(ctx context.Context, kid string) ([]jose.JSONWebKey, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if ks := match(v.keys, kid); len(ks) > 0 {
+	if ks, _, _ := v.cached(kid); len(ks) > 0 {
 		return ks, nil
 	}
-	if !v.attempted || v.now().Sub(v.lastFetch) >= RefreshInterval {
+	v.fetchMu.Lock()
+	defer v.fetchMu.Unlock()
+	// A fetch that finished while this request waited may have brought the
+	// key, or used up this interval's fetch.
+	ks, due, _ := v.cached(kid)
+	if len(ks) > 0 {
+		return ks, nil
+	}
+	if due {
 		v.refresh(ctx)
 	}
-	if ks := match(v.keys, kid); len(ks) > 0 {
+	ks, _, lastErr := v.cached(kid)
+	if len(ks) > 0 {
 		return ks, nil
 	}
-	if v.lastErr != nil {
+	if lastErr != nil {
 		return nil, ErrUnavailable
 	}
 	return nil, invalid("signing key not in the issuer's JWKS")
+}
+
+// cached returns the cached keys for kid, whether a fetch is due (none has
+// been tried, or the last is at least RefreshInterval old), and the last
+// fetch's error.
+func (v *Verifier) cached(kid string) (keys []jose.JSONWebKey, due bool, lastErr error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	due = !v.attempted || v.now().Sub(v.lastFetch) >= RefreshInterval
+	return match(v.keys, kid), due, v.lastErr
 }
 
 func match(keys []jose.JSONWebKey, kid string) []jose.JSONWebKey {
@@ -316,24 +336,27 @@ func match(keys []jose.JSONWebKey, kid string) []jose.JSONWebKey {
 	return nil
 }
 
-// refresh fetches the JWKS. The fetch outlives a cancelled request, so a
-// client that hangs up does not cost every other request the refresh. On
-// failure the cached keys stay.
+// refresh fetches the JWKS; the caller holds fetchMu. The fetch outlives a
+// cancelled request, so a client that hangs up does not cost every other
+// request the refresh. On failure the cached keys stay.
 func (v *Verifier) refresh(ctx context.Context) {
+	v.mu.Lock()
 	v.attempted = true
 	v.lastFetch = v.now()
+	v.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
 	defer cancel()
 	keys, err := v.fetchKeys(ctx)
+	v.mu.Lock()
 	v.lastErr = err
-	if err != nil {
-		if v.log != nil {
-			v.log.WarnContext(ctx, "cannot fetch the authorization server's JWKS; tokens signed by keys not cached get 503",
-				slog.String("jwks_uri", v.jwksURI), slog.String("error", err.Error()))
-		}
-		return
+	if err == nil {
+		v.keys = keys
 	}
-	v.keys = keys
+	v.mu.Unlock()
+	if err != nil && v.log != nil {
+		v.log.WarnContext(ctx, "cannot fetch the authorization server's JWKS; tokens signed by keys not cached get 503",
+			slog.String("jwks_uri", v.jwksURI), slog.String("error", err.Error()))
+	}
 }
 
 // fetchKeys GETs the JWKS and keeps its public signature keys. A key that does

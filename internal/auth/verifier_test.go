@@ -284,3 +284,59 @@ func TestVerifierUnavailable(t *testing.T) {
 		t.Fatalf("Verify once the JWKS is back: %v", err)
 	}
 }
+
+// TestVerifierCachedKeyDuringFetch: a token whose key is cached is verified
+// while a JWKS fetch for an unknown kid is still in flight.
+func TestVerifierCachedKeyDuringFetch(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	clk := &clock{t: time.Now()}
+	v := newVerifier(t, iss, clk.now)
+	if _, err := v.Verify(context.Background(), iss.Token(t, "u"), nil); err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(auth.RefreshInterval)
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	iss.OnJWKS(func() {
+		once.Do(func() { close(entered) })
+		<-release
+	})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	unknown := iss.NewKey(t, "k-unknown", false)
+	done := make(chan error, 1)
+	go func() {
+		_, err := v.Verify(context.Background(), unknown.Sign(t, iss.Claims("u"), nil), nil)
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the unknown kid did not start a JWKS fetch")
+	}
+
+	cached := make(chan error, 1)
+	go func() {
+		_, err := v.Verify(context.Background(), iss.Token(t, "u"), nil)
+		cached <- err
+	}()
+	select {
+	case err := <-cached:
+		if err != nil {
+			t.Errorf("cached kid during a fetch: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("a cached kid waited for the JWKS fetch in flight")
+	}
+
+	close(release)
+	if err := <-done; !errors.Is(err, mcpauth.ErrInvalidToken) {
+		t.Errorf("unknown kid after the fetch: %v, want invalid", err)
+	}
+}

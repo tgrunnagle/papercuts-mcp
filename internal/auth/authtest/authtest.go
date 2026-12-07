@@ -42,6 +42,7 @@ type Issuer struct {
 	mu         sync.Mutex
 	published  []*Key
 	jwksStatus int
+	jwksHook   func()
 	fetches    atomic.Int64
 	// Default signs Sign's tokens; it is published.
 	Default *Key
@@ -72,6 +73,12 @@ func (i *Issuer) Config() config.Auth {
 
 func (i *Issuer) serveJWKS(w http.ResponseWriter, _ *http.Request) {
 	i.fetches.Add(1)
+	i.mu.Lock()
+	hook := i.jwksHook
+	i.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	i.mu.Lock()
 	status := i.jwksStatus
 	set := jose.JSONWebKeySet{}
@@ -128,6 +135,14 @@ func (i *Issuer) SetJWKSStatus(status int) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.jwksStatus = status
+}
+
+// OnJWKS makes /jwks call f before it answers, for a test that holds a fetch
+// in flight. Nil removes the hook.
+func (i *Issuer) OnJWKS(f func()) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.jwksHook = f
 }
 
 // JWKSFetches counts the requests /jwks has received.
