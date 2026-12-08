@@ -14,10 +14,12 @@
 //
 //   - TestKindUnauthenticated: a request without a token gets 401 naming the
 //     protected resource metadata, which names the dialed URL and the issuer.
-//   - TestKindKeycloakToken: with the access token, the harness completes the
-//     MCP handshake, files a papercut, and finds it; the server's request log
-//     line for that call carries the token's sub, and no log line holds the
-//     token.
+//   - TestKindKeycloakToken: the access token's header typ is at+jwt (the
+//     client turns on Keycloak's access.token.header.type.rfc9068); with it,
+//     the harness completes the MCP handshake, files a papercut, and finds it;
+//     the server's startup line names the lenient token profile, its request
+//     log line for that call carries the token's sub, and no log line holds
+//     the token.
 //   - TestKindIDTokenRefused: the ID token of the same grant gets 401 with
 //     error="invalid_token": the server's ID-token guard refuses its at_hash.
 //   - TestKindTamperedToken: an access token with one byte of its signature

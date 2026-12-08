@@ -331,6 +331,7 @@ table through from `deploy/.env` (or the shell) when it is set there. The image 
 | `PAPERCUTS_AUTH_RESOURCE` | unset | Required with auth. The exact URL clients put in their MCP config, such as `https://papercuts.example/mcp`; the same URL rule, with a path. |
 | `PAPERCUTS_AUTH_AUDIENCE` | the resource | The value a token's `aud` claim must contain, for issuers that cannot put a URL there. Never a client ID. |
 | `PAPERCUTS_AUTH_SCOPES` | empty | Space- or comma-separated scope names; a token must carry every one. |
+| `PAPERCUTS_AUTH_TOKEN_PROFILE` | `lenient` | `lenient` or `rfc9068`, the rules a token must meet. `rfc9068` accepts only tokens whose `typ` header is `at+jwt`; see [Authentication](#authentication). |
 
 **Where papercut text goes.** The embedder receives the text of every papercut (title,
 description, and current workaround) and every search query, after redaction. With the default
@@ -428,7 +429,8 @@ token's subject on each request, and never the token.
   Connect ID token from the same issuer carries the client ID as its `aud`, so an audience set to
   a client ID would let ID tokens through. The server refuses tokens that look like ID tokens (a
   `nonce`, `at_hash`, or `c_hash` claim, or a `typ` other than `at+jwt` or `JWT`), but that check
-  cannot catch every one.
+  cannot catch every one; the `rfc9068` token profile, below, closes the gap for issuers that type
+  their access tokens.
 - **The issuer must be reachable at its own name.** The server fetches the issuer's metadata from
   `PAPERCUTS_AUTH_ISSUER` at startup, and exits if it cannot within 10 seconds or the metadata
   names another issuer. An issuer reached at one URL but stamping another in its tokens is not
@@ -437,6 +439,28 @@ token's subject on each request, and never the token.
   in cleartext. Publish it beyond loopback only behind a reverse proxy that terminates TLS, and
   set `PAPERCUTS_AUTH_RESOURCE` to the proxy's `https://` URL. Until then the server logs a
   warning at startup on a non-loopback bind.
+
+**Token profile.** `PAPERCUTS_AUTH_TOKEN_PROFILE` picks the rules above. The default, `lenient`,
+accepts a `typ` header of `at+jwt` or `JWT`, or none, so issuers that send `typ: JWT` work (Entra
+ID, and Keycloak unless a client opts in). `rfc9068` adds one rule: the `typ` header must be
+`at+jwt` (case-insensitive, with an optional `application/` prefix), as
+[RFC 9068 § 4](https://www.rfc-editor.org/rfc/rfc9068#section-4) asks of a resource server.
+Every other rule, the ID-token check included, stays the same. Use it when your issuer types its
+access tokens: an ID token is then refused by its type, not only by the heuristic. Every client
+that calls the server must get typed tokens, or its requests get `401`; the startup line
+`bearer token authentication enabled` names the profile in use. Issuers known to type their
+access tokens `at+jwt`:
+
+- **Keycloak 26.2 and later**, per client: turn on "Use 'at+jwt' as access token header type"
+  (client attribute `access.token.header.type.rfc9068`) under the client's Advanced tab, Fine grain
+  OpenID Connect configuration, on every client that calls the server. It is off by default
+  ([Keycloak 26.2.0 release notes](https://www.keycloak.org/docs/latest/release_notes/index.html#new-client-configuration-for-access-token-header-type)).
+  The e2e kind tier turns it on and checks that its access tokens carry `typ: at+jwt`.
+- **Auth0**, per API: set the API's access token profile to RFC 9068; the default Auth0 profile
+  sends `typ: JWT`
+  ([Access Token Profiles](https://auth0.com/docs/secure/tokens/access-tokens/access-token-profiles)).
+- **Duende IdentityServer**, by default: its `AccessTokenJwtType` option defaults to `at+jwt`
+  ([IdentityServer options](https://docs.duendesoftware.com/identityserver/reference/options/)).
 
 Any valid token can read and write every papercut: there are no per-user permissions, and
 papercuts do not record who reported them.
