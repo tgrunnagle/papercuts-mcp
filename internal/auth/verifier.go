@@ -58,15 +58,18 @@ type Options struct {
 	Logger *slog.Logger
 }
 
-// Verifier checks JWT access tokens for one issuer and audience. Its Verify
-// method is an mcpauth.TokenVerifier. It is safe for concurrent use.
+// Verifier checks JWT access tokens for one issuer and audience, under one
+// token profile. Its Verify method is an mcpauth.TokenVerifier. It is safe
+// for concurrent use.
 type Verifier struct {
 	issuer   string
 	audience string
-	jwksURI  string
-	client   *http.Client
-	now      func() time.Time
-	log      *slog.Logger
+	// rfc9068 is true under config.TokenProfileRFC9068: typ must be at+jwt.
+	rfc9068 bool
+	jwksURI string
+	client  *http.Client
+	now     func() time.Time
+	log     *slog.Logger
 
 	// mu guards the cache below. It is never held across a fetch.
 	mu        sync.RWMutex
@@ -98,6 +101,7 @@ func NewWithMetadata(cfg config.Auth, md *ServerMetadata, o Options) *Verifier {
 	return &Verifier{
 		issuer:   cfg.Issuer,
 		audience: cfg.Audience,
+		rfc9068:  cfg.TokenProfile == config.TokenProfileRFC9068,
 		jwksURI:  md.JWKSURI,
 		client:   o.Client,
 		now:      o.Now,
@@ -146,7 +150,11 @@ func invalid(reason string) error {
 // algorithm by a key in the issuer's JWKS, its iss is the issuer, its aud
 // contains the audience (one trailing "/" is insignificant), exp is present
 // and nbf (when present) has passed, each with Leeway, sub is non-empty, and
-// it does not look like an OIDC ID token. Errors wrap
+// it does not look like an OIDC ID token: it has no nonce, at_hash, or c_hash
+// claim, and its typ header passes the token profile's rule. Under the
+// lenient profile (the default) typ may be missing, at+jwt, or JWT; under
+// rfc9068 it must be at+jwt (RFC 9068 § 4). typ is checked before any key
+// lookup, so a mistyped token never fetches the JWKS. Errors wrap
 // mcpauth.ErrInvalidToken, except ErrUnavailable.
 func (v *Verifier) Verify(ctx context.Context, token string, _ *http.Request) (*mcpauth.TokenInfo, error) {
 	jws, err := jose.ParseSignedCompact(token, allowedAlgs)
@@ -154,7 +162,12 @@ func (v *Verifier) Verify(ctx context.Context, token string, _ *http.Request) (*
 		return nil, invalid("not a JWS with an allowed algorithm")
 	}
 	h := jws.Signatures[0].Protected
-	if !accessTokenType(h.ExtraHeaders[jose.HeaderType]) {
+	typ := h.ExtraHeaders[jose.HeaderType]
+	if v.rfc9068 {
+		if !atJWT(typ) {
+			return nil, invalid("typ is not at+jwt")
+		}
+	} else if !accessTokenType(typ) {
 		return nil, invalid("typ is not an access token type")
 	}
 	keys, err := v.keysFor(ctx, h.KeyID)
@@ -226,19 +239,30 @@ func (v *Verifier) checkClaims(payload []byte) (*mcpauth.TokenInfo, error) {
 	return &mcpauth.TokenInfo{Scopes: scopes, Expiration: exp, UserID: sub}, nil
 }
 
-// accessTokenType accepts a missing typ header, at+jwt, and JWT, compared
-// case-insensitively, with an optional application/ prefix.
+// accessTokenType is the lenient profile's typ rule: a missing typ header,
+// at+jwt, or JWT.
 func accessTokenType(typ any) bool {
 	if typ == nil {
 		return true
 	}
+	s, ok := mediaType(typ)
+	return ok && (s == "at+jwt" || s == "jwt")
+}
+
+// atJWT is the rfc9068 profile's typ rule: typ is present and at+jwt.
+func atJWT(typ any) bool {
+	s, ok := mediaType(typ)
+	return ok && s == "at+jwt"
+}
+
+// mediaType returns a typ header that is a string, lowercased and without an
+// application/ prefix (RFC 7515 § 4.1.9).
+func mediaType(typ any) (string, bool) {
 	s, ok := typ.(string)
 	if !ok {
-		return false
+		return "", false
 	}
-	s = strings.ToLower(s)
-	s = strings.TrimPrefix(s, "application/")
-	return s == "at+jwt" || s == "jwt"
+	return strings.TrimPrefix(strings.ToLower(s), "application/"), true
 }
 
 func decodeString(raw json.RawMessage, s *string) bool {

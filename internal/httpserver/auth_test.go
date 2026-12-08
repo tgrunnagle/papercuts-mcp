@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/auth"
@@ -330,6 +331,36 @@ func TestRequestLogAuthFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBearerRFC9068 covers #64 AC2.5: with an rfc9068 verifier, a token typed
+// JWT gets 401 invalid_token, and its log line has that class and no subject,
+// while a token typed at+jwt is served.
+func TestBearerRFC9068(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	cfg := iss.Config()
+	cfg.TokenProfile = config.TokenProfileRFC9068
+	var out syncBuffer
+	log := slog.New(slog.NewJSONHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	base := authServer(t, iss, cfg, nil, log)
+
+	token := iss.Default.Sign(t, iss.Claims("user-42"), map[jose.HeaderKey]any{jose.HeaderType: "JWT"})
+	resp := postToken(t, base, toolsList, token, nil)
+	if c := resp.Header.Get("WWW-Authenticate"); resp.StatusCode != http.StatusUnauthorized || !strings.Contains(c, `error="invalid_token"`) {
+		t.Errorf("typ JWT: %d %q; want 401 with invalid_token", resp.StatusCode, c)
+	}
+	info := infoLines(t, out.String())
+	if len(info) != 1 {
+		t.Fatalf("got %d info lines, want 1:\n%s", len(info), out.String())
+	}
+	if l := info[0]; l["status"] != float64(http.StatusUnauthorized) || l["error"] != "invalid_token" {
+		t.Errorf("log line %v; want status 401 and error invalid_token", l)
+	}
+	if _, ok := info[0]["subject"]; ok {
+		t.Errorf("refused request logged a subject: %v", info[0])
+	}
+
+	served(t, postToken(t, base, toolsList, iss.Token(t, "user-42"), nil))
 }
 
 // TestRequestLogOmitsToken covers AC4.2: neither the token nor a custom

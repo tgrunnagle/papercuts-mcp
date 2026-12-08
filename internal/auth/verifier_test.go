@@ -24,6 +24,7 @@ import (
 
 	"github.com/tgrunnagle/papercuts-mcp/internal/auth"
 	"github.com/tgrunnagle/papercuts-mcp/internal/auth/authtest"
+	"github.com/tgrunnagle/papercuts-mcp/internal/config"
 )
 
 // clock is a settable clock for the verifier.
@@ -47,6 +48,18 @@ func (c *clock) advance(d time.Duration) {
 func newVerifier(t *testing.T, iss *authtest.Issuer, now func() time.Time) *auth.Verifier {
 	t.Helper()
 	v, err := auth.New(context.Background(), iss.Config(), auth.Options{Now: now})
+	if err != nil {
+		t.Fatalf("auth.New: %v", err)
+	}
+	return v
+}
+
+// newProfileVerifier is newVerifier under the token profile profile.
+func newProfileVerifier(t *testing.T, iss *authtest.Issuer, profile string, now func() time.Time) *auth.Verifier {
+	t.Helper()
+	cfg := iss.Config()
+	cfg.TokenProfile = profile
+	v, err := auth.New(context.Background(), cfg, auth.Options{Now: now})
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)
 	}
@@ -169,6 +182,113 @@ func TestVerifierAccepts(t *testing.T) {
 			}
 			if ti.UserID != "user-42" || ti.Expiration.IsZero() {
 				t.Errorf("token info = %+v; want subject user-42 and an expiration", ti)
+			}
+		})
+	}
+}
+
+// TestVerifierRFC9068Accepts covers #64 AC2.1: under rfc9068 a token typed
+// at+jwt with valid claims is accepted.
+func TestVerifierRFC9068Accepts(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	v := newProfileVerifier(t, iss, config.TokenProfileRFC9068, nil)
+	good := iss.Claims("user-42")
+	exp := time.Unix(good["exp"].(int64), 0)
+
+	cases := map[string]string{
+		"typ at+jwt":             iss.Sign(t, good),
+		"typ application/AT+JWT": iss.Default.Sign(t, good, map[jose.HeaderKey]any{jose.HeaderType: "application/AT+JWT"}),
+	}
+	for name, token := range cases {
+		t.Run(name, func(t *testing.T) {
+			ti, err := v.Verify(context.Background(), token, nil)
+			if err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+			if ti.UserID != "user-42" || !ti.Expiration.Equal(exp) {
+				t.Errorf("token info = %+v; want subject user-42 and expiration %s", ti, exp)
+			}
+		})
+	}
+}
+
+// TestVerifierRFC9068Rejects covers #64 AC2.2 and AC2.3: under rfc9068 a
+// token whose typ is not at+jwt is refused, and so is an at+jwt token that
+// breaks any lenient claim rule, the ID-token heuristic included.
+func TestVerifierRFC9068Rejects(t *testing.T) {
+	iss := authtest.NewIssuer(t)
+	good := iss.Claims("user-42")
+	now := time.Now()
+	v := newProfileVerifier(t, iss, config.TokenProfileRFC9068, func() time.Time { return now })
+	typed := func(typ any) string {
+		return iss.Default.Sign(t, good, map[jose.HeaderKey]any{jose.HeaderType: typ})
+	}
+
+	cases := []struct {
+		name, token string
+		// typRule is true for a refusal by the typ rule, false for one by a
+		// claim rule.
+		typRule bool
+		// value is a header value the error must not quote.
+		value string
+	}{
+		{"no typ", iss.Default.Sign(t, good, nil), true, ""},
+		{"typ JWT", typed("JWT"), true, "JWT"},
+		{"typ application/jwt", typed("application/jwt"), true, "application/"},
+		{"typ id_token+jwt", typed("id_token+jwt"), true, "id_token"},
+		{"typ a number", typed(90681), true, "90681"},
+		{"wrong iss", iss.Sign(t, with(good, "iss", "https://other.example")), false, ""},
+		{"aud for another", iss.Sign(t, with(good, "aud", "https://other.example/mcp")), false, ""},
+		{"exp 61s in the past", iss.Sign(t, with(good, "exp", now.Add(-61*time.Second).Unix())), false, ""},
+		{"no sub", iss.Sign(t, with(good, "sub", nil)), false, ""},
+		{"nonce claim", iss.Sign(t, with(good, "nonce", "n-1")), false, ""},
+		{"at_hash claim", iss.Sign(t, with(good, "at_hash", "x")), false, ""},
+		{"c_hash claim", iss.Sign(t, with(good, "c_hash", "x")), false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ti, err := v.Verify(context.Background(), tc.token, nil)
+			if !errors.Is(err, mcpauth.ErrInvalidToken) {
+				t.Fatalf("Verify = %+v, %v; want an error wrapping ErrInvalidToken", ti, err)
+			}
+			msg := err.Error()
+			if strings.Contains(msg, tc.token) || strings.Contains(msg, "user-42") || strings.Contains(msg, "other.example") ||
+				(tc.value != "" && strings.Contains(msg, tc.value)) {
+				t.Errorf("error %q quotes the token, a header, or a claim", err)
+			}
+			if got := strings.Contains(msg, "typ is not at+jwt"); got != tc.typRule {
+				t.Errorf("error %q: refused by the typ rule = %v, want %v", err, got, tc.typRule)
+			}
+		})
+	}
+}
+
+// TestVerifierRFC9068TypBeforeKeys covers #64 AC2.4: under rfc9068 a token
+// typed JWT is refused before any key lookup, so an uncached kid does not
+// refresh the JWKS; under lenient the same token does.
+func TestVerifierRFC9068TypBeforeKeys(t *testing.T) {
+	for profile, wantFetches := range map[string]int64{
+		config.TokenProfileRFC9068: 1,
+		config.TokenProfileLenient: 2,
+	} {
+		t.Run(profile, func(t *testing.T) {
+			iss := authtest.NewIssuer(t)
+			clk := &clock{t: time.Now()}
+			v := newProfileVerifier(t, iss, profile, clk.now)
+			if _, err := v.Verify(context.Background(), iss.Token(t, "u"), nil); err != nil {
+				t.Fatalf("a valid token to fill the JWKS cache: %v", err)
+			}
+			if n := iss.JWKSFetches(); n != 1 {
+				t.Fatalf("JWKS fetched %d times by the first token, want 1", n)
+			}
+			clk.advance(auth.RefreshInterval + time.Second)
+			uncached := iss.NewKey(t, "k-uncached", false)
+			token := uncached.Sign(t, iss.Claims("u"), map[jose.HeaderKey]any{jose.HeaderType: "JWT"})
+			if _, err := v.Verify(context.Background(), token, nil); !errors.Is(err, mcpauth.ErrInvalidToken) {
+				t.Fatalf("typ JWT with an uncached kid: %v, want invalid", err)
+			}
+			if n := iss.JWKSFetches(); n != wantFetches {
+				t.Errorf("JWKS fetched %d times after typ JWT with an uncached kid, want %d", n, wantFetches)
 			}
 		})
 	}
