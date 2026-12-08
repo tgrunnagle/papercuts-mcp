@@ -16,7 +16,8 @@
 #      server's /readyz.
 #   7. Runs go test -tags e2e_kind ./test/e2e/kind/... against them.
 #   8. Prints the server's and Keycloak's logs when a test fails, and deletes
-#      the cluster and the image unless KEEP=1.
+#      the cluster and the image unless KEEP=1, on every exit once the
+#      cluster may exist, an interrupt or a TERM included.
 #
 # The cluster is papercuts-<instance name>-e2e-kind, the instance name being
 # the one scripts/deploy.sh derives (PAPERCUTS_INSTANCE, or the checkout
@@ -44,10 +45,12 @@ cd "$(dirname "$0")/.."
 readonly manifests=test/e2e/kind/manifests
 readonly namespace=papercuts
 readonly compose_file=deploy/docker-compose.yml
-# The issuer the server discovers, and Keycloak's port; keycloak.yaml and
+# Keycloak's in-cluster service host and port, which its certificate names,
+# and the issuer the server discovers there; keycloak.yaml and
 # papercuts.yaml hold the same values.
-readonly issuer=https://keycloak.papercuts.svc:8443/realms/papercuts
+readonly keycloak_host=keycloak.papercuts.svc
 readonly keycloak_port=8443
+readonly issuer=https://$keycloak_host:$keycloak_port/realms/papercuts
 readonly rollout_timeout=300s
 readonly ready_timeout=120
 # The longest cluster name kind can create: its node's hostname,
@@ -104,17 +107,37 @@ forward_pids=()
 forward_port=""
 forward_pid=""
 
-# cleanup stops the port forwards and removes the work directory, on every
-# exit. The ${a[@]+...} form expands an empty array to nothing under set -u
-# in macOS's bash 3.2 too, where "${a[@]}" is an unbound variable.
+# teardown_owed is set once this run may have created the cluster; from then
+# on cleanup deletes it and the image, unless KEEP=1.
+teardown_owed=""
+
+# cleanup runs on every exit, an interrupted one included: it stops the port
+# forwards, deletes the cluster and the image when teardown is owed (or says
+# how to remove them with KEEP=1), and removes the work directory. A failure
+# here is reported but never replaces the exit status the script exits with.
+# The ${a[@]+...} form expands an empty array to nothing under set -u in
+# macOS's bash 3.2 too, where "${a[@]}" is an unbound variable.
 cleanup() {
 	local pid
 	for pid in ${forward_pids[@]+"${forward_pids[@]}"}; do
 		kill "$pid" 2>/dev/null || true
 	done
+	if [ -n "$teardown_owed" ]; then
+		if [ "${KEEP:-}" = 1 ]; then
+			printf 'KEEP=1: leaving cluster %s up. Get its kubeconfig with: kind export kubeconfig --name %s. Remove it with: kind delete cluster --name %s, and its image with: docker image rm %s (or run task test:e2e:kind again without KEEP)\n' \
+				"$cluster" "$cluster" "$cluster" "$image"
+		else
+			delete_cluster || err "could not delete cluster $cluster; remove it with: kind delete cluster --name $cluster"
+			docker image rm "$image" >/dev/null 2>&1 || true
+		fi
+	fi
 	rm -rf "$work"
 }
 trap cleanup EXIT
+# An interrupt or a TERM exits through the EXIT trap too, so an interrupted
+# run removes its cluster.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 delete_cluster() {
 	kind delete cluster --name "$cluster"
@@ -152,10 +175,10 @@ make_certs() {
 		cd "$work" &&
 			export MSYS_NO_PATHCONV=1 &&
 			printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' >ca.ext &&
-			printf 'subjectAltName=DNS:keycloak.papercuts.svc,DNS:keycloak.papercuts.svc.cluster.local,DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' >tls.ext &&
+			printf 'subjectAltName=DNS:%s,DNS:%s.cluster.local,DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' "$keycloak_host" "$keycloak_host" >tls.ext &&
 			openssl req -new -newkey rsa:2048 -nodes -keyout ca.key -out ca.csr -subj "/CN=papercuts e2e test CA" &&
 			openssl x509 -req -in ca.csr -signkey ca.key -out ca.crt -days 2 -extfile ca.ext &&
-			openssl req -new -newkey rsa:2048 -nodes -keyout tls.key -out tls.csr -subj "/CN=keycloak.papercuts.svc" &&
+			openssl req -new -newkey rsa:2048 -nodes -keyout tls.key -out tls.csr -subj "/CN=$keycloak_host" &&
 			openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out tls.crt -days 2 -extfile tls.ext
 	) >"$work/openssl.log" 2>&1; then
 		err "openssl could not generate the test CA and Keycloak's certificate:"
@@ -251,6 +274,7 @@ status=0
 
 # Clear whatever a killed or kept run left behind, then start fresh.
 delete_cluster
+teardown_owed=1
 if ! deploy; then
 	status=1
 	err "deploying cluster $cluster failed"
@@ -267,14 +291,8 @@ if [ "$status" -eq 0 ]; then
 		print_logs papercuts keycloak
 	fi
 fi
-if [ "${KEEP:-}" = 1 ]; then
-	printf 'KEEP=1: leaving cluster %s up. Get its kubeconfig with: kind export kubeconfig --name %s. Remove it with: kind delete cluster --name %s, and its image with: docker image rm %s (or run task test:e2e:kind again without KEEP)\n' \
-		"$cluster" "$cluster" "$cluster" "$image"
-else
-	delete_cluster
-	docker image rm "$image" >/dev/null 2>&1 || true
-fi
 if [ "$status" -ne 0 ]; then
 	err "e2e kind tests failed against cluster $cluster"
 fi
+# cleanup, the EXIT trap, deletes the cluster and the image unless KEEP=1.
 exit "$status"
