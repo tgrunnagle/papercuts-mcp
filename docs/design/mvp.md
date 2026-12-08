@@ -1050,10 +1050,25 @@ by the opt-in calibration test against a real model (§11).
     issuer; `aud` present and containing the audience, compared as `oauthex.MatchesResource`
     compares (one trailing `/` is insignificant); `exp` present and in the future and `nbf`, when
     present, passed, each with 60 s of leeway (the SDK middleware checks `exp` again, with
-    `ClockSkew` 60 s); a non-empty `sub`; no `nonce`, `at_hash`, or `c_hash`, and a `typ` header,
-    when present, of `at+jwt` or `JWT` (case-insensitive, optional `application/` prefix), so OIDC
-    ID tokens are refused; and every configured scope in `scope` (space-separated) or `scp` (an
-    array, or a space-separated string as Entra sends it).
+    `ClockSkew` 60 s); a non-empty `sub`; no `nonce`, `at_hash`, or `c_hash`, and a `typ` header
+    that passes the token profile's rule, so OIDC ID tokens are refused (the **ID-token
+    heuristic**); and every configured scope in `scope` (space-separated) or `scp` (an array, or a
+    space-separated string as Entra sends it).
+  - **Token profiles.** `PAPERCUTS_AUTH_TOKEN_PROFILE` picks the `typ` rule; every other rule above
+    holds in both profiles, the ID-token heuristic's claim checks included. `lenient` (the default)
+    accepts a missing `typ`, `at+jwt`, or `JWT`, so issuers that send `typ: JWT` (Entra, and
+    Keycloak unless a client opts in) work. `rfc9068` requires `typ` present and `at+jwt`, as
+    RFC 9068 § 4 asks of a resource server; both compare case-insensitively with an optional
+    `application/` prefix, and a refusal's reason (`typ is not at+jwt`) quotes no header value.
+    The `typ` rule runs before any key lookup, so a mistyped token never fetches the JWKS.
+    `rfc9068` keeps the ID-token claim checks: they cost nothing, a conforming `at+jwt` token never
+    carries `nonce`, `at_hash`, or `c_hash`, and they guard against an issuer that stamps `at+jwt`
+    on every token it signs. It does not require `client_id`, `jti`, or `iat`: RFC 9068 § 2.2
+    requires them of the issuer, but § 4 does not ask the resource server to refuse a token that
+    lacks them, and nothing in this server reads them. A later requirement would ship as a new
+    profile value, so `rfc9068` never changes meaning. The startup line `bearer token
+    authentication enabled` carries `token_profile`, so an operator who chose `rfc9068` for an
+    issuer that does not type its tokens sees why every token is refused.
   - **JWKS cache.** The keys are fetched on the first verification, not at startup. A token whose
     `kid` is not cached refreshes the JWKS at most once per minute; an unknown `kid` within that
     minute is an invalid token, with no fetch, unless the last fetch failed, when the request gets
@@ -1398,6 +1413,7 @@ non-zero with a clear message if any are invalid.
 | `PAPERCUTS_AUTH_RESOURCE` | unset | Required when enabled. This server's canonical MCP endpoint URL, the `resource` in the protected resource metadata; the exact URL clients configure, with no trailing `/`. |
 | `PAPERCUTS_AUTH_AUDIENCE` | the resource | The value a token's `aud` must contain. For issuers that cannot put a URL in `aud`, such as Entra's `api://` identifiers. Never a client ID: an OIDC ID token from the same issuer carries that as its `aud`. |
 | `PAPERCUTS_AUTH_SCOPES` | empty | Scope names every request's token must carry. |
+| `PAPERCUTS_AUTH_TOKEN_PROFILE` | `lenient` | The token rules (§8.1): `lenient`, or `rfc9068`, which requires `typ: at+jwt`. |
 
 **Validation rules** (enforced by `internal/config`; every violation is reported, not only the first):
 
@@ -1433,8 +1449,9 @@ non-zero with a clear message if any are invalid.
   with a loopback host (a loopback IP literal or `localhost`), with a host and no userinfo, query,
   or fragment; the resource's path is not empty or `/`. `PAPERCUTS_AUTH_AUDIENCE`, when set, is
   any non-empty string. `PAPERCUTS_AUTH_SCOPES` is space- or comma-separated RFC 6749 scope
-  tokens; repeats are dropped. `Config.String` and `LogValue` show every auth setting, since none
-  is secret.
+  tokens; repeats are dropped. `PAPERCUTS_AUTH_TOKEN_PROFILE` is exactly `lenient` or `rfc9068`
+  (lowercase); set but empty is an error. `Config.String` and `LogValue` show every auth setting,
+  since none is secret.
 - **Issuer discovery.** With auth enabled, `serve` fetches the issuer's metadata before anything
   else at startup, with a 10 s budget, in the MCP authorization spec's order: for an issuer with a
   path such as `https://idp.example/realms/x`,
@@ -1506,7 +1523,7 @@ non-zero with a clear message if any are invalid.
     the published address brings the warning back. The README's override guidance says to change
     `PAPERCUTS_PUBLISH_HOST` rather than add a `ports` entry, which compose would append (§9).
     `EMBEDDING_ENABLED` defaults to `true` and `EMBEDDING_MODEL` to the pulled tag; every other §9
-    variable except `PAPERCUTS_HTTP_ADDR`, the five `PAPERCUTS_AUTH_*` variables included, passes
+    variable except `PAPERCUTS_HTTP_ADDR`, the six `PAPERCUTS_AUTH_*` variables included, passes
     through from `deploy/.env` or the shell when set there, in the bare-key form, so an unset
     variable stays unset in the container. `stop_grace_period: 20s`, because the server drains for up to 15 s and Docker's default
     grace is 10 s.
@@ -1602,13 +1619,17 @@ non-zero with a clear message if any are invalid.
     `PAPERCUTS_AUTH_RESOURCE` exactly the loopback URL the tests dial through a
     `kubectl port-forward`, so the protected resource metadata names the URL a client used. The
     tests get Keycloak tokens with the password grant and cover the unauthenticated 401 and its
-    metadata, an access token driving the MCP tools (with its `sub` in the request log and no token
-    in any log line), and the refusal of the ID token, by the ID-token guard, and of a tampered
-    token. The issuer is Keycloak, not Dex: every Dex access token is an ID token bound to a random
-    value, `at_hash` included, which the ID-token guard refuses. The script's header lists its steps
-    and the cluster name rule, and `test/e2e/kind/doc.go` the tests. `task verify` does not run the
-    tier, and CI's `e2e-kind` job ships disabled (`if: false`); `AGENTS.md` makes it a local check
-    for every non-trivial change.
+    metadata, an access token driving the MCP tools (with its `sub` in the request log, no token
+    in any log line, and the startup line naming the `lenient` token profile), and the refusal of
+    the ID token, by the ID-token guard, and of a tampered token. The test client turns on
+    Keycloak's `access.token.header.type.rfc9068` attribute, so its access tokens are typed
+    `at+jwt`, and the tier checks that header before using one; the server stays on the default
+    `lenient` profile, which accepts `at+jwt`, so the ID token of the same grant is still refused by
+    the ID-token guard's `at_hash` check. The issuer is Keycloak, not Dex: every Dex access token
+    is an ID token bound to a random value, `at_hash` included, which the ID-token guard refuses.
+    The script's header lists its steps and the cluster name rule, and `test/e2e/kind/doc.go` the
+    tests. `task verify` does not run the tier, and CI's `e2e-kind` job ships disabled
+    (`if: false`); `AGENTS.md` makes it a local check for every non-trivial change.
   - **Mainline scenarios:** a mainline scenario is one agent workflow the design names as a primary
     use (§1, and the built-in skills of §8.4), driven end to end through MCP calls against the
     deployed instance. Where a skill's prompt renders ready-made tool calls (the fenced `json`
@@ -1938,7 +1959,7 @@ worker runs inside `serve`.
 | Serve skills through the Skills extension (SEP-2640) in v1? | No: prompts and plain `skill://` resources only (§8.4, Outcome C). | go-sdk v1.9.0 has no native support. Custom `skills/list` and `skills/get` handlers work, but Claude Code 2.1.337 never calls them. |
 | What can `duplicate_of` point to? | Any other papercut that isn't itself a duplicate, active or not (§4.5). | A late-found duplicate of a fixed or `wont_fix` papercut can still be linked. Cycles can't form; chains are followed to the root. |
 | How are JWT access tokens verified? | `github.com/go-jose/go-jose/v4` parses and checks signatures; discovery and the JWKS cache are hand-written in `internal/auth` (§8.1). | Every acceptance rule (algorithm list, leeway, the ID-token guard, the once-a-minute refresh, 503 on an unreachable JWKS) is the package's own, so no library default has to be found and switched off. |
-| What audience must a token carry? | The resource URL by default; `PAPERCUTS_AUTH_AUDIENCE` overrides it, never with a client ID. Tokens that look like OIDC ID tokens are refused (§8.1). | The resource URL is what RFC 8707 resource indicators put in `aud`, and an ID token never carries it. An override is needed for issuers such as Entra; set to a client ID it would admit ID tokens, which the heuristic guard (`nonce`, `at_hash`, `c_hash`, `typ`) catches only in part. |
+| What audience must a token carry? | The resource URL by default; `PAPERCUTS_AUTH_AUDIENCE` overrides it, never with a client ID. Tokens that look like OIDC ID tokens are refused (§8.1). | The resource URL is what RFC 8707 resource indicators put in `aud`, and an ID token never carries it. An override is needed for issuers such as Entra; set to a client ID it would admit ID tokens, which the heuristic guard (`nonce`, `at_hash`, `c_hash`, `typ`) catches only in part; the opt-in `rfc9068` token profile refuses every token not typed `at+jwt`, for issuers that type their access tokens. |
 | Discover the issuer at startup or on first use? | At startup, with a 10 s budget; `serve` exits 1 when it fails (§9). | A misconfigured issuer shows at once rather than as 401s later. The cost, accepted, is that an issuer outage at boot leaves the server down until it is started again, since the `papercuts` service has no restart policy. |
 
 ---

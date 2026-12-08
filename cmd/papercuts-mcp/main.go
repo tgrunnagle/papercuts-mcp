@@ -247,8 +247,12 @@ func newVerifier(ctx context.Context, cfg *config.Config, log *slog.Logger) (mcp
 	if err != nil {
 		return nil, fmt.Errorf("cannot discover the authorization server metadata of %s=%s: %w", config.EnvAuthIssuer, cfg.Auth.Issuer, err)
 	}
+	// token_profile names the token rules, so an operator who chose rfc9068
+	// for an issuer that does not type its tokens at+jwt sees why every token
+	// is refused.
 	log.InfoContext(ctx, "bearer token authentication enabled",
-		slog.String("issuer", cfg.Auth.Issuer), slog.String("resource", cfg.Auth.Resource))
+		slog.String("issuer", cfg.Auth.Issuer), slog.String("resource", cfg.Auth.Resource),
+		slog.String("token_profile", cfg.Auth.TokenProfile))
 	return v.Verify, nil
 }
 

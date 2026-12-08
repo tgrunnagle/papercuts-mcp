@@ -67,10 +67,20 @@ func TestServeAuthDiscoveryFails(t *testing.T) {
 		})
 	}
 
-	// A reachable issuer lets serve reach its listener.
+	// A reachable issuer lets serve reach its listener, and the startup line
+	// names the token profile (#64 AC1.4): lenient by default.
 	iss := authtest.NewIssuer(t)
-	code, stderr, listened := serveUntilListen(t, authServeEnv(t, iss.URL))
-	if !listened || !strings.Contains(stderr, "bearer token authentication enabled") {
-		t.Errorf("valid issuer: exit %d, listened %v, stderr %q; want serve to reach its listener", code, listened, stderr)
+	for profile, want := range map[string]string{"": "lenient", "rfc9068": "rfc9068"} {
+		env := authServeEnv(t, iss.URL)
+		if profile != "" {
+			env["PAPERCUTS_AUTH_TOKEN_PROFILE"] = profile
+		}
+		code, stderr, listened := serveUntilListen(t, env)
+		if !listened || !strings.Contains(stderr, "bearer token authentication enabled") {
+			t.Errorf("valid issuer, token profile %q: exit %d, listened %v, stderr %q; want serve to reach its listener", profile, code, listened, stderr)
+		}
+		if !strings.Contains(stderr, `"token_profile":"`+want+`"`) {
+			t.Errorf("valid issuer, token profile %q: stderr %q; want the startup line to carry token_profile %s", profile, stderr, want)
+		}
 	}
 }

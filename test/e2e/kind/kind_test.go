@@ -75,13 +75,19 @@ func TestKindUnauthenticated(t *testing.T) {
 	}
 }
 
-// TestKindKeycloakToken drives the server with a Keycloak access token: the
-// harness completes the MCP handshake, files a papercut with
-// papercuts_report, and finds it with papercuts_search. The server's request
-// log line for that papercuts_report call carries the token's sub as subject,
-// and no log line holds the token.
+// TestKindKeycloakToken drives the server with a Keycloak access token typed
+// at+jwt: the harness completes the MCP handshake, files a papercut with
+// papercuts_report, and finds it with papercuts_search. The server's startup
+// line names the lenient token profile, its request log line for that
+// papercuts_report call carries the token's sub as subject, and no log line
+// holds the token.
 func TestKindKeycloakToken(t *testing.T) {
 	tk := passwordGrant(t)
+	// The realm's client types its access tokens (keycloak.yaml), so the
+	// tier backs the README's claim that Keycloak issues at+jwt tokens.
+	if h := header(t, tk.Access); h["typ"] != "at+jwt" {
+		t.Fatalf("the access token's typ is not at+jwt, so the realm's client does not type its tokens: %s", describeHeader(h))
+	}
 	c := claims(t, tk.Access)
 	sub, _ := c["sub"].(string)
 	if sub == "" {
@@ -124,6 +130,9 @@ func TestKindKeycloakToken(t *testing.T) {
 		}
 		time.Sleep(time.Second)
 	}
+	if !startupLine(logLines(log), "lenient") {
+		t.Errorf("no %q line with token_profile %q in the server log", "bearer token authentication enabled", "lenient")
+	}
 	sig := tk.Access[strings.LastIndex(tk.Access, ".")+1:]
 	if strings.Contains(log, tk.Access) || strings.Contains(log, sig) {
 		t.Error("the server log holds the access token")
@@ -136,6 +145,17 @@ func reportLine(lines []map[string]any, sub string) bool {
 	for _, l := range lines {
 		if l["msg"] == "mcp request" && l["method"] == "tools/call" &&
 			l["tool"] == mcpserver.ReportToolName && l["subject"] == sub {
+			return true
+		}
+	}
+	return false
+}
+
+// startupLine reports whether the log has the server's startup line for
+// bearer token authentication, naming token profile profile.
+func startupLine(lines []map[string]any, profile string) bool {
+	for _, l := range lines {
+		if l["msg"] == "bearer token authentication enabled" && l["token_profile"] == profile {
 			return true
 		}
 	}
