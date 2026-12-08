@@ -129,6 +129,35 @@ func claims(t *testing.T, token string) map[string]any {
 	return c
 }
 
+// header decodes a JWT's protected header without checking its signature,
+// as claims decodes its payload.
+func header(t *testing.T, token string) map[string]any {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("token has %d parts, want a compact JWS", len(parts))
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatalf("decode the token header: %v", err)
+	}
+	var h map[string]any
+	if err := json.Unmarshal(raw, &h); err != nil {
+		t.Fatalf("decode the token header: %v", err)
+	}
+	return h
+}
+
+// describeHeader names a token's header fields for a failure message: its
+// typ, alg, and the names of the rest.
+func describeHeader(h map[string]any) string {
+	keys := make([]string, 0, len(h))
+	for k := range h {
+		keys = append(keys, k)
+	}
+	return fmt.Sprintf("header fields %v, typ %v, alg %v", keys, h["typ"], h["alg"])
+}
+
 // hasAudience reports whether a token's aud claim, a string or a list,
 // contains aud.
 func hasAudience(c map[string]any, aud string) bool {
