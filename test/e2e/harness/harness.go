@@ -262,14 +262,13 @@ func (c *Client) resolveCreated() {
 
 // Concurrently runs calls at once against the tier's instance, each in its
 // own MCP session (with the tier's bearer token when it has one), as
-// concurrent agents would. It connects every session
-// first, then releases the calls together and waits for all of them, and
-// returns one CallOutcome per call, in order. Each call has the per-call
-// timeout. No call fails the test: the test asserts on the outcomes, and
-// registers every papercut they created with Client.Track, and
-// ConcurrentFailureMessage names the calls that failed. Concurrently fails
-// the test only when a session cannot connect, before any call is made. The
-// sessions close when the test ends.
+// concurrent agents would. It connects every session first, then releases
+// the calls together and waits for all of them, and returns one CallOutcome
+// per call, in order. Each call has the per-call timeout. No call fails the
+// test: the test asserts on the outcomes, and registers every papercut they
+// created with Client.Track, and ConcurrentFailureMessage names the calls
+// that failed. Concurrently fails the test only when a session cannot
+// connect, before any call is made. The sessions close when the test ends.
 func (tr Tier) Concurrently(t *testing.T, calls []Call) []CallOutcome {
 	t.Helper()
 	u := tr.URL(t)

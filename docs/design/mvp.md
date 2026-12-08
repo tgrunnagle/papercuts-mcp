@@ -1594,31 +1594,21 @@ non-zero with a clear message if any are invalid.
     the warm-up, pass or fail. `task test:e2e:vector` runs `go test` with `-timeout 20m`, since
     the tier can outlast Go's default of 10 minutes. `task verify` does not run it.
   - The **kind tier** (`e2e_kind` tag, `test/e2e/kind/`): `task test:e2e:kind`
-    (`scripts/e2e-kind.sh`) proves MCP authorization (§8.1) against a real OIDC issuer. It deletes
-    any leftover cluster, creates a kind cluster, `papercuts-<instance name>-e2e-kind` (names over
-    kind's 49-character limit keep the first 23 characters of the instance name and add 6 hex digits
-    of its checksum), and generates a test CA with `openssl`, which signs the issuer's serving
-    certificate. It builds the image with `task docker:build`, loads it with
-    `kind load docker-image`, and applies the test-only manifests under `test/e2e/kind/manifests/`:
-    Postgres (the image `deploy/docker-compose.yml` names), Keycloak served over TLS with an
-    imported realm, and the server with auth enabled, embeddings off, `PAPERCUTS_AUTH_ISSUER` set to
-    Keycloak's in-cluster `https` URL, `PAPERCUTS_AUTH_AUDIENCE` set to the Keycloak client
-    `papercuts`, `PAPERCUTS_AUTH_RESOURCE` set to the exact loopback URL the tests dial through a
-    `kubectl port-forward`, and the test CA trusted through `SSL_CERT_FILE`. The node and Keycloak
-    images are pinned by version and digest. The tests get tokens with the password grant, through
-    Keycloak's own port forward, with a test client whose audience mapper puts `papercuts` in the
-    `aud` of both its access token and its ID token. `TestKindUnauthenticated` checks the 401
-    challenge and the protected resource metadata it names (the dialed `resource`, Keycloak as the
-    one authorization server); `TestKindKeycloakToken` completes the handshake, files a papercut,
-    and finds it with the access token, then reads the server pod's log with `kubectl` for the
-    `tools/call` line carrying the token's `sub` and for the absence of the token;
-    `TestKindIDTokenRefused` and `TestKindTamperedToken` check that the ID token (refused by the
-    ID-token guard, for its `at_hash`) and an access token with one signature byte changed get 401
-    with `error="invalid_token"`. On a failure it prints the server's and Keycloak's logs; it
-    deletes the cluster unless `KEEP=1`. The issuer is Keycloak, not Dex: every Dex access token is
-    an ID token bound to a random value, `at_hash` included, which the ID-token guard refuses.
-    `task verify` does not run the tier, and CI's `e2e-kind` job ships disabled (`if: false`);
-    `AGENTS.md` makes it a local check for every non-trivial change.
+    (`scripts/e2e-kind.sh`) proves MCP authorization (§8.1) against a real OIDC issuer. It runs a
+    kind cluster with Postgres, the server with auth enabled, and Keycloak served over TLS with a
+    certificate from a test CA the run generates, from the test-only manifests under
+    `test/e2e/kind/manifests/`. The server's `PAPERCUTS_AUTH_ISSUER` is Keycloak's in-cluster
+    `https` URL, its `PAPERCUTS_AUTH_AUDIENCE` the Keycloak client `papercuts`, and its
+    `PAPERCUTS_AUTH_RESOURCE` exactly the loopback URL the tests dial through a
+    `kubectl port-forward`, so the protected resource metadata names the URL a client used. The
+    tests get Keycloak tokens with the password grant and cover the unauthenticated 401 and its
+    metadata, an access token driving the MCP tools (with its `sub` in the request log and no token
+    in any log line), and the refusal of the ID token, by the ID-token guard, and of a tampered
+    token. The issuer is Keycloak, not Dex: every Dex access token is an ID token bound to a random
+    value, `at_hash` included, which the ID-token guard refuses. The script's header lists its steps
+    and the cluster name rule, and `test/e2e/kind/doc.go` the tests. `task verify` does not run the
+    tier, and CI's `e2e-kind` job ships disabled (`if: false`); `AGENTS.md` makes it a local check
+    for every non-trivial change.
   - **Mainline scenarios:** a mainline scenario is one agent workflow the design names as a primary
     use (§1, and the built-in skills of §8.4), driven end to end through MCP calls against the
     deployed instance. Where a skill's prompt renders ready-made tool calls (the fenced `json`
