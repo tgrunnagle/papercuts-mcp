@@ -125,6 +125,30 @@ jobs:
       # removes it.
       - run: task test:e2e:vector
 
+  # The e2e kind tier: a kind cluster running the server with auth enabled and
+  # Keycloak as its OIDC issuer (scripts/e2e-kind.sh). Disabled on purpose:
+  # if: false keeps it from ever running, and AGENTS.md makes the tier a local
+  # check instead. The ubuntu-latest image ships kind and kubectl; enabling
+  # the job means replacing the if.
+  e2e-kind:
+    if: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+      # Creates the cluster, builds and loads the image, deploys Postgres,
+      # Keycloak, and the server, runs test/e2e/kind against them, and
+      # deletes the cluster.
+      - run: task test:e2e:kind
+
   # The server image (docs/design/mvp.md § 10). The checks: scripts/ci-image.sh.
   docker:
     if: github.event_name == 'push' || !github.event.pull_request.draft

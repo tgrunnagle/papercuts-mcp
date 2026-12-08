@@ -1,11 +1,16 @@
 // Package harness is the shared client the e2e tiers drive a deployed
 // instance with (docs/design/mvp.md § 11). Its client is compiled only with
-// the e2e or e2e_vector build tag; the pure helpers below it have none, so
-// task test checks them without a deployment.
+// the e2e, e2e_vector, or e2e_kind build tag; the pure helpers below it have
+// none, so task test checks them without a deployment.
 //
 //   - Tier names a tier's task target. A test gets the instance URL, or an MCP
 //     session, through its tier, and fails naming that target when
 //     PAPERCUTS_E2E_URL is unset.
+//   - Tier.WithBearer gives a tier a bearer token: its Status requests, its
+//     sessions (Connect, Concurrently), and ConnectSessionBearer send it in
+//     the Authorization header. The kind tier, whose server has auth enabled,
+//     uses it; the compose tiers leave it unset and connect without
+//     credentials.
 //   - Client calls a tool and fails the test with the tool's message on an
 //     unexpected isError.
 //   - RunTag is unique to one run of a test binary. RepoName (RepoNameFor

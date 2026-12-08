@@ -1,0 +1,11 @@
+# The kind cluster of the e2e kind tier (task test:e2e:kind; see AGENTS.md).
+# scripts/e2e-kind.sh creates it with kind create cluster --config. One node is
+# enough: the tier runs Postgres, Keycloak, and the server, one replica each.
+#
+# The node image is pinned by version and digest, the digest kind's release
+# notes publish for it (docs/design/mvp.md § 10).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f

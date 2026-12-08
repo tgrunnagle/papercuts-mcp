@@ -165,6 +165,18 @@ tasks:
     cmds:
       - '"{{.BASH}}" scripts/deploy.sh e2e-vector'
 
+  # The kind tier (build tag e2e_kind) drives the server with auth enabled in
+  # a kind cluster, papercuts-<instance name>-e2e-kind, with Keycloak as its
+  # OIDC issuer; see scripts/e2e-kind.sh. Not part of verify: AGENTS.md makes
+  # it a local check for every non-trivial change, and its CI job is disabled.
+  test:e2e:kind:
+    desc: Run the e2e kind tier against a fresh kind cluster with auth on and Keycloak as the issuer (needs Docker, kind, kubectl, openssl; KEEP=1 keeps it)
+    preconditions: [*bash-precondition]
+    env:
+      KEEP: '{{.KEEP}}'
+    cmds:
+      - '"{{.BASH}}" scripts/e2e-kind.sh'
+
   verify:
     desc: Run every verification tier (lint, test, test:integration, test:e2e), stopping at the first failure
     cmds:

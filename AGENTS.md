@@ -10,24 +10,32 @@ verification a change owes before it is pushed.
 |---|---|---|
 | Go | everything | the toolchain `go.mod` selects |
 | [Task](https://taskfile.dev) | running the targets below | 3.x |
-| Docker, with Docker Compose | `task test:integration`, `task test:e2e`, `task test:e2e:vector`, and the deploy targets | Compose 2.20 or later |
-| curl | `task deploy`, `task test:e2e`, and `task test:e2e:vector` poll the server's `/readyz` with it | any; Git Bash, macOS, and most Linux installs include it |
+| Docker, with Docker Compose | `task test:integration`, `task test:e2e`, `task test:e2e:vector`, `task test:e2e:kind`, and the deploy targets | Compose 2.20 or later |
+| curl | `task deploy`, `task test:e2e`, `task test:e2e:vector`, and `task test:e2e:kind` poll the server's `/readyz` with it | any; Git Bash, macOS, and most Linux installs include it |
+| [kind](https://kind.sigs.k8s.io) | `task test:e2e:kind` creates its cluster with it | v0.31.0 or later (the kind tier pins v0.31.0's `kindest/node` image) |
+| kubectl | `task test:e2e:kind` deploys to its cluster, forwards ports, and reads logs with it | any current release |
+| openssl | `task test:e2e:kind` generates its test CA with it | OpenSSL or LibreSSL; Git Bash, macOS, and most Linux installs include it |
 | Git for Windows | Windows only: its Git Bash runs `scripts/*.sh` | any current release |
 
 Install them with:
 
-- **macOS:** `brew install go go-task` and `brew install --cask docker` (Docker Desktop).
+- **macOS:** `brew install go go-task kind kubernetes-cli` and `brew install --cask docker`
+  (Docker Desktop). macOS ships `openssl` (LibreSSL).
 - **Linux:** Go from <https://go.dev/doc/install>; Docker Engine and the Compose plugin from
   <https://docs.docker.com/engine/install/>; Task with
   `go install github.com/go-task/task/v3/cmd/task@latest` (or a package from
-  <https://taskfile.dev/installation/>).
-- **Windows:** `winget install GoLang.Go Task.Task Git.Git Docker.DockerDesktop`.
+  <https://taskfile.dev/installation/>); kind with `go install sigs.k8s.io/kind@v0.31.0` (or a
+  binary from <https://kind.sigs.k8s.io/docs/user/quick-start/#installation>); kubectl from
+  <https://kubernetes.io/docs/tasks/tools/>; `openssl` from the distribution's package.
+- **Windows:** `winget install GoLang.Go Task.Task Git.Git Docker.DockerDesktop Kubernetes.kind
+  Kubernetes.kubectl`. Git Bash includes `openssl`, and Docker Desktop a `kubectl` too.
   `Taskfile.yml` finds Git for Windows' `bash.exe` itself, through `git --exec-path`, so it does
   not matter that WSL's `bash` in `C:\Windows\System32` may come first on `PATH`. `git` itself must
   be on `PATH`.
 
 Then run `task setup` once. It checks the prerequisites (only a missing `go` fails it; Docker
-problems are warnings), downloads the Go modules, and builds the pinned golangci-lint.
+problems and a missing kind, kubectl, or openssl are warnings), downloads the Go modules, and
+builds the pinned golangci-lint.
 
 **Windows checkouts made before `.gitattributes` landed** still have CRLF files, and `task lint`
 reports every Go file as unformatted. Refresh the checkout once, on a clean tree (commit or set
@@ -53,7 +61,8 @@ pinned tools.
 | `task test:integration` | Runs the unit and integration tests (build tag `integration`) against a Postgres container | Go, a reachable Docker daemon; fails without one |
 | `task test:e2e` | Deploys a fresh `<instance name>-e2e` instance, runs the e2e tests (build tag `e2e`, under `test/e2e/`) against it, and removes it; `KEEP=1` keeps it (`task test:e2e KEEP=1` works in every shell) | Go, a reachable Docker daemon, curl; fails without Docker |
 | `task test:e2e:vector` | Runs the **vector tier**: deploys a fresh `<instance name>-e2e-vector` instance with the `embeddings` profile (Ollama serving the pinned model, read from the **model volume**), runs the vector-tier tests (build tag `e2e_vector`, under `test/e2e/vector/`) against it, and removes it; `KEEP=1` keeps it. Not part of `task verify` | Go, a reachable Docker daemon, curl; the Ollama image (about 8.6 GB), registry access the first time it fills the model volume, and about 1 GB of RAM per instance |
-| `task lint` | Runs golangci-lint, including the gofmt check, over the integration-, e2e-, and e2e_vector-tagged code too | Go |
+| `task test:e2e:kind` | Runs the **kind tier**: creates a fresh **kind cluster** running Postgres, the server with auth enabled, and Keycloak as its OIDC issuer over TLS, runs the kind-tier tests (build tag `e2e_kind`, under `test/e2e/kind/`) against it through port forwards, prints the server's and Keycloak's logs when a test fails, and deletes the cluster; `KEEP=1` keeps it. Not part of `task verify` | Go, a reachable Docker daemon, curl, kind, kubectl, openssl; registry access for the node, Keycloak, and Postgres images, and about 2 GB of RAM per cluster |
+| `task lint` | Runs golangci-lint, including the gofmt check, over the integration-, e2e-, e2e_vector-, and e2e_kind-tagged code too | Go |
 | `task fmt` | Formats every Go file with gofmt | Go |
 | `task docker:build` | Builds the server image from `deploy/Dockerfile` as `papercuts-mcp:local`; `IMAGE=` and `VERSION=` override the tag and the stamped version | a reachable Docker daemon |
 | `task deploy` | Builds the image and starts (or replaces) this checkout's instance, waits for `/readyz`, and prints its URL | a reachable Docker daemon, curl |
@@ -97,6 +106,22 @@ the server and run the e2e tests without colliding with the others.
   removes it, since every checkout shares it; remove it with
   `docker volume rm papercuts-ollama-models` when no vector-tier instance is running, and the next
   run fills it again.
+- **Kind tier**: the e2e tests of MCP authorization against a real OIDC issuer, under
+  `test/e2e/kind/` (build tag `e2e_kind`), run by `task test:e2e:kind` (`scripts/e2e-kind.sh`)
+  against a kind cluster. The cluster runs Postgres (the image `deploy/docker-compose.yml` pins),
+  the server with `PAPERCUTS_AUTH_ENABLED=true`, and Keycloak, served over TLS with a certificate
+  from a test CA the run generates, from the test-only manifests under `test/e2e/kind/manifests/`.
+  The tests reach the server and Keycloak through `kubectl port-forward` on loopback ports, and
+  the server's `PAPERCUTS_AUTH_RESOURCE` is the forwarded URL.
+- **Kind cluster**: `papercuts-<instance name>-e2e-kind`. kind cannot create a cluster whose name is
+  longer than 49 characters (its node's hostname, `<cluster>-control-plane`, is at most 63), so
+  for a longer name the cluster is `papercuts-<first 23 characters of the instance name>-<6 hex
+  digits of the instance name's cksum>-e2e-kind`; the target prints the name it uses, and
+  `kind get clusters` lists it. Its kubeconfig goes to a temporary file, never `~/.kube/config`,
+  and its server image is `<cluster>-papercuts:e2e`. A kept cluster (`KEEP=1`) is removed by the
+  next run of the target, or with `kind delete cluster --name <cluster>` and
+  `docker image rm <cluster>-papercuts:e2e`; `kind export kubeconfig --name <cluster>` gives
+  `kubectl` access to it.
 
 `task deploy` prints the instance name and the server URL, for example `http://127.0.0.1:55012`;
 the MCP endpoint is that URL plus `/mcp`. To find the URL again, run `task deploy` again (it
@@ -116,7 +141,8 @@ instance on the port from any checkout, and `task deploy:down` in the checkout t
 works too.
 
 `task test:e2e` uses its own instance, `<instance name>-e2e`, and `task test:e2e:vector` its own,
-`<instance name>-e2e-vector`, so neither touches the one `task deploy` started.
+`<instance name>-e2e-vector`, so neither touches the one `task deploy` started; `task test:e2e:kind`
+deploys no compose instance, only its kind cluster.
 `task test:e2e:vector` sets `COMPOSE_PROFILES=embeddings` and `EMBEDDING_ENABLED=true` itself;
 every other target deploys without Ollama. Instances stay until `task deploy:down`;
 `task deploy:list` shows the leftovers, and `PAPERCUTS_INSTANCE=<name> task deploy:down` removes
@@ -130,6 +156,9 @@ one from any checkout. None of these targets touch the default project `papercut
 - A change to search, the duplicate check, embeddings, or the deploy stack (`deploy/`,
   `scripts/deploy.sh`, `test/e2e/compose.vector.yml`) also runs the vector tier
   (`task test:e2e:vector`) locally. `task verify` does not run it; CI does, in the `e2e-vector` job.
+- A non-trivial change also runs the kind tier (`task test:e2e:kind`) locally. Neither
+  `task verify` nor CI runs it: its CI job, `e2e-kind`, is disabled on purpose.
 - A change is trivial only when it touches nothing but Markdown, comments, or `.github/` metadata
   other than workflows.
-- The pull request description lists the tiers that ran (lint, unit, integration, e2e, e2e vector).
+- The pull request description lists the tiers that ran (lint, unit, integration, e2e, e2e vector,
+  e2e kind).

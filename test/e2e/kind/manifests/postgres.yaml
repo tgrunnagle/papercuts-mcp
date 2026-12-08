@@ -1,0 +1,71 @@
+# Postgres for the e2e kind tier. Test-only, like test/e2e/compose.vector.yml:
+# not a supported way to deploy papercuts-mcp.
+#
+# scripts/e2e-kind.sh replaces __POSTGRES_IMAGE__ with the image of the
+# postgres service in deploy/docker-compose.yml, so a bump there updates this
+# tier too. The password is the fixed local-only one the deploy targets use;
+# the database is reachable only inside the cluster, and the data lives in an
+# emptyDir that goes with the cluster.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres
+  namespace: papercuts
+stringData:
+  password: papercuts-local-only
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: papercuts
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: __POSTGRES_IMAGE__
+          env:
+            - name: POSTGRES_USER
+              value: papercuts
+            - name: POSTGRES_DB
+              value: papercuts
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: password
+          ports:
+            - containerPort: 5432
+          # Over TCP: on an empty data directory the entrypoint first runs a
+          # temporary socket-only server, which a socket probe reports ready.
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "papercuts", "-d", "papercuts"]
+            periodSeconds: 2
+            failureThreshold: 60
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: papercuts
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432

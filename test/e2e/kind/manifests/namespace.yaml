@@ -1,0 +1,5 @@
+# The namespace every workload of the e2e kind tier runs in.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: papercuts

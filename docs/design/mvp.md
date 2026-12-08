@@ -116,12 +116,16 @@ test/e2e/harness/         the e2e tiers' shared client: tool calls, run tags, cl
 test/e2e/vector/          the e2e vector tier (build tag `e2e_vector`; run by `task test:e2e:vector`),
                           deployed with the compose override test/e2e/compose.vector.yml (the
                           shared read-only model volume)
+test/e2e/kind/            the e2e kind tier (build tag `e2e_kind`; run by `task test:e2e:kind`): MCP
+                          authorization against Keycloak in a kind cluster, with the test-only
+                          manifests under test/e2e/kind/manifests/
 deploy/                   Dockerfile, docker-compose.yml
 .dockerignore             limits the image build context to the Go sources
 .github/                  CI workflow (ci.yml), Dependabot config
-scripts/                  shell scripts the Taskfile runs through Git Bash or bash (check-prereqs.sh, deploy.sh)
-Taskfile.yml              setup, build, test, test:integration, test:e2e, test:e2e:vector, lint, fmt, verify,
-                          deploy, deploy:down, deploy:list; pins golangci-lint
+scripts/                  shell scripts the Taskfile runs through Git Bash or bash (check-prereqs.sh, deploy.sh,
+                          e2e-kind.sh)
+Taskfile.yml              setup, build, test, test:integration, test:e2e, test:e2e:vector, test:e2e:kind, lint,
+                          fmt, verify, deploy, deploy:down, deploy:list; pins golangci-lint
 AGENTS.md                 targets, prerequisites, and the verification a change owes
 CLAUDE.md                 imports AGENTS.md for Claude Code
 ```
@@ -1557,8 +1561,10 @@ non-zero with a clear message if any are invalid.
 - **e2e (deployed instance):** Go tests under `test/e2e/` with the `e2e` build tag drive a deployed
   instance over HTTP, so they cover the image, the compose file, and the configuration as shipped.
   They differ from the in-process MCP tests above, which serve the handler on `httptest`.
-  There are two tiers, sharing a harness (`test/e2e/harness`) that connects, calls tools, and fails
-  a test with the tool's message on an unexpected `isError`. Each test writes under `repo_name`
+  There are three tiers, sharing a harness (`test/e2e/harness`) that connects, calls tools, and
+  fails a test with the tool's message on an unexpected `isError`. Its bearer option
+  (`Tier.WithBearer`) sends an access token in the `Authorization` header of every request and
+  session; only the kind tier sets it. Each test writes under `repo_name`
   values built from a run tag unique to one run of the suite and filters on them, and resolves every
   papercut it created as `invalid` when it ends, so reruns against a kept instance neither see nor
   match earlier runs' papercuts (the duplicate check spans every repo, §7.4, but checks no
@@ -1587,6 +1593,22 @@ non-zero with a clear message if any are invalid.
     report of the other. A cleanup registered before the stop starts `ollama` again and repeats
     the warm-up, pass or fail. `task test:e2e:vector` runs `go test` with `-timeout 20m`, since
     the tier can outlast Go's default of 10 minutes. `task verify` does not run it.
+  - The **kind tier** (`e2e_kind` tag, `test/e2e/kind/`): `task test:e2e:kind`
+    (`scripts/e2e-kind.sh`) proves MCP authorization (§8.1) against a real OIDC issuer. It runs a
+    kind cluster with Postgres, the server with auth enabled, and Keycloak served over TLS with a
+    certificate from a test CA the run generates, from the test-only manifests under
+    `test/e2e/kind/manifests/`. The server's `PAPERCUTS_AUTH_ISSUER` is Keycloak's in-cluster
+    `https` URL, its `PAPERCUTS_AUTH_AUDIENCE` the Keycloak client `papercuts`, and its
+    `PAPERCUTS_AUTH_RESOURCE` exactly the loopback URL the tests dial through a
+    `kubectl port-forward`, so the protected resource metadata names the URL a client used. The
+    tests get Keycloak tokens with the password grant and cover the unauthenticated 401 and its
+    metadata, an access token driving the MCP tools (with its `sub` in the request log and no token
+    in any log line), and the refusal of the ID token, by the ID-token guard, and of a tampered
+    token. The issuer is Keycloak, not Dex: every Dex access token is an ID token bound to a random
+    value, `at_hash` included, which the ID-token guard refuses. The script's header lists its steps
+    and the cluster name rule, and `test/e2e/kind/doc.go` the tests. `task verify` does not run the
+    tier, and CI's `e2e-kind` job ships disabled (`if: false`); `AGENTS.md` makes it a local check
+    for every non-trivial change.
   - **Mainline scenarios:** a mainline scenario is one agent workflow the design names as a primary
     use (§1, and the built-in skills of §8.4), driven end to end through MCP calls against the
     deployed instance. Where a skill's prompt renders ready-made tool calls (the fenced `json`
@@ -1612,7 +1634,7 @@ non-zero with a clear message if any are invalid.
     shares at most one non-stop title word with, and has title trigram similarity under 0.3 to,
     every papercut in either duplicate-check pool at that point.
 
-  Without `PAPERCUTS_E2E_URL` every test in either tier fails rather than skips, naming its task
+  Without `PAPERCUTS_E2E_URL` every test in any tier fails rather than skips, naming its task
   target.
 - **Container smoke test (CI):** `docker compose up` with `COMPOSE_PROFILES=` (empty, so Ollama
   and the model pull are skipped) and `EMBEDDING_ENABLED=false`, wait for `/readyz`, run one MCP
@@ -1622,9 +1644,10 @@ non-zero with a clear message if any are invalid.
   `scripts/ci-image.sh`: multi-arch digest pins, size under 30 MB, non-root user and no shell, the
   environment and version stamp, and a container beside pgvector reaching Docker health `healthy`.
 - **CI (GitHub Actions):** `gofmt`/`golangci-lint` (with the `integration`,
-  `e2e`, and `e2e_vector` tags, so the integration tests and both e2e tiers are linted too), `task test`,
+  `e2e`, `e2e_vector`, and `e2e_kind` tags, so the integration tests and every e2e tier are linted too), `task test`,
   `task test:integration`, `task test:e2e`, which builds the image, and `task test:e2e:vector` (the
-  `e2e-vector` job, which first frees the runner's disk for the Ollama image). To keep CI cheap, draft
+  `e2e-vector` job, which first frees the runner's disk for the Ollama image). The `e2e-kind` job,
+  which would run `task test:e2e:kind`, is disabled with `if: false`. To keep CI cheap, draft
   pull requests run nothing; the checks run when a PR is ready for review and on pushes to `main`.
   The integration and e2e suites run on pull requests too.
 
