@@ -127,6 +127,7 @@ services:
       PAPERCUTS_AUTH_RESOURCE:
       PAPERCUTS_AUTH_AUDIENCE:
       PAPERCUTS_AUTH_SCOPES:
+      PAPERCUTS_AUTH_TOKEN_PROFILE:
     # Loopback by default, because auth is off by default, and with auth the
     # server still speaks plain HTTP: anything else belongs behind a
     # TLS-terminating proxy. To publish elsewhere change

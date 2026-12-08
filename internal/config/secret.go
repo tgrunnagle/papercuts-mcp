@@ -91,6 +91,7 @@ func (a Auth) attrs() []slog.Attr {
 		slog.String("resource", a.Resource),
 		slog.String("audience", a.Audience),
 		slog.String("scopes", strings.Join(a.Scopes, " ")),
+		slog.String("token_profile", a.TokenProfile),
 	}
 }
 

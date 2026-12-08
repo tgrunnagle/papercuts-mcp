@@ -43,11 +43,23 @@ const (
 	EnvAuthResource              = "PAPERCUTS_AUTH_RESOURCE"
 	EnvAuthAudience              = "PAPERCUTS_AUTH_AUDIENCE"
 	EnvAuthScopes                = "PAPERCUTS_AUTH_SCOPES"
+	EnvAuthTokenProfile          = "PAPERCUTS_AUTH_TOKEN_PROFILE"
 )
 
 // MaxEmbeddingDimensions is the largest vector pgvector's HNSW index supports
 // on the vector type (docs/design/mvp.md § 6.4).
 const MaxEmbeddingDimensions = 2000
+
+// Token profiles accepted by PAPERCUTS_AUTH_TOKEN_PROFILE: the rules a JWT
+// access token must meet (docs/design/mvp.md § 8.1).
+const (
+	// TokenProfileLenient is the default: a typ header, when present, of
+	// at+jwt or JWT.
+	TokenProfileLenient = "lenient"
+	// TokenProfileRFC9068 narrows the typ rule to at+jwt, as RFC 9068 § 4
+	// requires of a resource server.
+	TokenProfileRFC9068 = "rfc9068"
+)
 
 // Log formats accepted by PAPERCUTS_LOG_FORMAT.
 const (
@@ -119,6 +131,9 @@ type Auth struct {
 	Audience string
 	// Scopes are required on every request; empty when none are.
 	Scopes []string
+	// TokenProfile is TokenProfileLenient or TokenProfileRFC9068. Load sets
+	// it; the zero value means TokenProfileLenient.
+	TokenProfile string
 }
 
 // Embedding holds the EMBEDDING_* variables.
@@ -359,6 +374,7 @@ func (p *parser) auth() Auth {
 		a.Audience = v
 	}
 	a.Scopes = p.scopes(EnvAuthScopes)
+	a.TokenProfile = p.oneOf(EnvAuthTokenProfile, TokenProfileLenient, TokenProfileLenient, TokenProfileRFC9068)
 	return a
 }
 

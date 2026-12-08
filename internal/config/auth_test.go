@@ -43,7 +43,7 @@ func TestLoadAuthValid(t *testing.T) {
 	}{
 		{"audience defaults to the resource", nil, Auth{
 			Enabled: true, Issuer: "https://idp.example/realms/x", Resource: "https://papercuts.example/mcp",
-			Audience: "https://papercuts.example/mcp",
+			Audience: "https://papercuts.example/mcp", TokenProfile: TokenProfileLenient,
 		}},
 		{"audience override and scopes", map[string]string{
 			EnvAuthAudience: "api://papercuts",
@@ -51,20 +51,21 @@ func TestLoadAuthValid(t *testing.T) {
 		}, Auth{
 			Enabled: true, Issuer: "https://idp.example/realms/x", Resource: "https://papercuts.example/mcp",
 			Audience: "api://papercuts", Scopes: []string{"papercuts", "read", "write"},
+			TokenProfile: TokenProfileLenient,
 		}},
 		{"loopback http", map[string]string{
 			EnvAuthIssuer:   "http://127.0.0.1:5556/dex",
 			EnvAuthResource: "http://localhost:8080/mcp",
 		}, Auth{
 			Enabled: true, Issuer: "http://127.0.0.1:5556/dex", Resource: "http://localhost:8080/mcp",
-			Audience: "http://localhost:8080/mcp",
+			Audience: "http://localhost:8080/mcp", TokenProfile: TokenProfileLenient,
 		}},
 		{"ipv6 loopback and an issuer without a path", map[string]string{
 			EnvAuthIssuer:   "http://[::1]:5556",
 			EnvAuthResource: "https://h.example/papercuts/mcp",
 		}, Auth{
 			Enabled: true, Issuer: "http://[::1]:5556", Resource: "https://h.example/papercuts/mcp",
-			Audience: "https://h.example/papercuts/mcp",
+			Audience: "https://h.example/papercuts/mcp", TokenProfile: TokenProfileLenient,
 		}},
 	}
 	for _, tc := range cases {
@@ -77,6 +78,37 @@ func TestLoadAuthValid(t *testing.T) {
 				t.Errorf("auth = %+v, want %+v", c.Auth, tc.want)
 			}
 		})
+	}
+}
+
+// TestLoadAuthTokenProfile covers #64 AC1.1 and AC1.2: unset is lenient, the
+// two profile names are taken as given, and any other value, the empty string
+// included, fails with one error for the variable naming both profiles.
+func TestLoadAuthTokenProfile(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"\x00unset", TokenProfileLenient},
+		{"lenient", TokenProfileLenient},
+		{"rfc9068", TokenProfileRFC9068},
+	} {
+		c, err := Load(authEnv(map[string]string{EnvAuthTokenProfile: tc.value}), ScopeServe)
+		if err != nil {
+			t.Errorf("%s=%q: Load: %v", EnvAuthTokenProfile, tc.value, err)
+			continue
+		}
+		if c.Auth.TokenProfile != tc.want {
+			t.Errorf("%s=%q: token profile %q, want %q", EnvAuthTokenProfile, tc.value, c.Auth.TokenProfile, tc.want)
+		}
+	}
+	for _, v := range []string{"strict", "RFC9068", ""} {
+		_, err := Load(authEnv(map[string]string{EnvAuthTokenProfile: v}), ScopeServe)
+		fes := fieldErrors(t, err)
+		if len(fes) != 1 || fes[0].Var != EnvAuthTokenProfile {
+			t.Errorf("%s=%q: %v; want one error for %s", EnvAuthTokenProfile, v, err, EnvAuthTokenProfile)
+			continue
+		}
+		if !strings.Contains(fes[0].Reason, TokenProfileLenient) || !strings.Contains(fes[0].Reason, TokenProfileRFC9068) {
+			t.Errorf("%s=%q: reason %q, want it to name %s and %s", EnvAuthTokenProfile, v, fes[0].Reason, TokenProfileLenient, TokenProfileRFC9068)
+		}
 	}
 }
 
@@ -153,6 +185,8 @@ func TestLoadAuthScope(t *testing.T) {
 		EnvAuthResource: "http://idp.example",
 		EnvAuthAudience: "",
 		EnvAuthScopes:   `"`,
+		// #64 AC1.3.
+		EnvAuthTokenProfile: "bogus",
 	}
 
 	disabled := map[string]string{EnvAuthEnabled: "false"}
@@ -203,7 +237,7 @@ func TestAuthFormatting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "auth=[enabled=true issuer=https://idp.example/realms/x resource=https://papercuts.example/mcp audience=https://papercuts.example/mcp scopes=a b]"
+	want := "auth=[enabled=true issuer=https://idp.example/realms/x resource=https://papercuts.example/mcp audience=https://papercuts.example/mcp scopes=a b token_profile=lenient]"
 	if s := c.String(); !strings.Contains(s, want) {
 		t.Errorf("String() = %q; want it to contain %q", s, want)
 	}

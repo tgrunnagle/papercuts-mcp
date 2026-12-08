@@ -134,11 +134,12 @@ else
 fi
 
 # --- #60 AC5.2: the auth variables pass through only when set ----------------
-auth_vars='["PAPERCUTS_AUTH_AUDIENCE","PAPERCUTS_AUTH_ENABLED","PAPERCUTS_AUTH_ISSUER","PAPERCUTS_AUTH_RESOURCE","PAPERCUTS_AUTH_SCOPES"]'
+auth_vars='["PAPERCUTS_AUTH_AUDIENCE","PAPERCUTS_AUTH_ENABLED","PAPERCUTS_AUTH_ISSUER","PAPERCUTS_AUTH_RESOURCE","PAPERCUTS_AUTH_SCOPES","PAPERCUTS_AUTH_TOKEN_PROFILE"]'
 cfg_auth=$(PAPERCUTS_AUTH_ENABLED=true PAPERCUTS_AUTH_ISSUER=https://idp.example/realms/x \
 	PAPERCUTS_AUTH_RESOURCE=https://papercuts.example/mcp PAPERCUTS_AUTH_AUDIENCE=api://papercuts \
-	PAPERCUTS_AUTH_SCOPES='papercuts read' compose --profile '*' config --format json)
-want_auth='{"PAPERCUTS_AUTH_AUDIENCE":"api://papercuts","PAPERCUTS_AUTH_ENABLED":"true","PAPERCUTS_AUTH_ISSUER":"https://idp.example/realms/x","PAPERCUTS_AUTH_RESOURCE":"https://papercuts.example/mcp","PAPERCUTS_AUTH_SCOPES":"papercuts read"}'
+	PAPERCUTS_AUTH_SCOPES='papercuts read' PAPERCUTS_AUTH_TOKEN_PROFILE=rfc9068 \
+	compose --profile '*' config --format json)
+want_auth='{"PAPERCUTS_AUTH_AUDIENCE":"api://papercuts","PAPERCUTS_AUTH_ENABLED":"true","PAPERCUTS_AUTH_ISSUER":"https://idp.example/realms/x","PAPERCUTS_AUTH_RESOURCE":"https://papercuts.example/mcp","PAPERCUTS_AUTH_SCOPES":"papercuts read","PAPERCUTS_AUTH_TOKEN_PROFILE":"rfc9068"}'
 got_auth=$(jqr -cS --argjson vars "$auth_vars" '.services.papercuts.environment | with_entries(select(.key as $k | $vars | index($k)))' <<<"$cfg_auth")
 if [ "$got_auth" = "$want_auth" ]; then
 	pass "the auth variables set in the shell reach the papercuts service"
