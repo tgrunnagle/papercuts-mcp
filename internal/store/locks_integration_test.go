@@ -73,23 +73,33 @@ func TestSharedLockAllowsConcurrentWrites(t *testing.T) {
 	b := create(t, s, "second writer", nil).Papercut.ID
 
 	// Each writer holds its transaction open until the other is inside its
-	// own, so both hold the shared lock at once.
+	// own, so both hold the shared lock at once, and then until the other has
+	// counted the locks too: a writer that committed first would release its
+	// lock before the other counted it.
 	inA, inB := make(chan struct{}), make(chan struct{})
-	write := func(id int64, mine, theirs chan struct{}) error {
+	countedA, countedB := make(chan struct{}), make(chan struct{})
+	write := func(id int64, in, theirIn, counted, theirCounted chan struct{}) error {
 		return s.WriteTx(ctx, func(tx pgx.Tx) error {
 			if _, err := s.AppendAddendum(ctx, tx, store.NewAddendum{PapercutID: id, Kind: papercuts.AddendumOccurrence}); err != nil {
 				return err
 			}
-			close(mine)
+			close(in)
 			select {
-			case <-theirs:
+			case <-theirIn:
 			case <-time.After(10 * time.Second):
 				return errors.New("the other writer never got its lock")
 			}
 			var held int
-			if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_locks
+			err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_locks
 				WHERE locktype = 'advisory' AND mode = 'ShareLock' AND granted
-				  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&held); err != nil {
+				  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&held)
+			close(counted)
+			select {
+			case <-theirCounted:
+			case <-time.After(10 * time.Second):
+				return errors.New("the other writer never counted the locks")
+			}
+			if err != nil {
 				return err
 			}
 			if held < 2 {
@@ -99,8 +109,8 @@ func TestSharedLockAllowsConcurrentWrites(t *testing.T) {
 		})
 	}
 	errc := make(chan error, 2)
-	go func() { errc <- write(a, inA, inB) }()
-	go func() { errc <- write(b, inB, inA) }()
+	go func() { errc <- write(a, inA, inB, countedA, countedB) }()
+	go func() { errc <- write(b, inB, inA, countedB, countedA) }()
 	for range 2 {
 		if err := <-errc; err != nil {
 			t.Error(err)
