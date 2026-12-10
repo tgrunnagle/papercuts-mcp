@@ -19,6 +19,13 @@ vars:
   GOLANGCI_LINT_DIR: '{{.ROOT_DIR}}/bin/tools/golangci-lint-{{.GOLANGCI_LINT_VERSION}}-{{.GOVERSION}}'
   GOLANGCI_LINT: '{{.GOLANGCI_LINT_DIR}}/golangci-lint{{exeExt}}'
 
+  # GoReleaser builds the release binaries (.goreleaser.yaml). It is pinned
+  # here, built the same way as golangci-lint, and run by both
+  # `task release:snapshot` and the release workflow's `task release`.
+  GORELEASER_VERSION: v2.20.5
+  GORELEASER_DIR: '{{.ROOT_DIR}}/bin/tools/goreleaser-{{.GORELEASER_VERSION}}-{{.GOVERSION}}'
+  GORELEASER: '{{.GORELEASER_DIR}}/goreleaser{{exeExt}}'
+
   BINARY: bin/papercuts-mcp{{exeExt}}
 
   # The bash that runs scripts/*.sh. On Windows a bare `bash` usually resolves
@@ -84,6 +91,40 @@ tasks:
       GOBIN: '{{.GOLANGCI_LINT_DIR}}'
     cmds:
       - go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}}
+
+  goreleaser:
+    internal: true
+    status:
+      - test -f "{{.GORELEASER}}"
+    env:
+      GOTOOLCHAIN: '{{.GOVERSION}}'
+      GOBIN: '{{.GORELEASER_DIR}}'
+    cmds:
+      - go install github.com/goreleaser/goreleaser/v2@{{.GORELEASER_VERSION}}
+
+  # The release binaries, archives, and checksums in dist/, built as the
+  # release workflow builds them, but unsigned and unpublished. Works on a
+  # dirty tree and without a tag. SKIP lists the GoReleaser steps to skip; the
+  # default also skips the SBOMs, which need syft on PATH, and CI's
+  # release-snapshot job passes SKIP=sign to build them.
+  release:snapshot:
+    desc: Build the release archives into dist/ without signing or publishing (SKIP=sign also makes SBOMs, with syft)
+    deps: [goreleaser]
+    cmds:
+      - '"{{.GORELEASER}}" check'
+      - '"{{.GORELEASER}}" release --snapshot --clean --skip={{.SKIP | default "sign,sbom"}}'
+
+  # The real release: run only by .github/workflows/release.yml on a version
+  # tag. It needs GITHUB_TOKEN, cosign and syft on PATH, and a GitHub OIDC
+  # token for keyless signing.
+  release:
+    desc: Publish the GitHub release for the tag at HEAD (release workflow only)
+    deps: [goreleaser]
+    preconditions:
+      - sh: test -n "$GITHUB_ACTIONS"
+        msg: task release runs in the release workflow only; use task release:snapshot locally.
+    cmds:
+      - '"{{.GORELEASER}}" release --clean'
 
   fmt:
     desc: Format every Go file with gofmt

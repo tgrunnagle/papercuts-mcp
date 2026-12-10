@@ -3,12 +3,14 @@
 #
 #   docker build -f deploy/Dockerfile .
 #
-# Both base images are pinned by the digest of their multi-arch index, so the
-# build runs natively on amd64 and arm64. The build stage's Go version must be
+# Both base images are pinned by the digest of their multi-arch index. The
+# build stage runs on the build platform and cross-compiles for the target one,
+# so a multi-platform build (the release workflow's linux/amd64 and
+# linux/arm64) needs no emulation. The build stage's Go version must be
 # at least the go directive in go.mod, patch release included (the image sets
 # GOTOOLCHAIN=local); TestDockerfileGoVersionCoversGoMod checks it.
 
-FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -17,7 +19,9 @@ COPY internal/ internal/
 # VERSION is stamped into `papercuts-mcp version`; scripts/deploy.sh passes
 # git describe.
 ARG VERSION=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+# Set by BuildKit for the platform being built.
+ARG TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
 	-o /out/papercuts-mcp ./cmd/papercuts-mcp
 
 FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5

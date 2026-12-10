@@ -48,7 +48,7 @@ func moduleRoot() (string, error) {
 var (
 	// dockerfileGo matches the build stage's base image, golang:<x.y> or
 	// golang:<x.y.z>.
-	dockerfileGo = regexp.MustCompile(`(?mi)^FROM\s+golang:(\d+\.\d+(?:\.\d+)?)[@\s-]`)
+	dockerfileGo = regexp.MustCompile(`(?mi)^FROM\s+(?:--\S+\s+)*golang:(\d+\.\d+(?:\.\d+)?)[@\s-]`)
 	// goModGo matches the go directive, go <x.y> or go <x.y.z>.
 	goModGo = regexp.MustCompile(`(?m)^go\s+(\d+\.\d+(?:\.\d+)?)\s*$`)
 )

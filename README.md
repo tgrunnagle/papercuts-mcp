@@ -498,6 +498,40 @@ embedder instead of disabling them.
 The image's `HEALTHCHECK` runs `papercuts-mcp healthcheck`, which sends `GET /healthz` to the
 server inside the container, so `docker ps` shows the container's health.
 
+## Releases
+
+Each [GitHub release](https://github.com/tgrunnagle/papercuts-mcp/releases) ships:
+
+- the server image, `ghcr.io/tgrunnagle/papercuts-mcp:<version>` (also `:<major>.<minor>` and
+  `:latest` for releases that are not pre-releases), for `linux/amd64` and `linux/arm64`. Use it in
+  place of `docker build` in [Run without compose](#run-without-compose);
+- the `papercuts-mcp` binary for Linux, macOS, and Windows on amd64 and arm64, one archive each,
+  with an SPDX SBOM per archive (`<archive>.sbom.json`);
+- `checksums.txt`, listing every archive and SBOM, and its Sigstore bundle
+  `checksums.txt.sigstore.json`.
+
+The release workflow signs `checksums.txt` and the image with keyless cosign, so the signing
+identity is the workflow itself, and records GitHub build provenance attestations for every archive
+and the image. The image also carries a BuildKit SBOM and SLSA provenance. To verify a download
+(the release notes give the same commands with the version filled in):
+
+```sh
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/tgrunnagle/papercuts-mcp/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --ignore-missing -c checksums.txt
+gh attestation verify papercuts-mcp_<version>_linux_amd64.tar.gz --repo tgrunnagle/papercuts-mcp
+```
+
+and the image:
+
+```sh
+cosign verify ghcr.io/tgrunnagle/papercuts-mcp:<version> \
+  --certificate-identity "https://github.com/tgrunnagle/papercuts-mcp/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/tgrunnagle/papercuts-mcp:<version> --repo tgrunnagle/papercuts-mcp
+```
+
 ## Commands
 
 The binary's subcommands, for example through
@@ -529,6 +563,7 @@ Builds and tests run through [Task](https://taskfile.dev) targets on macOS, Linu
   Docker volume `papercuts-ollama-models`; `AGENTS.md` says how to remove it.
 - `task lint` runs golangci-lint, including the gofmt check.
 - `task docker:build` builds the server image.
+- `task release:snapshot` builds the release archives into `dist/`, unsigned and unpublished.
 - `task verify` runs lint, unit, integration, and e2e tests, stopping at the first failure.
 
 ## Security

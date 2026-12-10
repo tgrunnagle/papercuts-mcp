@@ -6,11 +6,15 @@ name: CI
 # (docs/design/mvp.md § 11); the e2e and e2e-vector jobs build the Docker
 # image and run their tier against a deployed instance. The docker job checks
 # the image itself, and the smoke job runs the compose stack as a user would.
+# The release-snapshot job builds the release archives as a release would.
+# The release workflow (release.yml) calls this workflow on a version tag and
+# releases only if every job passes.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
@@ -175,3 +179,31 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/ci-smoke.sh
+
+  # The release archives, built by GoReleaser from .goreleaser.yaml as the
+  # release workflow builds them, with their SBOMs, but unsigned and
+  # unpublished, so a change that breaks the release shows up before a tag.
+  release-snapshot:
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # Taskfile.yml holds the GoReleaser pin.
+          cache-dependency-path: |
+            go.sum
+            Taskfile.yml
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+      # Puts syft on PATH for GoReleaser's SBOM step; release.yml pins the
+      # same version.
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.57.2
+      - run: task release:snapshot SKIP=sign
