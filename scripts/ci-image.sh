@@ -56,8 +56,9 @@ cleanup() {
 trap cleanup EXIT
 
 # --- AC2.2: both FROM lines pin a multi-arch index by digest -----------------
-# Docker accepts FROM in any case. Fewer than the two stages' references means
-# the pattern missed some, which must not pass as a clean check.
+# Docker accepts FROM in any case; flags such as --platform are skipped. Fewer
+# than the two stages' references means the pattern missed some, which must not
+# pass as a clean check.
 from_count=0
 while read -r ref; do
 	from_count=$((from_count + 1))
@@ -72,7 +73,7 @@ while read -r ref; do
 	else
 		fail "FROM $ref is not a multi-arch index with linux/amd64 and linux/arm64 (platforms: ${platforms:-none})"
 	fi
-done < <(grep -i '^[[:space:]]*FROM[[:space:]]' deploy/Dockerfile | sed 's/^[[:space:]]*[A-Za-z]\{4\}[[:space:]]\{1,\}\([^[:space:]]\{1,\}\).*/\1/')
+done < <(grep -i '^[[:space:]]*FROM[[:space:]]' deploy/Dockerfile | sed 's/^[[:space:]]*[A-Za-z]\{4\}\([[:space:]]\{1,\}--[^[:space:]]*\)*[[:space:]]\{1,\}\([^[:space:]]\{1,\}\).*/\2/')
 if [ "$from_count" -lt 2 ]; then
 	fail "found $from_count FROM image reference(s) in deploy/Dockerfile, want at least 2 (build and runtime stages)"
 fi

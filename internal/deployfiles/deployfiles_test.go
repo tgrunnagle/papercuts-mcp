@@ -48,6 +48,7 @@ func TestGoVersions(t *testing.T) {
 		wantErr                 bool
 	}{
 		{"patch versions", "FROM golang:1.27.4@sha256:abc AS build\n", "module m\n\ngo 1.27.0\n", "1.27.4", "1.27.0", false},
+		{"platform flag", "FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:abc AS build\n", "module m\n\ngo 1.27\n", "1.27.4", "1.27", false},
 		{"minor only", "FROM golang:1.28 AS build\n", "module m\n\ngo 1.27\n", "1.28", "1.27", false},
 		{"variant tag", "FROM golang:1.27.4-alpine AS build\n", "module m\ngo 1.27\n", "1.27.4", "1.27", false},
 		{"lowercase from", "from golang:1.27.4 as build\n", "module m\ngo 1.27\n", "1.27.4", "1.27", false},

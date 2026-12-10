@@ -65,6 +65,8 @@ pinned tools.
 | `task lint` | Runs golangci-lint, including the gofmt check, over the integration-, e2e-, e2e_vector-, and e2e_kind-tagged code too | Go |
 | `task fmt` | Formats every Go file with gofmt | Go |
 | `task docker:build` | Builds the server image from `deploy/Dockerfile` as `papercuts-mcp:local`; `IMAGE=` and `VERSION=` override the tag and the stamped version | a reachable Docker daemon |
+| `task release:snapshot` | Builds the release archives and checksums into `dist/` with the pinned GoReleaser, as the release workflow does, but unsigned and unpublished; `SKIP=sign` also makes the SBOMs, which needs [syft](https://github.com/anchore/syft) on `PATH` | Go |
+| `task release` | Publishes the GitHub release for the tag at HEAD. Run only by `.github/workflows/release.yml`; it fails outside GitHub Actions | Go, cosign, syft, `GITHUB_TOKEN` |
 | `task deploy` | Builds the image and starts (or replaces) this checkout's instance, waits for `/readyz`, and prints its URL | a reachable Docker daemon, curl |
 | `task deploy:fixed` | Like `task deploy`, but publishes the server on `127.0.0.1:PORT` (default 28080) instead of a port Docker picks; `task deploy:fixed PORT=9000` picks another | a reachable Docker daemon, curl |
 | `task deploy:fixed:down` | Removes the instance published on `127.0.0.1:PORT` (default 28080), whichever checkout deployed it, as `task deploy:down` would; `PORT=` matches `task deploy:fixed`'s | a reachable Docker daemon |
@@ -149,10 +151,42 @@ every other target deploys without Ollama. Instances stay until `task deploy:dow
 one from any checkout. None of these targets touch the default project `papercuts` that a bare
 `docker compose up` uses.
 
+## Releases
+
+Pushing a tag `v<major>.<minor>.<patch>` (with a suffix such as `-rc.1` for a pre-release) on a
+commit of `main` runs `.github/workflows/release.yml`. It fails at once for a commit that is not
+on `main`, reruns the CI workflow on that commit, then pushes the multi-arch image to
+`ghcr.io/tgrunnagle/papercuts-mcp` and runs GoReleaser (`.goreleaser.yaml`) to publish the GitHub
+release; the README's Releases section lists what a release ships and how to verify it. GoReleaser
+is pinned in `Taskfile.yml`, and syft, cosign, BuildKit, and the SBOM scanner in the workflow. CI's
+`release-snapshot` job runs `task release:snapshot SKIP=sign` on every pull request, so a change
+that breaks the release build fails before a tag. The ancestry check only catches mistakes, since
+the tagged commit supplies the workflow file; a repository ruleset on `v*` tags decides who can
+release.
+
+```sh
+git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0
+```
+
+Only the highest release version gets the image's `latest` tag and GitHub's Latest marker, so a
+patch to an older line can be released without moving them; pre-releases never get them.
+
+A release is not atomic. The image job pushes the image by digest, and tags it only after checking,
+signing, and attesting it; the GitHub release comes after that. When a run fails:
+
+- **Before the image is tagged:** rerun the failed jobs. An untagged image may be left in the
+  package; delete it from the package's settings if it bothers you.
+- **In the release job:** rerun it. GoReleaser replaces the assets an earlier attempt uploaded,
+  and a release left as a draft is published by the rerun.
+- **To abandon the release:** delete the GitHub release, the tag (`git push origin :refs/tags/<tag>`),
+  and the image versions the run tagged, then fix the problem and release the next patch version
+  rather than reusing the tag.
+
 ## Verification
 
 - Every change runs `task verify` before it is pushed.
 - A non-trivial change also runs the e2e tier (`task test:e2e`) locally; `task verify` includes it.
+- A change to `.goreleaser.yaml` or the release targets also runs `task release:snapshot`.
 - A change to search, the duplicate check, embeddings, or the deploy stack (`deploy/`,
   `scripts/deploy.sh`, `test/e2e/compose.vector.yml`) also runs the vector tier
   (`task test:e2e:vector`) locally. `task verify` does not run it; CI does, in the `e2e-vector` job.
