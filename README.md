@@ -530,3 +530,11 @@ Builds and tests run through [Task](https://taskfile.dev) targets on macOS, Linu
 - `task lint` runs golangci-lint, including the gofmt check.
 - `task docker:build` builds the server image.
 - `task verify` runs lint, unit, integration, and e2e tests, stopping at the first failure.
+
+## Security
+
+Report vulnerabilities privately, as [`SECURITY.md`](SECURITY.md) describes, not in a public issue.
+
+## License
+
+papercuts-mcp is licensed under the [Apache License 2.0](LICENSE).

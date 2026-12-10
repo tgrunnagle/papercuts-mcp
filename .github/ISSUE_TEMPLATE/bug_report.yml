@@ -1,0 +1,59 @@
+name: Bug report
+description: Something in papercuts-mcp does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report security vulnerabilities privately instead; see SECURITY.md.
+        Never paste secrets, tokens, or database passwords into an issue.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Commands, MCP tool calls, or configuration that trigger the problem.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `papercuts-mcp version`, or the commit you built from.
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How the server runs
+      options:
+        - Compose stack (deploy/docker-compose.yml)
+        - Docker image without compose
+        - Binary
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: config
+    attributes:
+      label: Configuration
+      options:
+        - label: Embeddings enabled (`EMBEDDING_ENABLED=true`)
+        - label: Authentication enabled (`PAPERCUTS_AUTH_ENABLED=true`)
+  - type: input
+    id: client
+    attributes:
+      label: MCP client
+      description: The client and its version, if the problem involves one.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The relevant server log lines, with any secrets removed.
+      render: text
