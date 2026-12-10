@@ -154,16 +154,33 @@ one from any checkout. None of these targets touch the default project `papercut
 ## Releases
 
 Pushing a tag `v<major>.<minor>.<patch>` (with a suffix such as `-rc.1` for a pre-release) on a
-commit of `main` runs `.github/workflows/release.yml`. It reruns the CI workflow on that commit, then
-pushes the multi-arch image to `ghcr.io/tgrunnagle/papercuts-mcp` and runs GoReleaser
-(`.goreleaser.yaml`) to publish the GitHub release; the README's Releases section lists what a release
-ships and how to verify it. GoReleaser is pinned in `Taskfile.yml`, and syft and cosign in the
-workflow. CI's `release-snapshot` job runs `task release:snapshot SKIP=sign` on every pull request, so a
-change that breaks the release build fails before a tag.
+commit of `main` runs `.github/workflows/release.yml`. It fails at once for a commit that is not
+on `main`, reruns the CI workflow on that commit, then pushes the multi-arch image to
+`ghcr.io/tgrunnagle/papercuts-mcp` and runs GoReleaser (`.goreleaser.yaml`) to publish the GitHub
+release; the README's Releases section lists what a release ships and how to verify it. GoReleaser
+is pinned in `Taskfile.yml`, and syft, cosign, BuildKit, and the SBOM scanner in the workflow. CI's
+`release-snapshot` job runs `task release:snapshot SKIP=sign` on every pull request, so a change
+that breaks the release build fails before a tag. The ancestry check only catches mistakes, since
+the tagged commit supplies the workflow file; a repository ruleset on `v*` tags decides who can
+release.
 
 ```sh
 git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0
 ```
+
+Only the highest release version gets the image's `latest` tag and GitHub's Latest marker, so a
+patch to an older line can be released without moving them; pre-releases never get them.
+
+A release is not atomic. The image job pushes the image by digest, and tags it only after checking,
+signing, and attesting it; the GitHub release comes after that. When a run fails:
+
+- **Before the image is tagged:** rerun the failed jobs. An untagged image may be left in the
+  package; delete it from the package's settings if it bothers you.
+- **In the release job:** rerun it. GoReleaser replaces the assets an earlier attempt uploaded,
+  and a release left as a draft is published by the rerun.
+- **To abandon the release:** delete the GitHub release, the tag (`git push origin :refs/tags/<tag>`),
+  and the image versions the run tagged, then fix the problem and release the next patch version
+  rather than reusing the tag.
 
 ## Verification
 

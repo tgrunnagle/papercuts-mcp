@@ -69,6 +69,13 @@ changelog:
 release:
   # Tags with a pre-release suffix (v1.0.0-rc.1) make pre-releases.
   prerelease: auto
+  # The release workflow's check job sets MAKE_LATEST: true only when the tag
+  # is the highest release version, so releasing an older patch line does not
+  # take GitHub's Latest marker.
+  make_latest: '{{ envOrDefault "MAKE_LATEST" "true" }}'
+  # A rerun of a failed release workflow replaces the assets an earlier run
+  # uploaded instead of failing on the first one that exists.
+  replace_existing_artifacts: true
   footer: |
     ## Container image
 
