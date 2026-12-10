@@ -56,8 +56,9 @@ cleanup() {
 trap cleanup EXIT
 
 # --- AC2.2: both FROM lines pin a multi-arch index by digest -----------------
-# Docker accepts FROM in any case; flags such as --platform are skipped. Fewer than the two stages' references means
-# the pattern missed some, which must not pass as a clean check.
+# Docker accepts FROM in any case; flags such as --platform are skipped. Fewer
+# than the two stages' references means the pattern missed some, which must not
+# pass as a clean check.
 from_count=0
 while read -r ref; do
 	from_count=$((from_count + 1))

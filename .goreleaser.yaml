@@ -79,17 +79,20 @@ release:
   footer: |
     ## Container image
 
+    The image's tags can move, so pull and verify it by digest:
+
     ```sh
-    docker pull {{ envOrDefault "IMAGE" "ghcr.io/tgrunnagle/papercuts-mcp" }}:{{ .Version }}
+    docker pull {{ envOrDefault "IMAGE" "ghcr.io/tgrunnagle/papercuts-mcp" }}@{{ envOrDefault "IMAGE_DIGEST" "<digest>" }}
     ```
 
-    Digest: `{{ envOrDefault "IMAGE_DIGEST" "unknown" }}`. The image is signed with cosign and carries
-    an SPDX SBOM and SLSA provenance:
+    It is signed with cosign and carries an SPDX SBOM and SLSA provenance:
 
     ```sh
     cosign verify {{ envOrDefault "IMAGE" "ghcr.io/tgrunnagle/papercuts-mcp" }}@{{ envOrDefault "IMAGE_DIGEST" "<digest>" }} \
       --certificate-identity "https://github.com/{{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}/.github/workflows/release.yml@refs/tags/{{ .Tag }}" \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
+    gh attestation verify oci://{{ envOrDefault "IMAGE" "ghcr.io/tgrunnagle/papercuts-mcp" }}@{{ envOrDefault "IMAGE_DIGEST" "<digest>" }} --repo {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }} \
+      --signer-workflow {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}/.github/workflows/release.yml --source-ref refs/tags/{{ .Tag }}
     ```
 
     ## Verifying this release
@@ -105,9 +108,9 @@ release:
     sha256sum --ignore-missing -c checksums.txt
     ```
 
-    The archives and the image also carry GitHub build provenance attestations:
+    The archives also carry GitHub build provenance attestations:
 
     ```sh
-    gh attestation verify papercuts-mcp_{{ .Version }}_linux_amd64.tar.gz --repo {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}
-    gh attestation verify oci://{{ envOrDefault "IMAGE" "ghcr.io/tgrunnagle/papercuts-mcp" }}:{{ .Version }} --repo {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}
+    gh attestation verify papercuts-mcp_{{ .Version }}_linux_amd64.tar.gz --repo {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }} \
+      --signer-workflow {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}/.github/workflows/release.yml --source-ref refs/tags/{{ .Tag }}
     ```
