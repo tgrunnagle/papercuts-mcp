@@ -596,3 +596,67 @@ func TestE2ESearchThenGet(t *testing.T) {
 		t.Errorf("get of the hit = %+v", got.Papercuts)
 	}
 }
+
+// TestE2EGetRecordedVersionsOutsidePage covers #72 AC2.6: with
+// addendum_limit 1, recorded_versions and recorded_commits still reflect an
+// older occurrence that is outside the page.
+func TestE2EGetRecordedVersionsOutsidePage(t *testing.T) {
+	e := newReadEnv(t)
+	id := e.report(t, papercuts.Report{Title: "gh pr view fails on draft pull requests", Context: map[string]any{
+		"repo_name": "org/a", "commit": "aaaaaaa", "versions": map[string]any{"gh": "2.80.0"},
+	}})
+	res, err := e.svc.RecordOccurrence(ctx, papercuts.OccurrenceInput{ID: id, Context: map[string]any{
+		"repo_name": "org/a", "commit": "bbbbbbb", "versions": map[string]any{"gh": "2.106.1"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	occ := res.Occurrence
+	e.addendum(t, id, papercuts.AddendumNote, "the friction is gone with gh 9.9.9")
+
+	out := doGet(t, e.cs, map[string]any{"ids": []int64{id}, "addendum_limit": 1})
+	if len(out.Papercuts) != 1 {
+		t.Fatalf("got %d papercuts", len(out.Papercuts))
+	}
+	p := out.Papercuts[0]
+	if len(p.Addendums) != 1 || p.Addendums[0].Kind != "note" || !p.AddendumsTruncated {
+		t.Fatalf("addendums = %+v (truncated %v), want only the note, truncated", p.Addendums, p.AddendumsTruncated)
+	}
+	gh, ok := p.RecordedVersions["gh"]
+	if !ok || len(p.RecordedVersions) != 1 || gh.Version != "2.106.1" || !gh.SeenAt.Equal(occ.CreatedAt) {
+		t.Errorf("recorded_versions = %+v, want gh 2.106.1 seen at %v", p.RecordedVersions, occ.CreatedAt)
+	}
+	c, ok := p.RecordedCommits["org/a"]
+	if !ok || len(p.RecordedCommits) != 1 || c.Commit != "bbbbbbb" || !c.SeenAt.Equal(occ.CreatedAt) {
+		t.Errorf("recorded_commits = %+v, want org/a bbbbbbb seen at %v", p.RecordedCommits, occ.CreatedAt)
+	}
+}
+
+// TestE2EGetRecordedEmpty covers #72 AC2.8: a papercut with no versions and
+// no commit returns {} for both fields, never null, in structuredContent and
+// in the text block.
+func TestE2EGetRecordedEmpty(t *testing.T) {
+	e := newReadEnv(t)
+	id := e.titled(t, "go test cache is stale")
+	res := call(t, e.cs, mcpserver.GetToolName, map[string]any{"ids": []int64{id}, "addendum_limit": 0})
+	if res.IsError {
+		t.Fatalf("get: %s", resultText(res))
+	}
+	b, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"structuredContent": string(b), "text": resultText(res)} {
+		var out struct {
+			Papercuts []map[string]json.RawMessage `json:"papercuts"`
+		}
+		if err := json.Unmarshal([]byte(text), &out); err != nil || len(out.Papercuts) != 1 {
+			t.Fatalf("%s: %v (%d papercuts)", name, err, len(out.Papercuts))
+		}
+		for _, field := range []string{"recorded_versions", "recorded_commits"} {
+			if got := string(out.Papercuts[0][field]); got != "{}" {
+				t.Errorf("%s: %s = %s, want {}", name, field, got)
+			}
+		}
+	}
+}

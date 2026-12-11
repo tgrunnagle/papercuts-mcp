@@ -19,6 +19,10 @@ const getDescription = "Get full papercuts by id: the original report with its c
 	"Use it after papercuts_search to read a papercut in detail. " +
 	"Addendums are paged: addendum_counts gives the total per kind, and when addendums_truncated is true, " +
 	"call again with that one id and addendum_before set to the id of the oldest addendum returned. " +
+	"recorded_versions maps each tool, plugin, or client key found under a versions context key to the latest " +
+	"version seen for it, and recorded_commits maps each repo_name to the latest commit seen there, each with its seen_at; " +
+	"both come from the report and every occurrence, whatever page of addendums is returned, and are {} when there are none. " +
+	"Compare them with your own environment before you apply a workaround: the friction may be gone. " +
 	"Ids that do not exist are listed in not_found."
 
 // getIn is the papercuts_get input (docs/design/mvp.md § 8.3).
@@ -37,7 +41,7 @@ type getOut struct {
 }
 
 // papercutOut is a full papercut: the report, the metadata, the projection
-// values, and a page of addendums.
+// values, a page of addendums, and the recorded versions and commits.
 type papercutOut struct {
 	ID       int64       `json:"id"`
 	Report   reportOut   `json:"report"`
@@ -49,6 +53,25 @@ type papercutOut struct {
 	Addendums          []addendumOut  `json:"addendums"`
 	AddendumCounts     addendumCounts `json:"addendum_counts"`
 	AddendumsTruncated bool           `json:"addendums_truncated"`
+	// RecordedVersions and RecordedCommits are never null: {} when the
+	// record holds none (docs/design/mvp.md § 4.3).
+	RecordedVersions map[string]recordedVersionOut `json:"recorded_versions"`
+	RecordedCommits  map[string]recordedCommitOut  `json:"recorded_commits"`
+}
+
+// recordedVersionOut is one recorded version: the latest version a report
+// or occurrence context gave for a versions key, and that context's
+// created_at.
+type recordedVersionOut struct {
+	Version string    `json:"version"`
+	SeenAt  time.Time `json:"seen_at"`
+}
+
+// recordedCommitOut is one recorded commit: the latest commit a report or
+// occurrence context gave for a repo_name, and that context's created_at.
+type recordedCommitOut struct {
+	Commit string    `json:"commit"`
+	SeenAt time.Time `json:"seen_at"`
 }
 
 // reportOut is the original, insert-only report (docs/design/mvp.md § 4.1).
@@ -143,6 +166,14 @@ func newPapercut(r papercuts.Record) papercutOut {
 	}
 	for i, a := range r.Addendums {
 		out.Addendums[i] = newAddendum(a)
+	}
+	out.RecordedVersions = make(map[string]recordedVersionOut, len(r.RecordedVersions))
+	for k, v := range r.RecordedVersions {
+		out.RecordedVersions[k] = recordedVersionOut{Version: v.Version, SeenAt: v.SeenAt}
+	}
+	out.RecordedCommits = make(map[string]recordedCommitOut, len(r.RecordedCommits))
+	for k, c := range r.RecordedCommits {
+		out.RecordedCommits[k] = recordedCommitOut{Commit: c.Commit, SeenAt: c.SeenAt}
 	}
 	return out
 }

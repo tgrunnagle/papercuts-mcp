@@ -238,6 +238,14 @@ type (
 		Addendums          []addendumOut  `json:"addendums"`
 		AddendumCounts     map[string]int `json:"addendum_counts"`
 		AddendumsTruncated bool           `json:"addendums_truncated"`
+		RecordedVersions   map[string]struct {
+			Version string    `json:"version"`
+			SeenAt  time.Time `json:"seen_at"`
+		} `json:"recorded_versions"`
+		RecordedCommits map[string]struct {
+			Commit string    `json:"commit"`
+			SeenAt time.Time `json:"seen_at"`
+		} `json:"recorded_commits"`
 	}
 	metadataOut struct {
 		Severity       string         `json:"severity"`

@@ -2,6 +2,7 @@ package papercuts
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -124,4 +125,26 @@ type Record struct {
 	// AddendumsTruncated is true when more addendums of the selected kinds,
 	// older than the last one in Addendums, exist than the read returned.
 	AddendumsTruncated bool
+	// RecordedVersions maps each key found under a versions context key to
+	// its recorded version (docs/design/mvp.md § 4.3), read from the report
+	// and every occurrence, whatever page Addendums holds. A read sets it,
+	// empty when there is none; a write leaves it nil.
+	RecordedVersions map[string]RecordedVersion
+	// RecordedCommits maps each repo_name to its recorded commit
+	// (docs/design/mvp.md § 4.3), read like RecordedVersions.
+	RecordedCommits map[string]RecordedCommit
+}
+
+// RecordedVersion is the latest version a report or occurrence context
+// recorded for one key under versions, and when that context was written.
+type RecordedVersion struct {
+	Version string
+	SeenAt  time.Time
+}
+
+// RecordedCommit is the latest commit a report or occurrence context
+// recorded for one repo_name, and when that context was written.
+type RecordedCommit struct {
+	Commit string
+	SeenAt time.Time
 }

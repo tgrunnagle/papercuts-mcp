@@ -19,6 +19,13 @@ const (
 	MaxAddendumLimitMany = 50
 )
 
+// CommitPattern is the regular expression, in a syntax both Go and
+// PostgreSQL accept, that a context's commit must match to be a recorded
+// commit (docs/design/mvp.md § 4.3). Agents pass the recorded commit to git,
+// so a value that could be read as an option or a shell expression is never
+// returned.
+const CommitPattern = `^[0-9a-f]{7,40}$`
+
 // ErrAddendumNotOwned is returned by Store.Get when GetQuery.AddendumBefore
 // does not name an addendum of the requested papercut.
 var ErrAddendumNotOwned = errors.New("addendum_before does not name an addendum of the requested papercut")
@@ -65,7 +72,8 @@ type GetResult struct {
 
 // Get reads 1 to MaxGetIDs papercuts by id, each with its metadata,
 // projection values, duplicate root, a page of its addendums newest first
-// (docs/design/mvp.md § 4.2), and its addendum counts per kind.
+// (docs/design/mvp.md § 4.2), its addendum counts per kind, and its recorded
+// versions and commits (§ 4.3).
 //
 // Missing ids are returned in NotFound; only a get in which no id exists
 // fails, with a *NotFoundError naming them. Bad parameters return a

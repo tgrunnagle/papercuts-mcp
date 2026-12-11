@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -112,13 +113,15 @@ func (s *Store) InsertPapercut(ctx context.Context, tx pgx.Tx, np NewPapercut) (
 // q.AddendumKinds (every kind when it is empty), older than
 // q.AddendumBefore when that is set. AddendumsTruncated says whether more
 // such addendums exist, and AddendumCounts holds the total per kind,
-// whatever the page. q.AddendumBefore needs exactly one id, and must name an
+// whatever the page; RecordedVersions and RecordedCommits are read from the
+// report and every occurrence, whatever the page, too. q.AddendumBefore needs exactly one id, and must name an
 // addendum of that papercut when it exists, or Get returns
 // papercuts.ErrAddendumNotOwned.
 //
 // Get takes no lock, so it succeeds while maintenance holds the serve key.
-// It reads in one REPEATABLE READ, read-only transaction, so a record and its
-// addendums come from the same snapshot.
+// It reads in one REPEATABLE READ, read-only transaction, so a record, its
+// addendums, its counts, and its recorded versions and commits come from the
+// same snapshot.
 func (s *Store) Get(ctx context.Context, q GetQuery) (found []Record, missing []int64, err error) {
 	if len(q.IDs) < 1 || len(q.IDs) > MaxGetIDs {
 		return nil, nil, fmt.Errorf("get: want 1 to %d ids, got %d", MaxGetIDs, len(q.IDs))
@@ -176,6 +179,8 @@ func getTx(ctx context.Context, tx pgx.Tx, q GetQuery) ([]Record, []int64, error
 		for _, k := range papercuts.AddendumKinds {
 			r.AddendumCounts[k] = 0
 		}
+		r.RecordedVersions = map[string]papercuts.RecordedVersion{}
+		r.RecordedCommits = map[string]papercuts.RecordedCommit{}
 		byID[pc.ID] = &r
 	}
 	if err := rows.Err(); err != nil {
@@ -192,6 +197,9 @@ func getTx(ctx context.Context, tx pgx.Tx, q GetQuery) ([]Record, []int64, error
 			return nil, nil, err
 		}
 		if err := countAddendums(ctx, tx, ids, byID); err != nil {
+			return nil, nil, err
+		}
+		if err := readRecorded(ctx, tx, ids, byID); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -301,6 +309,66 @@ func countAddendums(ctx context.Context, tx pgx.Tx, ids []int64, byID map[int64]
 		}
 		if r, ok := byID[id]; ok {
 			r.AddendumCounts[papercuts.AddendumKind(kind)] = n
+		}
+	}
+	return rows.Err()
+}
+
+// readRecorded sets each papercut's RecordedVersions and RecordedCommits
+// (docs/design/mvp.md § 4.3) in one query. Only the report context and
+// occurrence contexts count, ordered by addendum id with the report first;
+// for each versions key holding a string, and for each repo_name holding a
+// string beside a commit matching papercuts.CommitPattern, the latest
+// context wins.
+func readRecorded(ctx context.Context, tx pgx.Tx, ids []int64, byID map[int64]*Record) error {
+	rows, err := tx.Query(ctx, `
+		WITH c AS (
+		  SELECT p.id AS papercut_id, p.context, p.created_at, 0::bigint AS ord
+		  FROM papercuts p
+		  WHERE p.id = ANY($1)
+		  UNION ALL
+		  SELECT a.papercut_id, a.context, a.created_at, a.id
+		  FROM addendums a
+		  WHERE a.papercut_id = ANY($1) AND a.kind = 'occurrence'
+		)
+		SELECT * FROM (
+		  SELECT DISTINCT ON (c.papercut_id, v.key) false, c.papercut_id, v.key, v.value #>> '{}', c.created_at
+		  FROM c
+		  CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(c.context->'versions') = 'object'
+		                                     THEN c.context->'versions' ELSE '{}'::jsonb END) v
+		  WHERE jsonb_typeof(v.value) = 'string'
+		  ORDER BY c.papercut_id, v.key, c.ord DESC
+		) versions
+		UNION ALL
+		SELECT * FROM (
+		  SELECT DISTINCT ON (c.papercut_id, c.context->>'repo_name') true, c.papercut_id, c.context->>'repo_name',
+		         c.context->>'commit', c.created_at
+		  FROM c
+		  WHERE jsonb_typeof(c.context->'repo_name') = 'string'
+		    AND jsonb_typeof(c.context->'commit') = 'string'
+		    AND c.context->>'commit' ~ '`+papercuts.CommitPattern+`'
+		  ORDER BY c.papercut_id, c.context->>'repo_name', c.ord DESC
+		) commits`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var isCommit bool
+		var id int64
+		var key, value string
+		var seenAt time.Time
+		if err := rows.Scan(&isCommit, &id, &key, &value, &seenAt); err != nil {
+			return err
+		}
+		r, ok := byID[id]
+		if !ok {
+			continue
+		}
+		if isCommit {
+			r.RecordedCommits[key] = papercuts.RecordedCommit{Commit: value, SeenAt: seenAt}
+		} else {
+			r.RecordedVersions[key] = papercuts.RecordedVersion{Version: value, SeenAt: seenAt}
 		}
 	}
 	return rows.Err()
