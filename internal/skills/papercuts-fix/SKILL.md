@@ -68,7 +68,15 @@ not a duplicate). To find them, browse with its id as a JSON integer:
 ## 2. Group and propose a plan
 
 - Group related papercuts: several often share one cause, such as one missing doc section or one
-  fragile test setup. Papercuts linked as `related` are a good place to start.
+  fragile test setup. Papercuts linked as `related` are a good place to start, and so are papercuts
+  whose `root_cause` names the same thing.
+- Once you know what actually causes a papercut, and its title names only one symptom of it (a
+  title naming one failing test, say, when the cause is a server bug that fails every test that
+  polls it), add a `root_cause` with `papercuts_add_addendum`: `kind: "root_cause"` and a one-line
+  `body` of at most 300 characters. Every summary shows the latest one as `root_cause`, and search
+  and the duplicate check read it like the title, so reports of the cause's other symptoms find
+  this papercut. Keep the longer explanation (how you found it, what it breaks, why) in a `note`,
+  not in the root cause. A root cause is accepted on a resolved papercut too, for a post-mortem.
 - Rank the groups by impact: occurrences, severity, and how recently they were seen.
 - Propose a fix plan before changing anything. For each group give the papercut ids, the cause,
   the change (a doc, a skill, a guard, a test, a tool, a process, or code), and how you will check

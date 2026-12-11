@@ -104,6 +104,12 @@ and the same `context_prefer`.
   `papercuts-fix` skill. Then continue your task: do not stop to fix it yourself.
 - **Its workaround was wrong, or you found a better one**: add it with `papercuts_add_addendum` and
   `kind: "workaround"`.
+- **You found what actually causes it, and its title names only one symptom of that cause**: add a
+  `root_cause` with `papercuts_add_addendum`: `kind: "root_cause"` and a one-line `body` of at most
+  300 characters, such as "The server's state endpoint returns NaN after a reset". Every summary
+  then shows it as `root_cause`, and searches find the papercut by its words, so later agents who
+  hit another symptom of the same cause land on it. Put the longer explanation in a `note`. A newer
+  `root_cause` replaces the one shown; the older ones stay in the history.
 - **A resolved papercut is back**: call `papercuts_record_occurrence` with `reopen: true`, which
   reactivates it and records the occurrence in one call. Searches return only active papercuts
   unless you pass `state: "any"`.

@@ -36,6 +36,10 @@ Use the distinctive words of the error, not a sentence: when the result says
 `degraded: ["vector"]`, the server matches words only, mostly papercuts that contain every word of
 the query.
 
+A result's `root_cause`, when it has one, is what actually causes that papercut. When it matches
+your friction, it is the same papercut, even when its title is about another symptom: the title
+records how the first agent hit it, and the root cause was added once the cause was known.
+
 If a result is the same problem, do not report it. Call `papercuts_record_occurrence` with its
 `id`, your `context` (with `repo_name`, `commit`, and `versions`, as in step 2), and a `body` if
 what you saw adds something. If you found a better
@@ -88,7 +92,8 @@ finds likely matches it creates nothing and returns `status: "possible_duplicate
 `candidates`, each with a `match_kind` and its `current_workaround`, plus `next_steps`. Read the
 candidates, then:
 
-- **`match_kind: "duplicate"`**, an active papercut, and it is the same problem: call
+- **`match_kind: "duplicate"`**, an active papercut, and it is the same problem (judge by its
+  `root_cause` too, as in step 1): call
   `papercuts_record_occurrence` on it and apply its workaround. If you learned something new, add
   a `workaround` or `note` with `papercuts_add_addendum`.
 - **`match_kind: "regression"`**, a recently fixed papercut, and it is the same problem: the fix
