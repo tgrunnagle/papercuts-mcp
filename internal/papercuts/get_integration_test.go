@@ -192,3 +192,45 @@ func TestGetRecordedEmpty(t *testing.T) {
 	checkVersions(t, res.Records[1], map[string]string{"gh": "2.80.0"})
 	checkCommits(t, res.Records[1], map[string]string{"org/a": "abcdef1"})
 }
+
+// TestGetRecordedVersionEmptyString checks that an empty string is a string:
+// it is recorded like any other version, and a later empty value replaces an
+// earlier one (docs/design/mvp.md § 4.3 counts every string value).
+func TestGetRecordedVersionEmptyString(t *testing.T) {
+	e := newEnv(t)
+	id := e.reportWith(t, "kubectl port-forward drops after idle", map[string]any{"versions": map[string]any{"kubectl": "1.31.0", "kind": ""}})
+	checkVersions(t, e.get(t, id), map[string]string{"kubectl": "1.31.0", "kind": ""})
+	e.occurrenceWith(t, id, map[string]any{"versions": map[string]any{"kubectl": ""}})
+	checkVersions(t, e.get(t, id), map[string]string{"kubectl": "", "kind": ""})
+}
+
+// TestGetRecordedLatestByID checks that two occurrences sharing one
+// created_at, written in one transaction, are ordered by id: the higher id
+// wins (docs/design/mvp.md § 4.2).
+func TestGetRecordedLatestByID(t *testing.T) {
+	e := newEnv(t)
+	id := e.reportWith(t, "go mod tidy drops a needed replace", map[string]any{"versions": map[string]any{"go": "1.25.0"}})
+	var occ []papercuts.Addendum
+	if err := e.st.WriteTx(ctx, func(tx pgx.Tx) error {
+		for _, c := range []map[string]any{
+			{"versions": map[string]any{"go": "1.26.0"}, "repo_name": "org/a", "commit": "aaaaaaa"},
+			{"versions": map[string]any{"go": "1.27.0"}, "repo_name": "org/a", "commit": "bbbbbbb"},
+		} {
+			a, err := e.st.AppendAddendum(ctx, tx, papercuts.NewAddendum{PapercutID: id, Kind: papercuts.AddendumOccurrence, Context: c})
+			if err != nil {
+				return err
+			}
+			occ = append(occ, a)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first, second := occ[0], occ[1]
+	if !first.CreatedAt.Equal(second.CreatedAt) || second.ID <= first.ID {
+		t.Fatalf("occurrences %d at %v and %d at %v, want one created_at and ascending ids", first.ID, first.CreatedAt, second.ID, second.CreatedAt)
+	}
+	r := e.get(t, id)
+	checkVersions(t, r, map[string]string{"go": "1.27.0"})
+	checkCommits(t, r, map[string]string{"org/a": "bbbbbbb"})
+}

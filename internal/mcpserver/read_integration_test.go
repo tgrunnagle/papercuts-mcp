@@ -4,6 +4,7 @@ package mcpserver_test
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -599,12 +600,14 @@ func TestE2ESearchThenGet(t *testing.T) {
 
 // TestE2EGetRecordedVersionsOutsidePage covers #72 AC2.6: with
 // addendum_limit 1, recorded_versions and recorded_commits still reflect an
-// older occurrence that is outside the page.
+// older occurrence that is outside the page, and the same holds for a page
+// that addendum_kinds or addendum_before selects.
 func TestE2EGetRecordedVersionsOutsidePage(t *testing.T) {
 	e := newReadEnv(t)
 	id := e.report(t, papercuts.Report{Title: "gh pr view fails on draft pull requests", Context: map[string]any{
 		"repo_name": "org/a", "commit": "aaaaaaa", "versions": map[string]any{"gh": "2.80.0"},
 	}})
+	e.addendum(t, id, papercuts.AddendumNote, "happens only on draft pull requests")
 	res, err := e.svc.RecordOccurrence(ctx, papercuts.OccurrenceInput{ID: id, Context: map[string]any{
 		"repo_name": "org/a", "commit": "bbbbbbb", "versions": map[string]any{"gh": "2.106.1"},
 	}})
@@ -614,21 +617,39 @@ func TestE2EGetRecordedVersionsOutsidePage(t *testing.T) {
 	occ := res.Occurrence
 	e.addendum(t, id, papercuts.AddendumNote, "the friction is gone with gh 9.9.9")
 
-	out := doGet(t, e.cs, map[string]any{"ids": []int64{id}, "addendum_limit": 1})
-	if len(out.Papercuts) != 1 {
-		t.Fatalf("got %d papercuts", len(out.Papercuts))
-	}
-	p := out.Papercuts[0]
-	if len(p.Addendums) != 1 || p.Addendums[0].Kind != "note" || !p.AddendumsTruncated {
-		t.Fatalf("addendums = %+v (truncated %v), want only the note, truncated", p.Addendums, p.AddendumsTruncated)
-	}
-	gh, ok := p.RecordedVersions["gh"]
-	if !ok || len(p.RecordedVersions) != 1 || gh.Version != "2.106.1" || !gh.SeenAt.Equal(occ.CreatedAt) {
-		t.Errorf("recorded_versions = %+v, want gh 2.106.1 seen at %v", p.RecordedVersions, occ.CreatedAt)
-	}
-	c, ok := p.RecordedCommits["org/a"]
-	if !ok || len(p.RecordedCommits) != 1 || c.Commit != "bbbbbbb" || !c.SeenAt.Equal(occ.CreatedAt) {
-		t.Errorf("recorded_commits = %+v, want org/a bbbbbbb seen at %v", p.RecordedCommits, occ.CreatedAt)
+	// Each page leaves the occurrence out: the newest addendum only, notes
+	// only, or the addendums older than the occurrence.
+	for _, c := range []struct {
+		name      string
+		args      map[string]any
+		wantKinds []string
+	}{
+		{"addendum_limit 1", map[string]any{"addendum_limit": 1}, []string{"note"}},
+		{"addendum_kinds note", map[string]any{"addendum_kinds": []string{"note"}}, []string{"note", "note"}},
+		{"addendum_before the occurrence", map[string]any{"addendum_before": occ.ID}, []string{"note"}},
+	} {
+		args := map[string]any{"ids": []int64{id}}
+		maps.Copy(args, c.args)
+		out := doGet(t, e.cs, args)
+		if len(out.Papercuts) != 1 {
+			t.Fatalf("%s: got %d papercuts", c.name, len(out.Papercuts))
+		}
+		p := out.Papercuts[0]
+		var kinds []string
+		for _, a := range p.Addendums {
+			kinds = append(kinds, a.Kind)
+		}
+		if !slices.Equal(kinds, c.wantKinds) {
+			t.Fatalf("%s: addendum kinds = %v, want %v", c.name, kinds, c.wantKinds)
+		}
+		gh, ok := p.RecordedVersions["gh"]
+		if !ok || len(p.RecordedVersions) != 1 || gh.Version != "2.106.1" || !gh.SeenAt.Equal(occ.CreatedAt) {
+			t.Errorf("%s: recorded_versions = %+v, want gh 2.106.1 seen at %v", c.name, p.RecordedVersions, occ.CreatedAt)
+		}
+		cm, ok := p.RecordedCommits["org/a"]
+		if !ok || len(p.RecordedCommits) != 1 || cm.Commit != "bbbbbbb" || !cm.SeenAt.Equal(occ.CreatedAt) {
+			t.Errorf("%s: recorded_commits = %+v, want org/a bbbbbbb seen at %v", c.name, p.RecordedCommits, occ.CreatedAt)
+		}
 	}
 }
 

@@ -113,10 +113,12 @@ func (s *Store) InsertPapercut(ctx context.Context, tx pgx.Tx, np NewPapercut) (
 // q.AddendumKinds (every kind when it is empty), older than
 // q.AddendumBefore when that is set. AddendumsTruncated says whether more
 // such addendums exist, and AddendumCounts holds the total per kind,
-// whatever the page; RecordedVersions and RecordedCommits are read from the
-// report and every occurrence, whatever the page, too. q.AddendumBefore needs exactly one id, and must name an
+// whatever the page. q.AddendumBefore needs exactly one id, and must name an
 // addendum of that papercut when it exists, or Get returns
 // papercuts.ErrAddendumNotOwned.
+//
+// RecordedVersions and RecordedCommits (docs/design/mvp.md § 4.3) are read
+// from the report and every occurrence, whatever the page.
 //
 // Get takes no lock, so it succeeds while maintenance holds the serve key.
 // It reads in one REPEATABLE READ, read-only transaction, so a record, its
