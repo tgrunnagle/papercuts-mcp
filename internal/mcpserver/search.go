@@ -19,6 +19,7 @@ const searchDescription = "Search known papercuts (gotchas, workarounds, known i
 	"Pass your context in context_prefer (e.g. {\"repo_name\": \"org/repo\"}) to rank matching papercuts first, " +
 	"or in context_filter to return only those. " +
 	"Results are summaries with current_workaround cut to 300 characters; call papercuts_get for the full papercut. " +
+	"A result with fix_pr_url is an active papercut with a fix in flight: check that pull request's state before starting another fix. " +
 	"degraded: [\"vector\"] means semantic matching was unavailable for this search."
 
 // searchIn is the papercuts_search input (docs/design/mvp.md § 8.3,

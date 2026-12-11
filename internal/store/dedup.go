@@ -134,10 +134,15 @@ func (s *Store) ScoreDuplicates(ctx context.Context, tx pgx.Tx, q papercuts.Dedu
 // summaryColumns are the columns SummariesTx scans, over summaryFrom, in its
 // scan order. They mirror summaryColumns in internal/search/engine.go, so a
 // candidate has the same summary fields search returns; change both
-// together. repo_name is read only when it is a string.
+// together. repo_name is read only when it is a string; fix_pr_url only
+// while the papercut is active and its metadata context's github.pr_url is a
+// string matching papercuts.FixPRURLPattern.
 const summaryColumns = `p.id, p.title, m.severity::text, m.active, m.resolution::text, m.resolved_at,
 	m.duplicate_of, s.current_workaround, s.occurrence_count, s.last_seen_at, p.created_at,
-	CASE WHEN jsonb_typeof(p.context->'repo_name') = 'string' THEN p.context->>'repo_name' END`
+	CASE WHEN jsonb_typeof(p.context->'repo_name') = 'string' THEN p.context->>'repo_name' END,
+	CASE WHEN m.active AND jsonb_typeof(m.context->'github'->'pr_url') = 'string'
+		AND m.context->'github'->>'pr_url' ~ '` + papercuts.FixPRURLPattern + `'
+		THEN m.context->'github'->>'pr_url' END`
 
 const summaryFrom = `papercuts p
 	JOIN papercut_metadata m ON m.papercut_id = p.id
@@ -160,7 +165,7 @@ func (s *Store) SummariesTx(ctx context.Context, tx pgx.Tx, ids []int64) ([]pape
 			resolution *string
 		)
 		if err := r.Scan(&sm.ID, &sm.Title, &severity, &sm.Active, &resolution, &sm.ResolvedAt,
-			&sm.DuplicateOf, &sm.CurrentWorkaround, &sm.OccurrenceCount, &sm.LastSeenAt, &sm.CreatedAt, &sm.RepoName); err != nil {
+			&sm.DuplicateOf, &sm.CurrentWorkaround, &sm.OccurrenceCount, &sm.LastSeenAt, &sm.CreatedAt, &sm.RepoName, &sm.FixPRURL); err != nil {
 			return papercuts.Summary{}, err
 		}
 		sm.Severity = papercuts.Severity(severity)

@@ -206,6 +206,7 @@ type (
 		OccurrenceCount     int        `json:"occurrence_count"`
 		LastSeenAt          time.Time  `json:"last_seen_at"`
 		RepoName            *string    `json:"repo_name"`
+		FixPRURL            *string    `json:"fix_pr_url"`
 		Score               *float64   `json:"score"`
 		Match               []string   `json:"match"`
 	}
@@ -439,6 +440,27 @@ func doUpdate(t *testing.T, cs *mcp.ClientSession, args map[string]any) updateWr
 	var out updateWriteOut
 	ok(t, cs, mcpserver.UpdateToolName, args, &out)
 	return out
+}
+
+// fixPR is the pull request URL the fix_pr_url tests link.
+const fixPR = "https://github.com/org/repo/pull/8"
+
+// linkPR sets id's metadata context github.pr_url to fixPR, as the fix skill
+// does when the fixing pull request opens.
+func (e *readEnv) linkPR(t *testing.T, id int64) {
+	t.Helper()
+	e.update(t, papercuts.UpdateRequest{
+		ID: id, ContextPatch: papercuts.Some[any](map[string]any{"github": map[string]any{"pr_url": fixPR}}),
+	})
+}
+
+// checkFixPRURL fails the test unless s carries want as fix_pr_url, or no
+// fix_pr_url when want is empty.
+func checkFixPRURL(t *testing.T, where string, s summaryOut, want string) {
+	t.Helper()
+	if deref(s.FixPRURL) != want || (want == "" && s.FixPRURL != nil) {
+		t.Errorf("%s: fix_pr_url = %q (present %v), want %q", where, deref(s.FixPRURL), s.FixPRURL != nil, want)
+	}
 }
 
 // resolveArgs are the arguments of a resolve as fixed with fix links.

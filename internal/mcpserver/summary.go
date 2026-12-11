@@ -31,6 +31,10 @@ type summary struct {
 	CreatedAt           time.Time `json:"created_at"`
 	// RepoName is the report context's repo_name, when it has one.
 	RepoName *string `json:"repo_name,omitempty"`
+	// FixPRURL is the pull request of a fix in flight: the metadata context's
+	// github.pr_url while the papercut is active, when it is a GitHub pull
+	// request URL.
+	FixPRURL *string `json:"fix_pr_url,omitempty"`
 	// Score and Match are set on search results: Score only in query mode.
 	Score *float64                `json:"score,omitempty"`
 	Match []papercuts.MatchReason `json:"match,omitempty"`
@@ -52,6 +56,7 @@ func newSummary(s papercuts.Summary) summary {
 		LastSeenAt:      s.LastSeenAt,
 		CreatedAt:       s.CreatedAt,
 		RepoName:        s.RepoName,
+		FixPRURL:        s.FixPRURL,
 	}
 	if w := s.CurrentWorkaround; w != nil {
 		cut, truncated := truncate(*w, MaxSummaryWorkaround)
