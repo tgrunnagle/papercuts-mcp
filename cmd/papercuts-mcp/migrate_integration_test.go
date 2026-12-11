@@ -260,7 +260,12 @@ func TestMigrateDownAndStatusNeedNoEmbeddingConfig(t *testing.T) {
 		if got := statuses(t, kv)["0002_embedding"]; got != "applied" {
 			t.Errorf("%s: status lists 0002 as %q, want applied", name, got)
 		}
+		// 0003 sits on top of 0002 and needs no embedding config either.
 		code, stdout, stderr := runWith([]string{"migrate", "down"}, kv)
+		if code != 0 || !strings.Contains(stdout, "rolled back 0003_root_cause") {
+			t.Errorf("%s: migrate down = %d, stdout %q, stderr %q", name, code, stdout, stderr)
+		}
+		code, stdout, stderr = runWith([]string{"migrate", "down"}, kv)
 		if code != 0 || !strings.Contains(stdout, "rolled back 0002_embedding") {
 			t.Errorf("%s: migrate down = %d, stdout %q, stderr %q", name, code, stdout, stderr)
 		}

@@ -39,7 +39,13 @@ func corpus(t *testing.T, s *store.Store) []int64 {
 	appendAddendum(t, s, busy, papercuts.AddendumWorkaround, new("second workaround"))
 	appendAddendum(t, s, busy, papercuts.AddendumStateChange, nil)
 	appendAddendum(t, s, busy, papercuts.AddendumOccurrence, nil)
-	return []int64{plain, withW, busy}
+	rooted := create(t, s, "report with root causes", new("restart the server")).Papercut.ID
+	appendAddendum(t, s, rooted, papercuts.AddendumRootCause, new("a race in the reset handler"))
+	appendAddendum(t, s, rooted, papercuts.AddendumWorkaround, new("skip the reset"))
+	appendAddendum(t, s, rooted, papercuts.AddendumNote, new("NaN in the logs"))
+	appendAddendum(t, s, rooted, papercuts.AddendumRootCause, new("the state endpoint returns NaN"))
+	appendAddendum(t, s, rooted, papercuts.AddendumOccurrence, nil)
+	return []int64{plain, withW, busy, rooted}
 }
 
 func wantSnapshot(t *testing.T, pool *pgxpool.Pool, what string, want []string) {
@@ -121,7 +127,7 @@ func TestReindexMarksStaleOnlyOnWorkaroundChange(t *testing.T) {
 		*kept.EmbeddedVersion != *before[ids[0]].EmbeddedVersion || kept.OccurrenceCount != 1 {
 		t.Errorf("row with a correct workaround: %+v, before %+v", kept, before[ids[0]])
 	}
-	for _, id := range ids[1:] {
+	for _, id := range ids[1:3] {
 		got := projection(t, pool, id)
 		if got.EmbeddingVersion != before[id].EmbeddingVersion+1 || *got.EmbeddedVersion != *before[id].EmbeddedVersion {
 			t.Errorf("row %d with a wrong workaround: embedding_version %d -> %d, embedded_version %v -> %v; want +1 and kept",
@@ -137,6 +143,56 @@ func TestReindexMarksStaleOnlyOnWorkaroundChange(t *testing.T) {
 	if w := projection(t, pool, ids[1]).CurrentWorkaround; w == nil || *w != "reboot the router" {
 		t.Errorf("current_workaround = %v, want the report's workaround", w)
 	}
+}
+
+// TestReindexMarksStaleOnRootCauseChange covers #73 AC1.8: reindex derives
+// current_root_cause from the highest-id root_cause addendum, and raises
+// embedding_version only where current_root_cause or current_workaround
+// differed, counting those rows in MarkedStale.
+func TestReindexMarksStaleOnRootCauseChange(t *testing.T) {
+	s, pool := newStore(t)
+	ids := corpus(t, s)
+	plain, rooted := ids[0], ids[3]
+	if rc := projection(t, pool, rooted).CurrentRootCause; rc == nil || *rc != "the state endpoint returns NaN" {
+		t.Fatalf("incremental current_root_cause = %v, want the latest root cause", rc)
+	}
+	want := snapshot(t, pool)
+	exec(t, pool, "UPDATE papercut_search SET embedded_version = embedding_version, embedding_model = 'm'")
+	// rooted loses its root cause, plain gains one it has no addendum for,
+	// and withW gets only a wrong count.
+	exec(t, pool, "UPDATE papercut_search SET current_root_cause = NULL WHERE papercut_id = $1", rooted)
+	exec(t, pool, "UPDATE papercut_search SET current_root_cause = 'wrong' WHERE papercut_id = $1", plain)
+	exec(t, pool, "UPDATE papercut_search SET occurrence_count = 9 WHERE papercut_id = $1", ids[1])
+	before := map[int64]projectionRow{}
+	for _, id := range ids {
+		before[id] = projection(t, pool, id)
+	}
+
+	res := reindex(t, pool)
+	if res.Updated != 3 || res.MarkedStale != 2 || res.Inserted != 0 {
+		t.Errorf("reindex result = %+v, want 3 updated, 2 marked stale", res)
+	}
+	for _, id := range []int64{plain, rooted} {
+		if got := projection(t, pool, id); got.EmbeddingVersion != before[id].EmbeddingVersion+1 {
+			t.Errorf("row %d with a wrong root cause: embedding_version %d -> %d, want +1",
+				id, before[id].EmbeddingVersion, got.EmbeddingVersion)
+		}
+	}
+	if got := projection(t, pool, ids[1]); got.EmbeddingVersion != before[ids[1]].EmbeddingVersion {
+		t.Errorf("row with only a wrong count: embedding_version %d -> %d, want kept",
+			before[ids[1]].EmbeddingVersion, got.EmbeddingVersion)
+	}
+	if got := projection(t, pool, plain).CurrentRootCause; got != nil {
+		t.Errorf("plain current_root_cause = %q, want NULL", *got)
+	}
+	if got := projection(t, pool, rooted).CurrentRootCause; got == nil || *got != "the state endpoint returns NaN" {
+		t.Errorf("rooted current_root_cause = %v, want the latest root_cause addendum", got)
+	}
+	// Apart from the embedding columns this test changed, the rebuild is the
+	// incremental projection.
+	exec(t, pool, "UPDATE papercut_search SET embedded_version = NULL, embedding_model = NULL")
+	exec(t, pool, "UPDATE papercut_search SET embedding_version = embedding_version - 1 WHERE papercut_id = ANY($1)", []int64{plain, rooted})
+	wantSnapshot(t, pool, "after reindex", want)
 }
 
 func TestReindexRefusesWhileServeHoldsLock(t *testing.T) {

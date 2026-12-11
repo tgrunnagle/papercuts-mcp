@@ -103,6 +103,64 @@ func TestWorkaroundMarksStale(t *testing.T) {
 	}
 }
 
+// TestRootCauseMarksStale covers #73 AC1.6 on the write path: a root_cause
+// addendum sets current_root_cause to the highest-id root_cause body, puts it
+// in search_tsv at weight A, and raises embedding_version by 1, so the row
+// is stale; StaleRows then returns it with the root cause.
+func TestRootCauseMarksStale(t *testing.T) {
+	s, pool := newStore(t)
+	id := create(t, s, "test_multiple_episodes_with_reset fails", new("rerun it")).Papercut.ID
+	exec(t, pool, "UPDATE papercut_search SET embedded_version = embedding_version, embedding_model = 'm' WHERE papercut_id = $1", id)
+	before := projection(t, pool, id)
+
+	appendAddendum(t, s, id, papercuts.AddendumRootCause, new("a race in the reset handler"))
+	appendAddendum(t, s, id, papercuts.AddendumRootCause, new("the state endpoint returns NaN"))
+	after := projection(t, pool, id)
+	if after.CurrentRootCause == nil || *after.CurrentRootCause != "the state endpoint returns NaN" {
+		t.Errorf("current_root_cause = %v, want the higher id's body", after.CurrentRootCause)
+	}
+	if after.CurrentWorkaround == nil || *after.CurrentWorkaround != "rerun it" {
+		t.Errorf("current_workaround = %v, want it kept", after.CurrentWorkaround)
+	}
+	if after.EmbeddingVersion != before.EmbeddingVersion+2 {
+		t.Errorf("embedding_version %d -> %d after two root causes, want +2", before.EmbeddingVersion, after.EmbeddingVersion)
+	}
+	if after.EmbeddedVersion == nil || *after.EmbeddedVersion == after.EmbeddingVersion {
+		t.Errorf("row is not stale: embedded_version %v, embedding_version %d", after.EmbeddedVersion, after.EmbeddingVersion)
+	}
+	// The current root cause is at weight A; the superseded one is gone, as
+	// root_cause bodies are not in the weight-D part.
+	if n := count(t, pool, `SELECT count(*) FROM papercut_search
+		WHERE papercut_id = $1 AND search_tsv @@ to_tsquery('simple', 'nan:A & endpoint:A')`, id); n != 1 {
+		t.Errorf("search_tsv %s does not hold the root cause at weight A", after.SearchTSV)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM papercut_search
+		WHERE papercut_id = $1 AND search_tsv @@ to_tsquery('simple', 'handler')`, id); n != 0 {
+		t.Errorf("search_tsv %s still holds the superseded root cause", after.SearchTSV)
+	}
+
+	rows, err := s.StaleRows(ctx, 0, 10)
+	if err != nil || len(rows) != 1 || rows[0].PapercutID != id || rows[0].Version != int32(after.EmbeddingVersion) {
+		t.Fatalf("StaleRows = %+v, %v; want papercut %d at version %d", rows, err, id, after.EmbeddingVersion)
+	}
+	if rc := rows[0].CurrentRootCause; rc == nil || *rc != "the state endpoint returns NaN" {
+		t.Errorf("stale row root cause = %v, want the current root cause", rc)
+	}
+
+	// A later note keeps the root cause in search_tsv and does not mark the
+	// row stale again.
+	appendAddendum(t, s, id, papercuts.AddendumNote, new("seen in CI"))
+	note := projection(t, pool, id)
+	if note.EmbeddingVersion != after.EmbeddingVersion || note.CurrentRootCause == nil {
+		t.Errorf("after a note: embedding_version %d -> %d, current_root_cause %v; want unchanged",
+			after.EmbeddingVersion, note.EmbeddingVersion, note.CurrentRootCause)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM papercut_search
+		WHERE papercut_id = $1 AND search_tsv @@ to_tsquery('simple', 'nan:A')`, id); n != 1 {
+		t.Errorf("search_tsv %s lost the root cause after a note", note.SearchTSV)
+	}
+}
+
 func TestNoteIsSearchable(t *testing.T) {
 	s, pool := newStore(t)
 	id := create(t, s, "note search", nil).Papercut.ID

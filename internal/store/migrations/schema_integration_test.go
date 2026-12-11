@@ -30,6 +30,7 @@ var wantColumns = []string{
 	"column papercut_metadata.resolved_at timestamp with time zone",
 	"column papercut_metadata.severity severity not null default 'medium'::severity",
 	"column papercut_metadata.updated_at timestamp with time zone not null default now()",
+	"column papercut_search.current_root_cause text",
 	"column papercut_search.current_workaround text",
 	"column papercut_search.embedded_version integer",
 	"column papercut_search.embedding vector(768)",
@@ -55,7 +56,7 @@ var wantForeignKeys = []string{
 }
 
 var wantEnums = []string{
-	"enum addendum_kind note,workaround,occurrence,state_change",
+	"enum addendum_kind note,workaround,occurrence,state_change,root_cause",
 	"enum resolution fixed,obsolete,duplicate,wont_fix,invalid",
 	"enum severity low,medium,high",
 }
@@ -153,7 +154,7 @@ func TestAddendumBodyCheck(t *testing.T) {
 	ins := func(kind string) error {
 		return exec(t, pool, "INSERT INTO addendums (papercut_id, kind, body) VALUES ($1, $2, NULL)", id, kind)
 	}
-	for _, kind := range []string{"note", "workaround"} {
+	for _, kind := range []string{"note", "workaround", "root_cause"} {
 		wantCode(t, kind+" with a NULL body", ins(kind), codeCheck)
 	}
 	for _, kind := range []string{"occurrence", "state_change"} {

@@ -23,8 +23,8 @@ type Addendum struct {
 	ID         int64        `json:"id"`
 	PapercutID int64        `json:"papercut_id"`
 	Kind       AddendumKind `json:"kind"`
-	// Body is required for note and workaround, optional for occurrence, and
-	// nil for state_change.
+	// Body is required for note, workaround, and root_cause, optional for
+	// occurrence, and nil for state_change.
 	Body      *string        `json:"body,omitempty"`
 	Context   map[string]any `json:"context"`
 	CreatedAt time.Time      `json:"created_at"`
@@ -51,6 +51,9 @@ type Projection struct {
 	// CurrentWorkaround is the body of the latest workaround addendum, or else
 	// the report's workaround, or nil when there is neither.
 	CurrentWorkaround *string `json:"current_workaround,omitempty"`
+	// CurrentRootCause is the body of the latest root_cause addendum, or nil
+	// when there is none.
+	CurrentRootCause *string `json:"current_root_cause,omitempty"`
 	// OccurrenceCount is 1 (the report) plus the occurrence addendums.
 	OccurrenceCount int `json:"occurrence_count"`
 	// LastSeenAt is the latest created_at among the report and its
@@ -150,11 +153,12 @@ const (
 	AddendumWorkaround  AddendumKind = "workaround"
 	AddendumOccurrence  AddendumKind = "occurrence"
 	AddendumStateChange AddendumKind = "state_change"
+	AddendumRootCause   AddendumKind = "root_cause"
 )
 
 // AddendumKinds lists every addendum kind.
 var AddendumKinds = []AddendumKind{
-	AddendumNote, AddendumWorkaround, AddendumOccurrence, AddendumStateChange,
+	AddendumNote, AddendumWorkaround, AddendumOccurrence, AddendumStateChange, AddendumRootCause,
 }
 
 // AgentWritableKinds lists the kinds an agent may pass to
