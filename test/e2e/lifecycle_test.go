@@ -27,6 +27,11 @@ var (
 	lifecycleOccurrence  = "Hit again while deploying from the second repository."
 	lifecycleWorkaroundB = "Wait for /readyz before running docker compose port."
 	lifecycleWorkaroundA = "Read the URL task deploy prints instead of running docker compose port."
+	// lifecycleRootCause's words other than "the" are in no other text of
+	// the papercut, so lifecycleRootCauseQuery finds it only through its root
+	// cause.
+	lifecycleRootCause      = "Docker publishes the mapping only after the healthcheck succeeds."
+	lifecycleRootCauseQuery = "publishes mapping healthcheck succeeds"
 )
 
 // TestCrossRepoLifecycle follows one papercut across repos and through its
@@ -34,7 +39,9 @@ var (
 // repo A. Agent B, following papercuts-filing in repo B, is blocked as a
 // duplicate across repos, and records an occurrence and a workaround with
 // repo B's context instead. Agent C, starting a task in repo B, finds it
-// through papercuts-check's repo browse. Closed as wont_fix it leaves the
+// through papercuts-check's repo browse. Agent A records its root cause,
+// which a query for the root cause's words finds and shows in the summary.
+// Closed as wont_fix it leaves the
 // duplicate check's pools, so a report of it is created, and that report is
 // resolved as its duplicate; reactivated, it blocks a report again.
 func TestCrossRepoLifecycle(t *testing.T) {
@@ -72,6 +79,24 @@ func TestCrossRepoLifecycle(t *testing.T) {
 	agentA.Call(mcpserver.AddAddendumToolName, map[string]any{"id": id, "kind": "workaround", "body": lifecycleWorkaroundA, "context": ctxA})
 	wantBrowse(t, agentC, "the rendered repo B browse after the second workaround", browseB, id, lifecycleWorkaroundA)
 	wantBrowse(t, agentA, "the repo A browse after the second workaround", browseA, id, lifecycleWorkaroundA)
+
+	// #73 AC1.11: agent A records the root cause, and agent C's query for its
+	// words returns the papercut with the root cause in the summary.
+	added := agentA.Call(mcpserver.AddAddendumToolName, map[string]any{"id": id, "kind": "root_cause", "body": lifecycleRootCause, "context": ctxA})
+	if got := harness.Object(t, added, "papercut")["root_cause"]; got != lifecycleRootCause {
+		t.Errorf("add_addendum root_cause: the summary's root_cause = %v, want %q", got, lifecycleRootCause)
+	}
+	rcQuery := map[string]any{"query": lifecycleRootCauseQuery, "context_filter": map[string]any{"repo_name": repoA}}
+	results := harness.Results(t, agentC.Call(mcpserver.SearchToolName, rcQuery))
+	if ids := harness.IDs(results); !slices.Equal(ids, []any{id}) {
+		t.Fatalf("query %q = %v, want only papercut %v", lifecycleRootCauseQuery, ids, id)
+	}
+	if got := results[0]["root_cause"]; got != lifecycleRootCause {
+		t.Errorf("query %q: root_cause = %v, want %q", lifecycleRootCauseQuery, got, lifecycleRootCause)
+	}
+	if match, _ := results[0]["match"].([]any); !slices.Contains(match, any("fulltext")) {
+		t.Errorf("query %q: match = %v, want fulltext", lifecycleRootCauseQuery, results[0]["match"])
+	}
 
 	// AC2.4: closed as wont_fix, it is in neither pool, so a report with its
 	// exact title is created. Any other papercut in the pools, left by a run
