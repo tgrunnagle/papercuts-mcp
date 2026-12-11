@@ -91,7 +91,7 @@ func (s *Store) InsertPapercut(ctx context.Context, tx pgx.Tx, np NewPapercut) (
 		INSERT INTO papercut_search
 		  (papercut_id, current_workaround, occurrence_count, last_seen_at, search_tsv,
 		   embedding_version, embedded_version, embedding, embedding_model)
-		SELECT p.id, p.workaround, 1, p.created_at, `+searchTSVSQL("p.workaround")+`,
+		SELECT p.id, p.workaround, 1, p.created_at, `+searchTSVSQL("p.workaround", "NULL")+`,
 		       1, CASE WHEN $2::text IS NULL THEN NULL ELSE 1 END, $2::text::vector, $3
 		FROM papercuts p
 		WHERE p.id = $1
@@ -151,7 +151,8 @@ func getTx(ctx context.Context, tx pgx.Tx, q GetQuery) ([]Record, []int64, error
 	rows, err := tx.Query(ctx, `
 		SELECT p.id, p.title, p.description, p.workaround, p.context, p.created_at,
 		       `+metadataColumnsOf("m")+`,
-		       s.papercut_id IS NOT NULL, s.current_workaround, coalesce(s.occurrence_count, 0), coalesce(s.last_seen_at, p.created_at)
+		       s.papercut_id IS NOT NULL, s.current_workaround, s.current_root_cause,
+		       coalesce(s.occurrence_count, 0), coalesce(s.last_seen_at, p.created_at)
 		FROM papercuts p
 		JOIN papercut_metadata m ON m.papercut_id = p.id
 		LEFT JOIN papercut_search s ON s.papercut_id = p.id
@@ -168,7 +169,7 @@ func getTx(ctx context.Context, tx pgx.Tx, q GetQuery) ([]Record, []int64, error
 		var res *string
 		if err := rows.Scan(&pc.ID, &pc.Title, &pc.Description, &pc.Workaround, &pc.Context, &pc.CreatedAt,
 			&md.PapercutID, &sev, &md.Active, &res, &md.ResolutionNote, &md.DuplicateOf, &md.ResolvedAt, &md.Context, &md.UpdatedAt,
-			&hasProjection, &pr.CurrentWorkaround, &pr.OccurrenceCount, &pr.LastSeenAt); err != nil {
+			&hasProjection, &pr.CurrentWorkaround, &pr.CurrentRootCause, &pr.OccurrenceCount, &pr.LastSeenAt); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}

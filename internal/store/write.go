@@ -52,6 +52,9 @@ func (s *Store) LockMetadata(ctx context.Context, tx pgx.Tx, ids ...int64) ([]pa
 //     highest-id workaround addendum (this one, when the caller holds the
 //     metadata lock), search_tsv is recomputed, and embedding_version
 //     increases by 1, so the row is stale.
+//   - root_cause: current_root_cause becomes the body of the papercut's
+//     highest-id root_cause addendum, the same way, search_tsv is
+//     recomputed, and embedding_version increases by 1.
 //   - occurrence: occurrence_count increases by 1 and last_seen_at becomes
 //     GREATEST(last_seen_at, the addendum's created_at).
 //   - state_change: the projection is unchanged.
@@ -89,7 +92,7 @@ func (s *Store) AppendAddendum(ctx context.Context, tx pgx.Tx, na NewAddendum) (
 	switch a.Kind {
 	case papercuts.AddendumNote:
 		update = `UPDATE papercut_search s
-			SET search_tsv = (SELECT ` + searchTSVSQL("s.current_workaround") + ` FROM papercuts p WHERE p.id = s.papercut_id)
+			SET search_tsv = (SELECT ` + searchTSVSQL("s.current_workaround", "s.current_root_cause") + ` FROM papercuts p WHERE p.id = s.papercut_id)
 			WHERE s.papercut_id = $1`
 		args = []any{a.PapercutID}
 	case papercuts.AddendumWorkaround:
@@ -101,10 +104,22 @@ func (s *Store) AppendAddendum(ctx context.Context, tx pgx.Tx, na NewAddendum) (
 		update = `UPDATE papercut_search s
 			SET current_workaround = w.body,
 			    embedding_version = s.embedding_version + 1,
-			    search_tsv = (SELECT ` + searchTSVSQL("w.body") + ` FROM papercuts p WHERE p.id = s.papercut_id)
+			    search_tsv = (SELECT ` + searchTSVSQL("w.body", "s.current_root_cause") + ` FROM papercuts p WHERE p.id = s.papercut_id)
 			FROM (SELECT a.body FROM addendums a
 			      WHERE a.papercut_id = $1 AND a.kind = 'workaround'
 			      ORDER BY a.id DESC LIMIT 1) w
+			WHERE s.papercut_id = $1`
+		args = []any{a.PapercutID}
+	case papercuts.AddendumRootCause:
+		// As for a workaround: the highest-id root_cause body, which may be
+		// one written before a down and re-up of migration 0003.
+		update = `UPDATE papercut_search s
+			SET current_root_cause = r.body,
+			    embedding_version = s.embedding_version + 1,
+			    search_tsv = (SELECT ` + searchTSVSQL("s.current_workaround", "r.body") + ` FROM papercuts p WHERE p.id = s.papercut_id)
+			FROM (SELECT a.body FROM addendums a
+			      WHERE a.papercut_id = $1 AND a.kind = 'root_cause'
+			      ORDER BY a.id DESC LIMIT 1) r
 			WHERE s.papercut_id = $1`
 		args = []any{a.PapercutID}
 	case papercuts.AddendumOccurrence:

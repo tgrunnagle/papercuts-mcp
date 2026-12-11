@@ -93,8 +93,8 @@ func TestDedupVectorCalibration(t *testing.T) {
 	texts := make([]string, 0, 2*len(pairs))
 	for _, p := range pairs {
 		texts = append(texts,
-			papercuts.EmbeddedText(p.Existing.Title, p.Existing.Description, nil),
-			papercuts.EmbeddedText(p.Report.Title, p.Report.Description, nil))
+			papercuts.EmbeddedText(p.Existing.Title, p.Existing.Description, nil, nil),
+			papercuts.EmbeddedText(p.Report.Title, p.Report.Description, nil, nil))
 	}
 	vecs, err := c.EmbedDocuments(context.Background(), texts)
 	if err != nil {

@@ -208,7 +208,7 @@ func (b *Backfill) Pass(ctx context.Context) (PassResult, error) {
 func (b *Backfill) batch(ctx context.Context, rows []store.StaleRow, res *PassResult) (bool, error) {
 	texts := make([]string, len(rows))
 	for i, r := range rows {
-		texts[i] = papercuts.EmbeddedText(r.Title, r.Description, r.CurrentWorkaround)
+		texts[i] = papercuts.EmbeddedText(r.Title, r.Description, r.CurrentRootCause, r.CurrentWorkaround)
 	}
 	vecs, err := b.embedder.EmbedDocuments(ctx, texts)
 	if cerr := ctx.Err(); cerr != nil {

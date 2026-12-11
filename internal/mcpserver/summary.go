@@ -24,11 +24,14 @@ type summary struct {
 	// DuplicateOf is present when the resolution is duplicate.
 	DuplicateOf *int64 `json:"duplicate_of,omitempty"`
 	// CurrentWorkaround is null when the papercut has no workaround.
-	CurrentWorkaround   *string   `json:"current_workaround"`
-	WorkaroundTruncated bool      `json:"workaround_truncated"`
-	OccurrenceCount     int       `json:"occurrence_count"`
-	LastSeenAt          time.Time `json:"last_seen_at"`
-	CreatedAt           time.Time `json:"created_at"`
+	CurrentWorkaround   *string `json:"current_workaround"`
+	WorkaroundTruncated bool    `json:"workaround_truncated"`
+	// RootCause is the papercut's current root cause, present when it has
+	// one. It is at most 300 characters, so it is never cut.
+	RootCause       *string   `json:"root_cause,omitempty"`
+	OccurrenceCount int       `json:"occurrence_count"`
+	LastSeenAt      time.Time `json:"last_seen_at"`
+	CreatedAt       time.Time `json:"created_at"`
 	// RepoName is the report context's repo_name, when it has one.
 	RepoName *string `json:"repo_name,omitempty"`
 	// FixPRURL is the pull request of a fix in flight: the metadata context's
@@ -52,6 +55,7 @@ func newSummary(s papercuts.Summary) summary {
 		Resolution:      s.Resolution,
 		ResolvedAt:      s.ResolvedAt,
 		DuplicateOf:     s.DuplicateOf,
+		RootCause:       s.RootCause,
 		OccurrenceCount: s.OccurrenceCount,
 		LastSeenAt:      s.LastSeenAt,
 		CreatedAt:       s.CreatedAt,

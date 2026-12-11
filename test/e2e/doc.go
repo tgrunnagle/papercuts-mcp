@@ -35,7 +35,8 @@
 //     every one is counted.
 //   - TestCrossRepoLifecycle: a papercut reported in one repo, blocking a
 //     report from another, found there through the occurrence and workaround
-//     recorded with that repo's context, then closed as wont_fix, which takes
+//     recorded with that repo's context, found by a query for the words of
+//     the root cause recorded on it, then closed as wont_fix, which takes
 //     it out of the duplicate check's pools, given a duplicate, and
 //     reactivated, which puts it back.
 //

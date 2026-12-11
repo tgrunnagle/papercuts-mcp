@@ -140,7 +140,7 @@ func TestReportUnrelatedWithOneRowPools(t *testing.T) {
 	e.fixedAt(t, fixed, time.Now().Add(-10*24*time.Hour))
 
 	r := newReport("terraform plan hangs on every run for proxy tags")
-	vs, err := f.EmbedDocuments(ctx, []string{papercuts.EmbeddedText(r.Title, r.Description, nil)})
+	vs, err := f.EmbedDocuments(ctx, []string{papercuts.EmbeddedText(r.Title, r.Description, nil, nil)})
 	if err != nil {
 		t.Fatal(err)
 	}

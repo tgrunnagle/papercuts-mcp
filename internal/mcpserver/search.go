@@ -19,6 +19,8 @@ const searchDescription = "Search known papercuts (gotchas, workarounds, known i
 	"Pass your context in context_prefer (e.g. {\"repo_name\": \"org/repo\"}) to rank matching papercuts first, " +
 	"or in context_filter to return only those. " +
 	"Results are summaries with current_workaround cut to 300 characters; call papercuts_get for the full papercut. " +
+	"A result's root_cause, when present, is what an agent found actually causes it: a papercut whose root_cause matches your friction " +
+	"is probably the same papercut, even when its title names another symptom; read it with papercuts_get to confirm. " +
 	"A result with fix_pr_url is an active papercut with a fix in flight: check that pull request's state before starting another fix. " +
 	"degraded: [\"vector\"] means semantic matching was unavailable for this search."
 

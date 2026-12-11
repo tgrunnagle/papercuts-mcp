@@ -11,11 +11,17 @@ type Embedder interface {
 }
 
 // EmbeddedText is the text embedded for a papercut (docs/design/mvp.md
-// § 6.2): its title, a blank line, and its description, then, when it has a
-// current workaround, a blank line and "Workaround: " with that workaround.
-// The report path and the backfill worker both build it here.
-func EmbeddedText(title, description string, workaround *string) string {
-	s := title + "\n\n" + description
+// § 6.2): its title; when it has a current root cause, a blank line and
+// "Root cause: " with that root cause; a blank line and its description;
+// then, when it has a current workaround, a blank line and "Workaround: "
+// with that workaround. A papercut with neither embeds title, blank line,
+// description. The report path and the backfill worker both build it here.
+func EmbeddedText(title, description string, rootCause, workaround *string) string {
+	s := title
+	if rootCause != nil && *rootCause != "" {
+		s += "\n\nRoot cause: " + *rootCause
+	}
+	s += "\n\n" + description
 	if workaround != nil && *workaround != "" {
 		s += "\n\nWorkaround: " + *workaround
 	}
@@ -35,7 +41,7 @@ func (s *Service) embedReport(ctx context.Context, np NewPapercut) (vec []float3
 	if model == "" {
 		return nil, ""
 	}
-	vs, err := s.embedder.EmbedDocuments(ctx, []string{EmbeddedText(np.Title, np.Description, np.Workaround)})
+	vs, err := s.embedder.EmbedDocuments(ctx, []string{EmbeddedText(np.Title, np.Description, nil, np.Workaround)})
 	if err != nil || len(vs) != 1 || len(vs[0]) == 0 {
 		return nil, ""
 	}

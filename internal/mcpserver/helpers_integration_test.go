@@ -203,6 +203,7 @@ type (
 		DuplicateOf         *int64     `json:"duplicate_of"`
 		CurrentWorkaround   *string    `json:"current_workaround"`
 		WorkaroundTruncated bool       `json:"workaround_truncated"`
+		RootCause           *string    `json:"root_cause"`
 		OccurrenceCount     int        `json:"occurrence_count"`
 		LastSeenAt          time.Time  `json:"last_seen_at"`
 		RepoName            *string    `json:"repo_name"`
@@ -233,6 +234,7 @@ type (
 		} `json:"report"`
 		Metadata           metadataOut    `json:"metadata"`
 		CurrentWorkaround  *string        `json:"current_workaround"`
+		CurrentRootCause   *string        `json:"current_root_cause"`
 		OccurrenceCount    int            `json:"occurrence_count"`
 		LastSeenAt         time.Time      `json:"last_seen_at"`
 		Addendums          []addendumOut  `json:"addendums"`

@@ -47,15 +47,16 @@ func TestEmbeddingDownUpLeavesRowsStale(t *testing.T) {
 			WHERE papercut_id = $1`, id, vectorLiteral(768))
 	}
 
-	res, err := production(t, pool, 0).Down(ctx)
-	if err != nil || res == nil || res.Version != 2 {
-		t.Fatalf("down = %v, %v; want version 2 rolled back", res, err)
+	// 0003 is rolled back first; it needs no dimension either.
+	res, err := production(t, pool, 0).DownTo(ctx, 1)
+	if got := versionsOf(res); err != nil || !slices.Equal(got, []int64{3, 2}) {
+		t.Fatalf("down to 1 = %v, %v; want versions 3 and 2 rolled back", got, err)
 	}
 	if got := columnType(t, pool, "papercut_search", "embedding"); got != "" {
 		t.Fatalf("embedding column survived down as %q", got)
 	}
-	if got := versionsOf(up(t, production(t, pool, 1024))); !slices.Equal(got, []int64{2}) {
-		t.Fatalf("up applied %v, want [2]", got)
+	if got := versionsOf(up(t, production(t, pool, 1024))); !slices.Equal(got, []int64{2, 3}) {
+		t.Fatalf("up applied %v, want [2 3]", got)
 	}
 
 	if got := columnType(t, pool, "papercut_search", "embedding"); got != "vector(1024)" {

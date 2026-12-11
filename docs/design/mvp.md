@@ -65,7 +65,7 @@ OAuth 2.1 resource server that accepts only JWT access tokens from one configure
 | D2 | **Streamable HTTP, stateless mode, single `/mcp` endpoint** | No tool needs server-to-client requests or sessions. Stateless mode makes restarts simple and lets several `serve` processes share one database (migrations, the backfill worker, the duplicate check, and the maintenance commands coordinate through Postgres advisory locks). |
 | D3 | **Postgres 17 + pgvector + pg_trgm** | One datastore covers relational data, JSONB context, full-text, fuzzy, and vector search. |
 | D4 | **pgx/v5 with hand-written SQL; goose for embedded migrations** | Search queries are dynamic (optional filters and sorts), which fits code generators like sqlc badly. goose migrations are embedded with `go:embed`, so the binary is self-contained. |
-| D5 | **Insert-only record, editable metadata, rebuildable search projection** | `papercuts` (the original report) and `addendums` are insert-only; a DB trigger rejects updates. Status, severity, and links live in `papercut_metadata`, which is edited directly through `papercuts_update`. Values derived from the record (current workaround, occurrence count, last seen, search vectors) live in `papercut_search`, are updated in the same transaction as each write, and can be rebuilt from the record (`papercuts-mcp reindex`, which recomputes everything but the vectors; §4.6). The record stays trustworthy, mistakes in status or severity can be corrected, and derived data can't drift permanently. |
+| D5 | **Insert-only record, editable metadata, rebuildable search projection** | `papercuts` (the original report) and `addendums` are insert-only; a DB trigger rejects updates. Status, severity, and links live in `papercut_metadata`, which is edited directly through `papercuts_update`. Values derived from the record (current workaround, current root cause, occurrence count, last seen, search vectors) live in `papercut_search`, are updated in the same transaction as each write, and can be rebuilt from the record (`papercuts-mcp reindex`, which recomputes everything but the vectors; §4.6). The record stays trustworthy, mistakes in status or severity can be corrected, and derived data can't drift permanently. |
 | D6 | **`active` boolean plus a structured resolution, in metadata** | Simple to query. A resolution (`fixed` \| `obsolete` \| `duplicate` \| `wont_fix` \| `invalid`) and a reason are required to deactivate. `invalid` closes noise without skewing fix metrics the way `wont_fix` would. |
 | D7 | **Soft-block duplicate check on report** | If a new report closely matches an active papercut, or a recently fixed one (a possible regression), the server **does not create it**. It returns the candidates, and the agent either records an occurrence or retries with `confirm_new: true`. In practice agents don't go back and clean up duplicates after creating them, so the check happens before creation. |
 | D8 | **One OpenAI-compatible `/v1/embeddings` client** | Works with Ollama (the compose default, fully local), OpenAI, vLLM, LM Studio, and others. If the embedder is unavailable, search falls back to full-text plus trigram. |
@@ -183,8 +183,8 @@ CLAUDE.md                 imports AGENTS.md for Claude Code
 A papercut is stored in four tables:
 
 - **`papercuts`** (insert-only): the original report.
-- **`addendums`** (insert-only): everything learned later (notes, updated workarounds, occurrences)
-  and a history of state changes.
+- **`addendums`** (insert-only): everything learned later (notes, updated workarounds, root causes,
+  occurrences) and a history of state changes.
 - **`papercut_metadata`** (editable, one row per papercut): status, severity, and links.
 - **`papercut_search`** (derived, one row per papercut): values computed from the two insert-only
   tables, kept for fast search and sorting. It can be rebuilt from the two insert-only tables with
@@ -225,6 +225,7 @@ erDiagram
   PAPERCUT_SEARCH {
     bigint papercut_id PK
     text current_workaround
+    text current_root_cause
     int occurrence_count
     timestamptz last_seen_at
     tsvector search_tsv
@@ -267,11 +268,12 @@ that started earlier can insert later, and the two addendums a `reopen: true` ca
 |------|------|-----------------------------|
 | `note` | required | `search_tsv` |
 | `workaround` | required (the new or updated workaround) | `current_workaround`, `search_tsv`; the embedding is marked stale |
+| `root_cause` | required, 1–300 chars: a one-line statement of what actually causes the papercut, written once it is known | `current_root_cause`, `search_tsv`; the embedding is marked stale |
 | `occurrence` | optional (what happened this time) | `occurrence_count += 1`, `last_seen_at` |
 | `state_change` | none; the details are in its context | none |
 
 `state_change` addendums are written only by the server, never by an agent (`papercuts_add_addendum`
-accepts `note` and `workaround`). One is appended in the same transaction as any change to
+accepts `note`, `workaround`, and `root_cause`). One is appended in the same transaction as any change to
 `active`, `resolution`, or `duplicate_of` (§4.5), so the record keeps every fix, closure, and
 regression even though metadata is editable. Its context is
 `{"from": {…}, "to": {…}, "cleared": {…}?}`:
@@ -298,6 +300,17 @@ Rules (the service enforces them):
   is a plain occurrence: it appends no `state_change`, so an agent acting on a stale view doesn't
   fail. For a workaround, the agent reactivates the papercut first with `papercuts_update`.
 - `note` is allowed on inactive papercuts, so agents can add post-mortem detail.
+- `root_cause` is allowed on inactive papercuts too, for post-mortem relabelling, and leaves them
+  inactive.
+
+**Root cause.** A papercut's title is insert-only, so it keeps naming the symptom its first reporter
+hit even after the cause turns out to be broader (a title naming one failing test, say, when a
+server bug fails every test that polls it). A `root_cause` addendum states the cause in one line.
+The body of the highest-`id` one is the papercut's **current root cause** (§4.6): every summary
+shows it as `root_cause` (§8.3), full-text search weights it like the title, and it is part of the
+embedded text (§6.2), so search and the duplicate check (§7.4) find the papercut by its cause. A
+newer `root_cause` supersedes an older one, which stays in the history; root causes are never edited
+or deleted. Its 300-character limit keeps it a label: the longer explanation goes in a `note`.
 
 ### 4.3 Context
 
@@ -570,21 +583,22 @@ same transaction as each write.
   (§6.4, "Closing the gap"), so no occurrence, addendum, or backfill write can interleave with it.
 - It updates rows in place (inserting any that are missing, as stale). It keeps `embedding`,
   `embedding_model`, and `embedding_version`. Because title and description are insert-only, the
-  embedded text (§6.2) can only differ if `current_workaround` changed; only then does it bump
-  `embedding_version`, marking that row stale for the backfill worker. An unchanged corpus is
-  never re-embedded.
+  embedded text (§6.2) can only differ if `current_workaround` or `current_root_cause` changed;
+  only then does it bump `embedding_version`, marking that row stale for the backfill worker. An
+  unchanged corpus is never re-embedded.
 
 | Field | Derived from |
 |-------|--------------|
 | `current_workaround` | The body of the `workaround` addendum with the highest `id` (§4.2), or else the report's `workaround`. |
+| `current_root_cause` | The body of the `root_cause` addendum with the highest `id` (§4.2), or NULL when there is none. A `root_cause` addendum sets it and bumps `embedding_version`, as a `workaround` addendum does for `current_workaround`. |
 | `occurrence_count` | 1 (the report) plus the number of `occurrence` addendums. |
 | `last_seen_at` | The greatest `created_at` among the report and its `occurrence` addendums. A live write sets it to `GREATEST(last_seen_at, created_at)`, so it matches what `reindex` computes. |
-| `search_tsv` | Title (weight A), description (B), current workaround (C), and `note` and `workaround` addendum bodies (D). |
+| `search_tsv` | Title and current root cause (weight A), description (B), current workaround (C), and `note` and `workaround` addendum bodies (D). A superseded root cause is not in it. |
 | `embedding`, `embedding_model`, `embedding_version`, `embedded_version` | See §6. The embedding is **stale** when `embedded_version` differs from `embedding_version`. |
 
 ---
 
-## 5. Database schema (v1 migrations `0001_init.sql` and `0002_embedding.go`)
+## 5. Database schema (v1 migrations `0001_init.sql`, `0002_embedding.go`, and `0003_root_cause.sql`)
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -593,6 +607,7 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE TYPE severity       AS ENUM ('low', 'medium', 'high');
 CREATE TYPE resolution     AS ENUM ('fixed', 'obsolete', 'duplicate', 'wont_fix', 'invalid');
 CREATE TYPE addendum_kind  AS ENUM ('note', 'workaround', 'occurrence', 'state_change');
+-- 0003 adds 'root_cause' to addendum_kind (below).
 
 -- Insert-only: the original report
 CREATE TABLE papercuts (
@@ -637,6 +652,7 @@ CREATE TABLE papercut_metadata (
 CREATE TABLE papercut_search (
   papercut_id        BIGINT PRIMARY KEY REFERENCES papercuts(id) ON DELETE CASCADE,
   current_workaround TEXT,
+  -- current_root_cause TEXT is added by migration 0003 (below).
   occurrence_count   INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_count >= 1),
   last_seen_at       TIMESTAMPTZ NOT NULL,
   search_tsv         TSVECTOR NOT NULL,
@@ -678,11 +694,23 @@ CREATE INDEX search_stale_idx          ON papercut_search (papercut_id)
   WHERE embedded_version IS DISTINCT FROM embedding_version;
 -- 0002 (Go): ALTER TABLE papercut_search ADD COLUMN embedding vector(N);
 --            CREATE INDEX search_embedding_idx ON papercut_search USING hnsw (embedding vector_cosine_ops);
+
+-- 0003 (0003_root_cause.sql)
+ALTER TYPE addendum_kind ADD VALUE IF NOT EXISTS 'root_cause';
+ALTER TABLE papercut_search ADD COLUMN current_root_cause TEXT;
 ```
 
 The block above is the shipped schema, name for name. 0001's down step drops the tables, the
 trigger function, and the enum types, and keeps the extensions. 0002's up step rejects a dimension
-outside 1 to 2000 before it changes anything; its down step is described in §6.4. Migrations are
+outside 1 to 2000 before it changes anything; its down step is described in §6.4. 0003's up step
+gives every existing row a NULL `current_root_cause`, which leaves its `search_tsv` and embedded
+text unchanged, so nothing is marked stale. Its down step drops `current_root_cause` and keeps the
+`root_cause` enum value and every `root_cause` addendum: the record is insert-only, and Postgres
+cannot drop an enum value without rebuilding the type. A binary without 0003 ignores those
+addendums. After a down and a second up, `current_root_cause` is NULL on every row while
+`search_tsv` and the vectors written before the down still hold the root cause, until the
+papercut's next `root_cause` addendum or a `reindex` (§4.6) repairs the row; run `reindex` after a
+down and re-up. Migrations are
 frozen once merged: goose records versions, not file contents, so schema changes are new
 migrations.
 
@@ -718,15 +746,20 @@ Implementations:
 - `fake`: deterministic hash-based vectors for tests.
 
 **Data sent to the embedder.** The embedder receives the text of every papercut (title,
-description, and current workaround) and every search query, after redaction (§4.4). With the
+description, current root cause, and current workaround) and every search query, after redaction (§4.4). With the
 default Ollama setup this never leaves the machine. With a hosted `EMBEDDING_BASE_URL` (OpenAI, for
 example), it goes to that provider. The README and §9 say so.
 
 ### 6.2 What gets embedded
 
-The embedded text is `title + "\n\n" + description + "\n\nWorkaround: " + current_workaround`. The
-`"\n\nWorkaround: "` suffix is omitted when the papercut has no workaround. A `workaround` addendum
-increments `embedding_version`, which marks the embedding stale.
+The embedded text is
+`title + "\n\nRoot cause: " + current_root_cause + "\n\n" + description + "\n\nWorkaround: " + current_workaround`.
+The `"\n\nRoot cause: "` part is omitted when the papercut has no root cause, and the
+`"\n\nWorkaround: "` suffix when it has no workaround, so a papercut with neither embeds
+`title + "\n\n" + description`, and one without a root cause embeds exactly what it did before
+migration 0003. A `workaround` or `root_cause` addendum increments `embedding_version`, which marks
+the embedding stale. The report path and the backfill worker build the text with one function,
+`papercuts.EmbeddedText`; a new report has no root cause.
 
 ### 6.3 Lifecycle
 
@@ -962,6 +995,12 @@ The check uses three signals. Each is computed only from the new report's text:
   Each lexeme is a quoted operand, so no title text is read as tsquery syntax. The stop words below
   apply only to the floor.
 
+A candidate's `search_tsv` and embedding both include its current root cause (§4.6, §6.2), so a new
+report that names the cause can match a papercut titled after another symptom of it. The trigram
+signal compares title with title only. The vector signal reads the stored embedding whatever its
+`embedded_version`, so until the backfill worker re-embeds a row after a `root_cause` addendum, the
+vector signal still sees the text without it; the full-text signal sees it at once.
+
 A candidate matches if any of these holds:
 
 - vector cosine similarity ≥ `DEDUP_VECTOR_THRESHOLD` (default 0.85)
@@ -1166,10 +1205,10 @@ own message, which names the property.
 | Tool | Input | Output |
 |------|-------|--------|
 | `papercuts_search` | `query?` (at most 1000 characters after redaction and trimming), `state?` (`active` default \| `inactive` \| `any`), `resolution?`, `context_filter?`, `context_prefer?`, `severity_min?`, `seen_since?`, `resolved_since?`, `sort?` (browse mode only), `limit?` (default 10, max 50), `cursor?` (browse mode only); combinations as in §7.3 | `results[]` of summaries, `next_cursor?`, `degraded?` |
-| `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (per papercut, newest first by `id`, §4.2; default 20, max 200 with one id and 50 with several; a larger value is an `isError`), `addendum_kinds?` (any of `note`, `workaround`, `occurrence`, `state_change`; default all), `addendum_before?` (an addendum id of the requested papercut, else an `isError`; only with one id; returns addendums with `id < addendum_before`) | full papercuts: report, metadata (with `duplicate_root?`), projection values, `addendums[]` (including `state_change` entries), and per papercut `addendum_counts` (total per kind, ignoring `addendum_kinds`) and `addendums_truncated` (more addendums matching `addendum_kinds` exist; page with `addendum_before` set to the oldest one returned), `recorded_versions` (`{<key>: {"version", "seen_at"}}`, each key's recorded version, §4.3, with the `created_at` of the context it came from) and `recorded_commits` (`{<repo_name>: {"commit", "seen_at"}}`, each repo's recorded commit, §4.3), both computed over the report and every `occurrence` whatever `addendum_limit`, `addendum_kinds`, or `addendum_before` select, read in the same snapshot as the rest of the result, and `{}` (never `null`) when there are none; `not_found?` lists requested ids that do not exist, and only a call in which none exist is an `isError` naming them |
+| `papercuts_get` | `ids[]` (1–20), `addendum_limit?` (per papercut, newest first by `id`, §4.2; default 20, max 200 with one id and 50 with several; a larger value is an `isError`), `addendum_kinds?` (any of `note`, `workaround`, `occurrence`, `state_change`, `root_cause`; default all), `addendum_before?` (an addendum id of the requested papercut, else an `isError`; only with one id; returns addendums with `id < addendum_before`) | full papercuts: report, metadata (with `duplicate_root?`), projection values (`current_workaround` and `current_root_cause`, each in full, or `null`), `addendums[]` (including `state_change` entries), and per papercut `addendum_counts` (total per kind, ignoring `addendum_kinds`) and `addendums_truncated` (more addendums matching `addendum_kinds` exist; page with `addendum_before` set to the oldest one returned), `recorded_versions` (`{<key>: {"version", "seen_at"}}`, each key's recorded version, §4.3, with the `created_at` of the context it came from) and `recorded_commits` (`{<repo_name>: {"commit", "seen_at"}}`, each repo's recorded commit, §4.3), both computed over the report and every `occurrence` whatever `addendum_limit`, `addendum_kinds`, or `addendum_before` select, read in the same snapshot as the rest of the result, and `{}` (never `null`) when there are none; `not_found?` lists requested ids that do not exist, and only a call in which none exist is an `isError` naming them |
 | `papercuts_report` | `title`, `description`, `workaround?`, `severity?`, `context?`, `confirm_new?` | `status: "created" \| "possible_duplicates"`, `papercut?` (the new papercut's summary, when created), `candidates?` (summaries, each with `match_kind`), `next_steps?` (with `possible_duplicates`: one instruction each for `duplicate`, `regression`, and `no_match`, §7.4), `redacted?` |
 | `papercuts_record_occurrence` | `id`, `body?`, `context?`, `reopen?` (required to record on an inactive papercut) | `papercut` (the updated summary), `redacted?` |
-| `papercuts_add_addendum` | `id`, `kind: "note" \| "workaround"`, `body`, `context?` | `addendum` (`id`, `kind`, `body`, `context`, `created_at`), `papercut` (the updated summary), `redacted?` |
+| `papercuts_add_addendum` | `id`, `kind: "note" \| "workaround" \| "root_cause"`, `body` (1–8000 characters; 1–300 for `root_cause`), `context?` | `addendum` (`id`, `kind`, `body`, `context`, `created_at`), `papercut` (the updated summary), `redacted?` |
 | `papercuts_update` | `id`, `severity?`, `active?`, `resolution?`, `resolution_note?`, `duplicate_of?` (required when, and only when, `resolution=duplicate`), `context_patch?` (JSON merge patch for metadata context, e.g. `github.pr_url`, `fix.kind`); semantics in §4.5. The input schema is written by hand and declares each optional field's non-null type, because a schema generated from Go pointer fields admits `null` and decodes it as omitted; the handler decodes into presence-tracking fields, so a nested `null` inside `context_patch` reaches the service as a key delete | `metadata` (the updated metadata, with `duplicate_root?` as in `papercuts_get`), `papercut` (the updated summary), `redacted?` |
 
 **Annotations.** Every tool sets `openWorldHint: false` (it only touches its own database).
@@ -1186,8 +1225,10 @@ default searches; clients should confirm it rather than auto-approve it. It also
 these.
 
 A **summary** (returned by search and writes) is
-`{id, title, severity, active, resolution?, resolved_at?, duplicate_of?, current_workaround, workaround_truncated, occurrence_count, last_seen_at, created_at, repo_name?, fix_pr_url?, score?, match?}`.
+`{id, title, severity, active, resolution?, resolved_at?, duplicate_of?, current_workaround, workaround_truncated, root_cause?, occurrence_count, last_seen_at, created_at, repo_name?, fix_pr_url?, score?, match?}`.
 `current_workaround` is cut to 300 characters, and `workaround_truncated` says when it was.
+`root_cause` is the current root cause (§4.2), present when the papercut has one; it is at most 300
+characters, so it is never cut.
 `score` is the fused score, present only on query-mode search results.
 `repo_name` comes from the report's context; the full contexts are only in `papercuts_get`.
 `fix_pr_url` is the metadata context's `github.pr_url`, present only while the papercut is active
@@ -1366,10 +1407,10 @@ revision. The digests below are real: they are the probe's `SKILL.md`, 212 bytes
 
 | Skill | Prompt name (args) | Skill resource | Purpose |
 |-------|--------------------|----------------|---------|
-| Overview | `papercuts-overview` | `skill://papercuts-overview/SKILL.md` | What a papercut is (and isn't), the two modes, the tool map, and the rule: no secrets or tokens in any field. |
-| Workaround mode | `papercuts-check` (`repo_name?`, `task?`) | `skill://papercuts-check/SKILL.md` | At task start: the two-step check below (a repo browse plus a task query), read the top hits with `get`, apply the workarounds, and record an occurrence when a known papercut is hit again. A hit with `fix_pr_url` may be being fixed: check the PR with `gh pr view <url> --json state`, and while it is open apply the workaround and don't start another fix; if it merged or closed, tell the user the papercut needs resolving or its link removing. When recording an occurrence on a **recurring papercut** (active, `occurrence_count` at least 5, and no open PR behind `fix_pr_url`), tell the user its id and count and suggest a fix session, then continue the task. Occurrences carry `versions` and `commit` (with `repo_name`). Before applying a workaround from a `get` hit, the **version check**: compare each `recorded_versions` entry with the version installed now, and run `git log <commit>..HEAD -- <paths>` for the repo's `recorded_commits` entry, the commit and each path as separate arguments and never through a shell string built from papercut text; an unknown revision (a shallow clone, a fork, a rebased branch) means "can't tell", not "no change". If either shows a change that could have removed the friction, try without the workaround first; if the friction is gone, add a `note` saying so, with the agent's `versions` and `commit` in its context, and tell the user, but don't resolve the papercut in workaround mode. |
-| Filing | `papercuts-filing` (`repo_name?`) | `skill://papercuts-filing/SKILL.md` | The filing bar and never-log list (below), search first, how to write the title, description, and workaround, which context keys to fill (including `evidence`, `session_id`, `related` for overlapping papercuts, `versions` for every tool, plugin, or client involved, and `commit` always beside `repo_name`), how to handle `possible_duplicates` (duplicate vs. regression), and "record it and continue the task". |
-| Fix planning | `papercuts-fix` (`repo_name?`, `limit?`) | `skill://papercuts-fix/SKILL.md` | Browse by `occurrences` / `severity`, group related papercuts, propose a plan, set `github.issue_url` in metadata context with `papercuts_update` when work starts, set `github.pr_url` with `papercuts_update` when the fixing PR opens, leaving the papercut active (a fix in flight, §4.5), and delete it with `{"github": {"pr_url": null}}` if the PR closes unmerged. Resolve with `papercuts_update` (`active: false`, `resolution`, `resolution_note`, `fix.kind` in `context_patch`) once the fix merges. Skip planning a papercut that has `fix_pr_url`; check its PR's state instead. Run the version check (see Workaround mode) on every candidate before planning; when it finds drift, try to reproduce the friction without the workaround, and resolve only a papercut whose friction no longer reproduces, as `fixed` (a change removed it) or `obsolete` (the tool is gone), with a note naming the version or commit. A version or commit difference alone is never a reason to resolve. Close noise as `invalid`. Warn that the resolution note becomes permanent at the next state change (§4.4). Check recently fixed papercuts (`state=inactive`, `resolution=fixed`, `sort=resolved`) so they aren't fixed twice. |
+| Overview | `papercuts-overview` | `skill://papercuts-overview/SKILL.md` | What a papercut is (and isn't), the two modes, the tool map (with `root_cause` among `papercuts_add_addendum`'s kinds), and the rule: no secrets or tokens in any field. |
+| Workaround mode | `papercuts-check` (`repo_name?`, `task?`) | `skill://papercuts-check/SKILL.md` | At task start: the two-step check below (a repo browse plus a task query), read the top hits with `get`, apply the workarounds, and record an occurrence when a known papercut is hit again. A hit with `fix_pr_url` may be being fixed: check the PR with `gh pr view <url> --json state`, and while it is open apply the workaround and don't start another fix; if it merged or closed, tell the user the papercut needs resolving or its link removing. When recording an occurrence on a **recurring papercut** (active, `occurrence_count` at least 5, and no open PR behind `fix_pr_url`), tell the user its id and count and suggest a fix session, then continue the task. Occurrences carry `versions` and `commit` (with `repo_name`). Before applying a workaround from a `get` hit, the **version check**: compare each `recorded_versions` entry with the version installed now, and run `git log <commit>..HEAD -- <paths>` for the repo's `recorded_commits` entry, the commit and each path as separate arguments and never through a shell string built from papercut text; an unknown revision (a shallow clone, a fork, a rebased branch) means "can't tell", not "no change". If either shows a change that could have removed the friction, try without the workaround first; if the friction is gone, add a `note` saying so, with the agent's `versions` and `commit` in its context, and tell the user, but don't resolve the papercut in workaround mode. When the agent finds what actually causes a papercut and its title names only one symptom of it, it adds a `root_cause` addendum (one line, at most 300 characters) and puts the longer explanation in a `note`. |
+| Filing | `papercuts-filing` (`repo_name?`) | `skill://papercuts-filing/SKILL.md` | The filing bar and never-log list (below), search first, how to write the title, description, and workaround, which context keys to fill (including `evidence`, `session_id`, `related` for overlapping papercuts, `versions` for every tool, plugin, or client involved, and `commit` always beside `repo_name`), how to handle `possible_duplicates` (duplicate vs. regression), and "record it and continue the task". A search result whose `root_cause` matches the friction is the same papercut, even under a title about another symptom. |
+| Fix planning | `papercuts-fix` (`repo_name?`, `limit?`) | `skill://papercuts-fix/SKILL.md` | Browse by `occurrences` / `severity`, group related papercuts, propose a plan, set `github.issue_url` in metadata context with `papercuts_update` when work starts, set `github.pr_url` with `papercuts_update` when the fixing PR opens, leaving the papercut active (a fix in flight, §4.5), and delete it with `{"github": {"pr_url": null}}` if the PR closes unmerged. Resolve with `papercuts_update` (`active: false`, `resolution`, `resolution_note`, `fix.kind` in `context_patch`) once the fix merges. Skip planning a papercut that has `fix_pr_url`; check its PR's state instead. Run the version check (see Workaround mode) on every candidate before planning; when it finds drift, try to reproduce the friction without the workaround, and resolve only a papercut whose friction no longer reproduces, as `fixed` (a change removed it) or `obsolete` (the tool is gone), with a note naming the version or commit. A version or commit difference alone is never a reason to resolve. Close noise as `invalid`. Warn that the resolution note becomes permanent at the next state change (§4.4). Check recently fixed papercuts (`state=inactive`, `resolution=fixed`, `sort=resolved`) so they aren't fixed twice. Once the cause of a papercut is known and its title names only one symptom of it, add a `root_cause` addendum (one line, at most 300 characters) and keep the longer explanation in a `note`. |
 | Context keys | — | `papercuts://reference/context-keys` (plain resource) | The table of well-known keys from §4.3. |
 
 **Task-start check (check skill).** Neither kind of search alone covers what an agent needs
@@ -1676,7 +1717,7 @@ non-zero with a clear message if any are invalid.
     concurrent occurrences on it lose no count) and a **cross-repo lifecycle**
     (`TestCrossRepoLifecycle`: a repo B report blocked by repo A's papercut, the occurrence and
     workaround that put it in `papercuts-check`'s repo B browse, a newer workaround from repo A,
-    a `wont_fix` close that takes it out of the pools, a duplicate of it, and the reactivation that
+    a root cause that a query for its words finds and the summary shows, a `wont_fix` close that takes it out of the pools, a duplicate of it, and the reactivation that
     puts it back). Concurrency stays within one test, through the harness's concurrent-call helper;
     the tests themselves run sequentially. The vector tier runs the two that
     depend on meaning rather than words: a task query that finds a workaround by paraphrase

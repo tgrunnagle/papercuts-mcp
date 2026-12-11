@@ -262,6 +262,7 @@ func TestGetAddendumPage(t *testing.T) {
 	}
 	wantCounts := map[papercuts.AddendumKind]int{
 		papercuts.AddendumNote: 2, papercuts.AddendumWorkaround: 1, papercuts.AddendumOccurrence: 0, papercuts.AddendumStateChange: 0,
+		papercuts.AddendumRootCause: 0,
 	}
 
 	for _, tc := range []struct {

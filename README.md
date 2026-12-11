@@ -13,11 +13,11 @@ An agent uses the retrieved papercuts in one of two ways, depending on why the s
   papercuts, plans fixes, links issues and PRs, and resolves papercuts once they are fixed.
 
 A papercut is one **report** (title, description, optional workaround, and context such as the
-repository) plus **addendums**: each **occurrence** of it, later notes and workarounds, and state
-changes. Reports and addendums are never edited or deleted; status, severity, and links are
-metadata that can be. The server stores everything in Postgres with pgvector and searches it with
-full-text, trigram, and semantic vector matching. Embeddings come from any OpenAI-compatible
-embeddings API, by default a local Ollama.
+repository) plus **addendums**: each **occurrence** of it, later notes, workarounds, and root
+causes, and state changes. Reports and addendums are never edited or deleted; status, severity,
+and links are metadata that can be. The server stores everything in Postgres with pgvector and
+searches it with full-text, trigram, and semantic vector matching. Embeddings come from any
+OpenAI-compatible embeddings API, by default a local Ollama.
 
 > **Local use only, unless you turn on authentication.** Authentication is off by default, and
 > then anyone who can reach the port can read and write every papercut, so the server is meant to
@@ -166,7 +166,7 @@ The client then offers:
   | `papercuts_get` | Read papercuts in full, with their addendums |
   | `papercuts_report` | Report a new papercut; it returns `possible_duplicates` instead when one already exists |
   | `papercuts_record_occurrence` | Record that you hit a known papercut again (`reopen: true` for a fixed one that came back) |
-  | `papercuts_add_addendum` | Add a better workaround or a note |
+  | `papercuts_add_addendum` | Add a better workaround, the root cause, or a note |
   | `papercuts_update` | Change severity, resolve, reactivate, or link issues and PRs |
 
 - **Four prompts** with the usage guidance agents need: `papercuts-overview` (what a papercut is,
@@ -344,7 +344,7 @@ table through from `deploy/.env` (or the shell) when it is set there. The image 
 | `PAPERCUTS_AUTH_TOKEN_PROFILE` | `lenient` | `lenient` or `rfc9068`, the rules a token must meet. `rfc9068` accepts only tokens whose `typ` header is `at+jwt`; see [Authentication](#authentication). |
 
 **Where papercut text goes.** The embedder receives the text of every papercut (title,
-description, and current workaround) and every search query, after redaction. With the default
+description, root cause, and current workaround) and every search query, after redaction. With the default
 Ollama setup it never leaves your machine. With a hosted `EMBEDDING_BASE_URL`, such as OpenAI's
 `https://api.openai.com/v1`, it is sent to that provider. To use OpenAI, set `EMBEDDING_BASE_URL`,
 `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` (for example `text-embedding-3-small`, 1536 dimensions),

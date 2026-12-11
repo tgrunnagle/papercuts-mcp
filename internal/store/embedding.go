@@ -18,6 +18,8 @@ type StaleRow struct {
 	Version     int32
 	Title       string
 	Description string
+	// CurrentRootCause is nil when the papercut has none.
+	CurrentRootCause *string
 	// CurrentWorkaround is nil when the papercut has none.
 	CurrentWorkaround *string
 }
@@ -34,14 +36,14 @@ func (s *Store) StaleRows(ctx context.Context, afterID int64, limit int) ([]Stal
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (StaleRow, error) {
 		var sr StaleRow
-		err := r.Scan(&sr.PapercutID, &sr.Version, &sr.Title, &sr.Description, &sr.CurrentWorkaround)
+		err := r.Scan(&sr.PapercutID, &sr.Version, &sr.Title, &sr.Description, &sr.CurrentRootCause, &sr.CurrentWorkaround)
 		return sr, err
 	})
 }
 
 // staleRowsSQL is StaleRows' query.
 const staleRowsSQL = `
-	SELECT s.papercut_id, s.embedding_version, p.title, p.description, s.current_workaround
+	SELECT s.papercut_id, s.embedding_version, p.title, p.description, s.current_root_cause, s.current_workaround
 	FROM papercut_search s
 	JOIN papercuts p ON p.id = s.papercut_id
 	WHERE s.embedded_version IS DISTINCT FROM s.embedding_version

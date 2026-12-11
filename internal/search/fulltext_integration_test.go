@@ -34,6 +34,45 @@ func TestFullTextWeights(t *testing.T) {
 	assertOrder(t, "broke (note only)", e.fullText(t, "broke", anyState), inNote)
 }
 
+// #73 AC1.5: words found only in a papercut's root cause match it in full
+// text, and the query-mode result says so with match fulltext and carries
+// the root cause; because the root cause has the title's weight A, the
+// root-cause papercut ranks above one whose note holds the same words
+// (weight D).
+func TestFullTextRootCause(t *testing.T) {
+	e := newEnv(t)
+	// The root-cause papercut gets the lower id, so id DESC alone would put
+	// it second: only the weights can put it first.
+	inRootCause := e.create(t, described("test_multiple_episodes_with_reset fails", "the episode loop asserts"))
+	inNote := e.create(t, described("test_rollout_buffer fails", "the buffer check asserts"))
+	e.create(t, described("unrelated", "nothing to see"))
+	words := "NaN state endpoint"
+	e.addendum(t, inRootCause, papercuts.AddendumRootCause, "the server returns NaN from the state endpoint")
+	assertSet(t, words+" (root cause only)", e.fullText(t, words, anyState), inRootCause)
+
+	e.addendum(t, inNote, papercuts.AddendumNote, "the server returns NaN from the state endpoint")
+	assertOrder(t, words, e.fullText(t, words, anyState), inRootCause, inNote)
+
+	res, err := NewEngine(e.lists, testDims).Query(ctx, papercuts.IndexQuery{
+		Text: words, Filter: papercuts.SearchFilter{State: papercuts.SearchStateAny}, Limit: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) < 2 || res[0].ID != inRootCause || res[1].ID != inNote {
+		t.Fatalf("query %q returned %+v, want %d then %d", words, res, inRootCause, inNote)
+	}
+	if !slices.Contains(res[0].Match, papercuts.MatchFullText) {
+		t.Errorf("match = %v, want it to include fulltext", res[0].Match)
+	}
+	if rc := res[0].RootCause; rc == nil || *rc != "the server returns NaN from the state endpoint" {
+		t.Errorf("root cause = %v, want the root_cause addendum's body", rc)
+	}
+	if res[1].RootCause != nil {
+		t.Errorf("the note papercut has root cause %q, want none", *res[1].RootCause)
+	}
+}
+
 // AC2.2: the simple configuration does not stem (D11).
 func TestFullTextSimpleConfig(t *testing.T) {
 	e := newEnv(t)

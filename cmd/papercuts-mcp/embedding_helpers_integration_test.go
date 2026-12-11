@@ -53,7 +53,7 @@ func (s *seeded) add(t *testing.T, dims, n int, model string) []int64 {
 			t.Fatal(err)
 		}
 		id := rec.Papercut.ID
-		text := papercuts.EmbeddedText(rec.Papercut.Title, rec.Papercut.Description, nil)
+		text := papercuts.EmbeddedText(rec.Papercut.Title, rec.Papercut.Description, nil, nil)
 		ok, err := st.WriteEmbedding(ctx, store.EmbeddingWrite{PapercutID: id, Version: 1, Embedding: embed.Vector(text, dims), Model: model}, false)
 		if err != nil || !ok {
 			t.Fatalf("seed the embedding of papercut %d: written %v, err %v", id, ok, err)

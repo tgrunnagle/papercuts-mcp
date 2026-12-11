@@ -420,3 +420,70 @@ func TestE2EWriteSummariesFixPRURL(t *testing.T) {
 	}
 	checkFixPRURL(t, "search after reopening", doSearch(t, e.cs, map[string]any{}).Results[0], "")
 }
+
+// TestE2EAddRootCause covers #73 AC1.1: papercuts_add_addendum with kind
+// root_cause returns the addendum, and from then on the papercut's summary
+// carries root_cause in search, in every write response (add_addendum,
+// record_occurrence, update, and a blocked report's candidates), and get
+// returns it as current_root_cause.
+func TestE2EAddRootCause(t *testing.T) {
+	e := newReadEnv(t)
+	id := reportCreated(t, e.cs, "test_multiple_episodes_with_reset fails")
+	if s := doSearch(t, e.cs, map[string]any{}).Results[0]; s.RootCause != nil {
+		t.Fatalf("search summary before any root cause: root_cause %q, want absent", *s.RootCause)
+	}
+	body := "the state endpoint returns NaN after a reset"
+	out := doAddendum(t, e.cs, map[string]any{"id": id, "kind": "root_cause", "body": body, "context": map[string]any{"repo_name": "org/env"}})
+	a := out.Addendum
+	if a.ID <= 0 || a.Kind != "root_cause" || deref(a.Body) != body || a.Context["repo_name"] != "org/env" || a.CreatedAt.IsZero() {
+		t.Errorf("addendum = %+v, want the new root cause with its context and created_at", a)
+	}
+	checkRootCause(t, "add_addendum", out.Papercut, body)
+	checkRootCause(t, "search", doSearch(t, e.cs, map[string]any{}).Results[0], body)
+	checkRootCause(t, "add_addendum note", doAddendum(t, e.cs, map[string]any{"id": id, "kind": "note", "body": "seen in CI"}).Papercut, body)
+	checkRootCause(t, "record_occurrence", doOccurrence(t, e.cs, map[string]any{"id": id}).Papercut, body)
+	checkRootCause(t, "update", doUpdate(t, e.cs, map[string]any{"id": id, "severity": "high"}).Papercut, body)
+	rep := doReport(t, e.cs, map[string]any{"title": "test_multiple_episodes_with_reset fails", "description": "again"})
+	if rep.Status != "possible_duplicates" || len(rep.Candidates) == 0 || rep.Candidates[0].ID != id {
+		t.Fatalf("status %q, candidates %+v; want possible_duplicates with %d first", rep.Status, rep.Candidates, id)
+	}
+	checkRootCause(t, "report candidate", rep.Candidates[0].summaryOut, body)
+	if p := getOne(t, e.cs, id); deref(p.CurrentRootCause) != body || p.AddendumCounts["root_cause"] != 1 {
+		t.Errorf("get current_root_cause %q, addendum_counts.root_cause %d; want %q and 1",
+			deref(p.CurrentRootCause), p.AddendumCounts["root_cause"], body)
+	}
+}
+
+// TestE2EAddRootCauseRules covers #73 AC1.3 and AC1.4 on the wire: a body
+// that is empty, over 300 characters, or missing is an isError naming body
+// (and, from the service, the limit) that writes nothing, and a root cause is
+// accepted on an inactive papercut, which stays inactive.
+func TestE2EAddRootCauseRules(t *testing.T) {
+	e := newReadEnv(t)
+	id := e.titled(t, "pytest-xdist hangs on teardown")
+	toolErr(t, e.cs, mcpserver.AddAddendumToolName, map[string]any{"id": id, "kind": "root_cause", "body": " "}, "body", "1 to 300 characters")
+	toolErr(t, e.cs, mcpserver.AddAddendumToolName, map[string]any{"id": id, "kind": "root_cause", "body": strings.Repeat("r", 301)},
+		"body", "1 to 300 characters")
+	toolErr(t, e.cs, mcpserver.AddAddendumToolName, map[string]any{"id": id, "kind": "root_cause"}, "body")
+	if p := getOne(t, e.cs, id); p.AddendumCounts["root_cause"] != 0 || p.CurrentRootCause != nil {
+		t.Fatalf("after refused root causes: %d root_cause addendums, current_root_cause %v; want none",
+			p.AddendumCounts["root_cause"], p.CurrentRootCause)
+	}
+
+	e.resolve(t, id, papercuts.ResolutionFixed)
+	out := doAddendum(t, e.cs, map[string]any{"id": id, "kind": "root_cause", "body": "a leaked worker process"})
+	if out.Papercut.Active {
+		t.Errorf("summary after a root cause on a resolved papercut: active, want inactive")
+	}
+	checkRootCause(t, "add_addendum on a resolved papercut", out.Papercut, "a leaked worker process")
+	toolErr(t, e.cs, mcpserver.AddAddendumToolName, map[string]any{"id": id, "kind": "workaround", "body": "w"},
+		"reactivate it with papercuts_update")
+}
+
+// checkRootCause fails the test unless s carries want as root_cause.
+func checkRootCause(t *testing.T, where string, s summaryOut, want string) {
+	t.Helper()
+	if deref(s.RootCause) != want {
+		t.Errorf("%s: root_cause = %q (present %v), want %q", where, deref(s.RootCause), s.RootCause != nil, want)
+	}
+}

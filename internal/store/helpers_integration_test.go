@@ -81,6 +81,7 @@ func exec(t *testing.T, pool *pgxpool.Pool, query string, args ...any) {
 // projectionRow is one papercut_search row, read for comparison.
 type projectionRow struct {
 	CurrentWorkaround *string
+	CurrentRootCause  *string
 	OccurrenceCount   int
 	LastSeenAt        string
 	SearchTSV         string
@@ -93,10 +94,10 @@ func projection(t *testing.T, pool *pgxpool.Pool, id int64) projectionRow {
 	t.Helper()
 	var r projectionRow
 	err := pool.QueryRow(ctx, `
-		SELECT current_workaround, occurrence_count, last_seen_at::text, search_tsv::text,
+		SELECT current_workaround, current_root_cause, occurrence_count, last_seen_at::text, search_tsv::text,
 		       embedding_model, embedding_version, embedded_version
 		FROM papercut_search WHERE papercut_id = $1`, id).
-		Scan(&r.CurrentWorkaround, &r.OccurrenceCount, &r.LastSeenAt, &r.SearchTSV,
+		Scan(&r.CurrentWorkaround, &r.CurrentRootCause, &r.OccurrenceCount, &r.LastSeenAt, &r.SearchTSV,
 			&r.EmbeddingModel, &r.EmbeddingVersion, &r.EmbeddedVersion)
 	if err != nil {
 		t.Fatalf("read projection of %d: %v", id, err)

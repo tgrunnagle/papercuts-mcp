@@ -216,7 +216,7 @@ func (s *rowsStore) WriteEmbedding(_ context.Context, w store.EmbeddingWrite, _ 
 func rowTitle(id int64) string { return "t" + strconv.FormatInt(id, 10) }
 
 // rowText is the embedded text of rowsStore's row id.
-func rowText(id int64) string { return papercuts.EmbeddedText(rowTitle(id), "d", nil) }
+func rowText(id int64) string { return papercuts.EmbeddedText(rowTitle(id), "d", nil, nil) }
 
 // pass runs one Pass with a fresh fake that rejects the rows rejected, and
 // returns the result and how often each row was offered.

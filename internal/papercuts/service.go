@@ -177,7 +177,7 @@ func (s *Service) Create(ctx context.Context, r Report, step PreInsertStep) (Cre
 // AddendumInput is a papercuts_add_addendum call.
 type AddendumInput struct {
 	ID int64
-	// Kind must be note or workaround (AgentWritableKinds).
+	// Kind must be note, workaround, or root_cause (AgentWritableKinds).
 	Kind AddendumKind
 	Body string
 	// Context is nil when omitted.
@@ -194,8 +194,9 @@ type AddendumResult struct {
 	Redacted []redact.Kind
 }
 
-// AddAddendum appends a note or workaround. A note is accepted on an
-// inactive papercut; a workaround is not (docs/design/mvp.md § 4.2).
+// AddAddendum appends a note, workaround, or root cause. A note and a root
+// cause are accepted on an inactive papercut, and leave it inactive; a
+// workaround is not (docs/design/mvp.md § 4.2).
 func (s *Service) AddAddendum(ctx context.Context, in AddendumInput) (AddendumResult, error) {
 	var ks redact.KindSet
 	body := s.text(&ks, in.Body, redact.MultiLine)

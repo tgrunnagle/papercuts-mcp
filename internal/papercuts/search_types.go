@@ -90,11 +90,14 @@ type Summary struct {
 	Resolution *Resolution `json:"resolution,omitempty"`
 	ResolvedAt *time.Time  `json:"resolved_at,omitempty"`
 	// DuplicateOf is set when the resolution is duplicate.
-	DuplicateOf       *int64    `json:"duplicate_of,omitempty"`
-	CurrentWorkaround *string   `json:"current_workaround"`
-	OccurrenceCount   int       `json:"occurrence_count"`
-	LastSeenAt        time.Time `json:"last_seen_at"`
-	CreatedAt         time.Time `json:"created_at"`
+	DuplicateOf       *int64  `json:"duplicate_of,omitempty"`
+	CurrentWorkaround *string `json:"current_workaround"`
+	// RootCause is the papercut's current root cause (Projection's
+	// CurrentRootCause), or nil when it has none.
+	RootCause       *string   `json:"root_cause,omitempty"`
+	OccurrenceCount int       `json:"occurrence_count"`
+	LastSeenAt      time.Time `json:"last_seen_at"`
+	CreatedAt       time.Time `json:"created_at"`
 	// RepoName is the report context's repo_name when it is a string.
 	RepoName *string `json:"repo_name,omitempty"`
 	// FixPRURL is the metadata context's github.pr_url while the papercut is
