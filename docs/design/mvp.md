@@ -1664,7 +1664,8 @@ non-zero with a clear message if any are invalid.
     blocks of its argument preamble), the scenario gets the prompt from the instance and runs those
     exact calls. The default tier runs all four: **workaround mode** (`TestWorkaroundMode`: the
     `papercuts-check` repo browse and task query, the `context_prefer` boost, and `papercuts_get`
-    for a workaround the summary cut), **filing** (`TestFilingFlow`: search, report, a duplicate
+    for a workaround the summary cut, with the `recorded_versions` and `recorded_commits` of a
+    report and a later occurrence), **filing** (`TestFilingFlow`: search, report, a duplicate
     handled with an occurrence and a workaround, an unrelated report, and a redacted token absent
     from the server logs), **fix mode** (`TestFixMode`: the `papercuts-fix` browses, fix links, the
     fix in flight as `fix_pr_url` in the `papercuts-check` repo browse, and `fixed` and `duplicate`
