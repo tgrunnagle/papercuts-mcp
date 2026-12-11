@@ -114,8 +114,8 @@ tasks:
       - '"{{.GORELEASER}}" check'
       - '"{{.GORELEASER}}" release --snapshot --clean --skip={{.SKIP | default "sign,sbom"}}'
 
-  # The real release: run only by .github/workflows/release.yml on a version
-  # tag. It needs GITHUB_TOKEN, cosign and syft on PATH, and a GitHub OIDC
+  # The real release: run only by .github/workflows/release.yml, after it has
+  # pushed the version tag. It needs GITHUB_TOKEN, cosign and syft on PATH, and a GitHub OIDC
   # token for keyless signing.
   release:
     desc: Publish the GitHub release for the tag at HEAD (release workflow only)

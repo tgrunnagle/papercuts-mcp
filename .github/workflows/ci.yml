@@ -7,8 +7,8 @@ name: CI
 # image and run their tier against a deployed instance. The docker job checks
 # the image itself, and the smoke job runs the compose stack as a user would.
 # The release-snapshot job builds the release archives as a release would.
-# The release workflow (release.yml) calls this workflow on a version tag and
-# releases only if every job passes.
+# The release workflow (release.yml) calls this workflow on the commit it is
+# about to release and releases only if every job passes.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -24,8 +24,10 @@ env:
   # targets a developer runs locally.
   TASK_VERSION: 3.55.0
 
+# The event name keeps a release's run (workflow_dispatch, on main) out of the
+# group of main's push runs, where one could replace the other while pending.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

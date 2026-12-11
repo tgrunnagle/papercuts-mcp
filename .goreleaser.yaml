@@ -1,9 +1,10 @@
 # GoReleaser builds the release binaries, their archives, SBOMs, and
 # checksums, signs the checksums, and publishes the GitHub release. The
 # release workflow (.github/workflows/release.yml) runs it through
-# `task release` on a version tag; `task release:snapshot` runs the same build
-# locally into dist/ without signing or publishing. The container image is
-# built separately, from deploy/Dockerfile, by the workflow's image job.
+# `task release` once it has pushed the version tag; `task release:snapshot`
+# runs the same build locally into dist/ without signing or publishing. The
+# container image is built separately, from deploy/Dockerfile, by the
+# workflow's image job.
 version: 2
 
 project_name: papercuts-mcp
@@ -89,10 +90,10 @@ release:
 
     ```sh
     cosign verify {{ envOrDefault "IMAGE" "ghcr.io/tgrunnagle/papercuts-mcp" }}@{{ envOrDefault "IMAGE_DIGEST" "<digest>" }} \
-      --certificate-identity "https://github.com/{{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}/.github/workflows/release.yml@refs/tags/{{ .Tag }}" \
+      --certificate-identity "https://github.com/{{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}/.github/workflows/release.yml@refs/heads/main" \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
     gh attestation verify oci://{{ envOrDefault "IMAGE" "ghcr.io/tgrunnagle/papercuts-mcp" }}@{{ envOrDefault "IMAGE_DIGEST" "<digest>" }} --repo {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }} \
-      --signer-workflow {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}/.github/workflows/release.yml --source-ref refs/tags/{{ .Tag }}
+      --signer-workflow {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}/.github/workflows/release.yml --source-ref refs/heads/main
     ```
 
     ## Verifying this release
@@ -103,7 +104,7 @@ release:
     ```sh
     cosign verify-blob checksums.txt \
       --bundle checksums.txt.sigstore.json \
-      --certificate-identity "https://github.com/{{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}/.github/workflows/release.yml@refs/tags/{{ .Tag }}" \
+      --certificate-identity "https://github.com/{{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}/.github/workflows/release.yml@refs/heads/main" \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
     sha256sum --ignore-missing -c checksums.txt
     ```
@@ -112,5 +113,5 @@ release:
 
     ```sh
     gh attestation verify papercuts-mcp_{{ .Version }}_linux_amd64.tar.gz --repo {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }} \
-      --signer-workflow {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}/.github/workflows/release.yml --source-ref refs/tags/{{ .Tag }}
+      --signer-workflow {{ envOrDefault "GITHUB_REPOSITORY" "tgrunnagle/papercuts-mcp" }}/.github/workflows/release.yml --source-ref refs/heads/main
     ```

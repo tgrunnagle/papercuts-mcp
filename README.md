@@ -521,27 +521,28 @@ Each [GitHub release](https://github.com/tgrunnagle/papercuts-mcp/releases) ship
   `checksums.txt.sigstore.json`.
 
 The release workflow signs `checksums.txt` and the image with keyless cosign, so the signing
-identity is the workflow itself, and records GitHub build provenance attestations for every archive
-and the image. The image also carries a BuildKit SBOM and SLSA provenance. To verify a download
-(the release notes give the same commands with the version and digest filled in):
+identity is the workflow itself, run on `main`, and records GitHub build provenance attestations
+for every archive and the image. The image also carries a BuildKit SBOM and SLSA provenance. To
+verify a download (the release notes give the same commands with the version and digest filled
+in):
 
 ```sh
 cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
-  --certificate-identity "https://github.com/tgrunnagle/papercuts-mcp/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-identity "https://github.com/tgrunnagle/papercuts-mcp/.github/workflows/release.yml@refs/heads/main" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 sha256sum --ignore-missing -c checksums.txt
 gh attestation verify papercuts-mcp_<version>_linux_amd64.tar.gz --repo tgrunnagle/papercuts-mcp \
-  --signer-workflow tgrunnagle/papercuts-mcp/.github/workflows/release.yml --source-ref refs/tags/v<version>
+  --signer-workflow tgrunnagle/papercuts-mcp/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
 The image's tags can move, so verify and run it by the digest the release notes give:
 
 ```sh
 cosign verify ghcr.io/tgrunnagle/papercuts-mcp@<digest> \
-  --certificate-identity "https://github.com/tgrunnagle/papercuts-mcp/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-identity "https://github.com/tgrunnagle/papercuts-mcp/.github/workflows/release.yml@refs/heads/main" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 gh attestation verify oci://ghcr.io/tgrunnagle/papercuts-mcp@<digest> --repo tgrunnagle/papercuts-mcp \
-  --signer-workflow tgrunnagle/papercuts-mcp/.github/workflows/release.yml --source-ref refs/tags/v<version>
+  --signer-workflow tgrunnagle/papercuts-mcp/.github/workflows/release.yml --source-ref refs/heads/main
 docker pull ghcr.io/tgrunnagle/papercuts-mcp@<digest>
 ```
 
