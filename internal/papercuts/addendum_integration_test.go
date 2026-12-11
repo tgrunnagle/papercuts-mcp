@@ -518,3 +518,105 @@ func TestWritesLockMetadataFirst(t *testing.T) {
 		t.Errorf("reopen calls = %v, want %v", calls, want)
 	}
 }
+
+// TestRootCauseLatestWins covers #73 AC1.2: with two root_cause addendums,
+// the summary and get show the body of the higher id, get lists both, and
+// AddendumCounts[root_cause] is 2.
+func TestRootCauseLatestWins(t *testing.T) {
+	e := newEnv(t)
+	id := e.report(t, "test_multiple_episodes_with_reset fails")
+	first, err := e.svc.AddAddendum(ctx, papercuts.AddendumInput{ID: id, Kind: papercuts.AddendumRootCause, Body: "a race in the reset handler"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := first.Summary.RootCause; got == nil || *got != "a race in the reset handler" {
+		t.Errorf("summary root cause after the first = %v, want the first body", got)
+	}
+	second, err := e.svc.AddAddendum(ctx, papercuts.AddendumInput{ID: id, Kind: papercuts.AddendumRootCause, Body: "the state endpoint returns NaN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Addendum.ID <= first.Addendum.ID {
+		t.Fatalf("second root cause id %d not above the first's %d", second.Addendum.ID, first.Addendum.ID)
+	}
+	if got := second.Summary.RootCause; got == nil || *got != "the state endpoint returns NaN" {
+		t.Errorf("summary root cause = %v, want the higher id's body", got)
+	}
+	rec := e.get(t, id)
+	if got := rec.Projection.CurrentRootCause; got == nil || *got != "the state endpoint returns NaN" {
+		t.Errorf("get current root cause = %v, want the higher id's body", got)
+	}
+	if n := rec.AddendumCounts[papercuts.AddendumRootCause]; n != 2 {
+		t.Errorf("addendum counts root_cause = %d, want 2", n)
+	}
+	var ids []int64
+	for _, a := range rec.Addendums {
+		if a.Kind == papercuts.AddendumRootCause {
+			ids = append(ids, a.ID)
+		}
+	}
+	if !reflect.DeepEqual(ids, []int64{second.Addendum.ID, first.Addendum.ID}) {
+		t.Errorf("get's root_cause addendums %v, want both, newest first", ids)
+	}
+	// A later note or workaround keeps the current root cause.
+	res, err := e.svc.AddAddendum(ctx, papercuts.AddendumInput{ID: id, Kind: papercuts.AddendumWorkaround, Body: "skip the reset"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Summary.RootCause; got == nil || *got != "the state endpoint returns NaN" {
+		t.Errorf("summary root cause after a workaround = %v, want it kept", got)
+	}
+}
+
+// TestRootCauseOnInactivePapercut covers #73 AC1.4: a root cause is accepted
+// on an inactive papercut and leaves it inactive, while a workaround on it
+// is still refused.
+func TestRootCauseOnInactivePapercut(t *testing.T) {
+	e := newEnv(t)
+	id := e.report(t, "go test hangs without docker")
+	e.resolve(t, id, papercuts.ResolutionFixed, "added a docker check")
+
+	res, err := e.svc.AddAddendum(ctx, papercuts.AddendumInput{ID: id, Kind: papercuts.AddendumRootCause, Body: "the testcontainers reaper waits forever"})
+	if err != nil {
+		t.Fatalf("root cause on an inactive papercut: %v", err)
+	}
+	if res.Addendum.Kind != papercuts.AddendumRootCause || res.Summary.Active {
+		t.Errorf("addendum %+v, summary active %v; want a root_cause on an inactive papercut", res.Addendum, res.Summary.Active)
+	}
+	rec := e.get(t, id)
+	if rec.Metadata.Active || rec.Metadata.Resolution == nil || *rec.Metadata.Resolution != papercuts.ResolutionFixed {
+		t.Errorf("metadata = %+v, want still resolved as fixed", rec.Metadata)
+	}
+	if n := rec.AddendumCounts[papercuts.AddendumStateChange]; n != 1 {
+		t.Errorf("%d state_change addendums, want only the resolve's", n)
+	}
+
+	_, err = e.svc.AddAddendum(ctx, papercuts.AddendumInput{ID: id, Kind: papercuts.AddendumWorkaround, Body: "run gofmt"})
+	requireState(t, err)
+	if !strings.Contains(err.Error(), "reactivate it with papercuts_update") {
+		t.Errorf("message %q does not say to reactivate with papercuts_update", err)
+	}
+}
+
+// TestRootCauseRedactedBeforeValidation covers #73 AC1.3: the 300-character
+// limit is measured after redaction, and a refused root cause writes
+// nothing.
+func TestRootCauseRedactedBeforeValidation(t *testing.T) {
+	e := newEnv(t)
+	id := e.report(t, "secret in a root cause")
+	body := strings.Repeat("x", 285) + " PGPASSWORD=ab"
+	if n := len([]rune(body)); n > papercuts.MaxRootCauseLen {
+		t.Fatalf("setup: body is %d characters", n)
+	}
+	_, err := e.svc.AddAddendum(ctx, papercuts.AddendumInput{ID: id, Kind: papercuts.AddendumRootCause, Body: body})
+	ve := asValidation(t, err)
+	if ve.Field != "body" || ve.Rule != papercuts.RuleLength || !strings.Contains(err.Error(), "1 to 300 characters") {
+		t.Errorf("error = %v, want a body length error naming the limit", err)
+	}
+	if n := len(e.addendums(t, id)); n != 0 {
+		t.Errorf("%d addendums, want none", n)
+	}
+	if rec := e.get(t, id); rec.Projection.CurrentRootCause != nil {
+		t.Errorf("current root cause = %q, want none", *rec.Projection.CurrentRootCause)
+	}
+}

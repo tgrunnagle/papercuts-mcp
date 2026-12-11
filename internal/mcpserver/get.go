@@ -14,8 +14,8 @@ import (
 const GetToolName = "papercuts_get"
 
 const getDescription = "Get full papercuts by id: the original report with its context, the current metadata " +
-	"(severity, state, resolution, duplicate_root), the current workaround in full, and the addendum history " +
-	"(notes, workarounds, occurrences, state changes), newest first. " +
+	"(severity, state, resolution, duplicate_root), the current workaround in full, the current root cause, " +
+	"and the addendum history (notes, workarounds, root causes, occurrences, state changes), newest first. " +
 	"Use it after papercuts_search to read a papercut in detail. " +
 	"Addendums are paged: addendum_counts gives the total per kind, and when addendums_truncated is true, " +
 	"call again with that one id and addendum_before set to the id of the oldest addendum returned. " +
@@ -47,7 +47,10 @@ type papercutOut struct {
 	Report   reportOut   `json:"report"`
 	Metadata metadataOut `json:"metadata"`
 	// CurrentWorkaround is the full text, never cut; null when there is none.
-	CurrentWorkaround  *string        `json:"current_workaround"`
+	CurrentWorkaround *string `json:"current_workaround"`
+	// CurrentRootCause is the body of the latest root_cause addendum; null
+	// when there is none.
+	CurrentRootCause   *string        `json:"current_root_cause"`
 	OccurrenceCount    int            `json:"occurrence_count"`
 	LastSeenAt         time.Time      `json:"last_seen_at"`
 	Addendums          []addendumOut  `json:"addendums"`
@@ -115,6 +118,7 @@ type addendumCounts struct {
 	Workaround  int `json:"workaround"`
 	Occurrence  int `json:"occurrence"`
 	StateChange int `json:"state_change"`
+	RootCause   int `json:"root_cause"`
 }
 
 var getInputSchema = inputSchema[getIn](func(p map[string]*jsonschema.Schema) {
@@ -153,6 +157,7 @@ func newPapercut(r papercuts.Record) papercutOut {
 		},
 		Metadata:           newMetadata(r.Metadata, r.DuplicateRoot),
 		CurrentWorkaround:  pr.CurrentWorkaround,
+		CurrentRootCause:   pr.CurrentRootCause,
 		OccurrenceCount:    pr.OccurrenceCount,
 		LastSeenAt:         pr.LastSeenAt,
 		Addendums:          make([]addendumOut, len(r.Addendums)),
@@ -162,6 +167,7 @@ func newPapercut(r papercuts.Record) papercutOut {
 			Workaround:  r.AddendumCounts[papercuts.AddendumWorkaround],
 			Occurrence:  r.AddendumCounts[papercuts.AddendumOccurrence],
 			StateChange: r.AddendumCounts[papercuts.AddendumStateChange],
+			RootCause:   r.AddendumCounts[papercuts.AddendumRootCause],
 		},
 	}
 	for i, a := range r.Addendums {

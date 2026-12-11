@@ -460,6 +460,7 @@ func TestE2EGetAddendumKindsAndCounts(t *testing.T) {
 	e.occurrence(t, id, false)
 	e.resolve(t, id, papercuts.ResolutionFixed)
 	e.occurrence(t, id, true) // a reopen: a state_change and an occurrence
+	e.addendum(t, id, papercuts.AddendumRootCause, "the root cause")
 
 	out := doGet(t, e.cs, map[string]any{"ids": []int64{id}, "addendum_kinds": []string{"workaround"}})
 	p := out.Papercuts[0]
@@ -473,7 +474,7 @@ func TestE2EGetAddendumKindsAndCounts(t *testing.T) {
 	if !slices.Equal(got, []int64{w2, w1}) {
 		t.Errorf("workarounds %v, want %v", got, []int64{w2, w1})
 	}
-	want := map[string]int{"note": 2, "workaround": 2, "occurrence": 2, "state_change": 2}
+	want := map[string]int{"note": 2, "workaround": 2, "occurrence": 2, "state_change": 2, "root_cause": 1}
 	if !reflect.DeepEqual(p.AddendumCounts, want) {
 		t.Errorf("addendum_counts = %v, want %v", p.AddendumCounts, want)
 	}

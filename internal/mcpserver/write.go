@@ -165,18 +165,21 @@ func addRecordOccurrenceTool(s *mcp.Server, opts Options) {
 	})
 }
 
-const addAddendumDescription = "Add a note or a workaround to a papercut. " +
+const addAddendumDescription = "Add a note, a workaround, or a root cause to a papercut. " +
 	"kind workaround records a better way past it and becomes the papercut's current_workaround; " +
 	"it needs an active papercut (reactivate a resolved one first with papercuts_update, active: true). " +
-	"kind note adds anything else worth knowing, on any papercut. " +
+	"kind root_cause states in one line (1 to 300 characters) what actually causes it, once you know, " +
+	"especially when the title names only one symptom; the latest one is shown as root_cause in every summary " +
+	"and searched like the title, and older ones stay in the history. It is accepted on any papercut. " +
+	"kind note adds anything else worth knowing, such as the longer explanation of a root cause, on any papercut. " +
 	"To record that you hit it again, use papercuts_record_occurrence instead. " +
 	"Returns the addendum and the papercut's updated summary."
 
 // addendumIn is the papercuts_add_addendum input.
 type addendumIn struct {
 	ID      int64          `json:"id" jsonschema:"The papercut to add to."`
-	Kind    string         `json:"kind" jsonschema:"workaround (a way past it) or note (anything else)."`
-	Body    string         `json:"body" jsonschema:"The workaround or the note, 1 to 8000 characters."`
+	Kind    string         `json:"kind" jsonschema:"workaround (a way past it), root_cause (what actually causes it, in one line), or note (anything else)."`
+	Body    string         `json:"body" jsonschema:"The workaround or the note, 1 to 8000 characters; the root cause, 1 to 300 characters."`
 	Context map[string]any `json:"context,omitempty" jsonschema:"A JSON object describing where it applies, e.g. {\"repo_name\": \"org/repo\"}."`
 }
 
@@ -200,7 +203,7 @@ func addAddAddendumTool(s *mcp.Server, opts Options) {
 		Description:  addAddendumDescription,
 		InputSchema:  addendumInputSchema,
 		OutputSchema: addendumOutputSchema,
-		Annotations:  appendOnly("Add a note or workaround"),
+		Annotations:  appendOnly("Add a note, workaround, or root cause"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in addendumIn) (*mcp.CallToolResult, addendumWriteOut, error) {
 		res, err := opts.Writer.AddAddendum(ctx, papercuts.AddendumInput{
 			ID: in.ID, Kind: papercuts.AddendumKind(in.Kind), Body: in.Body, Context: in.Context,
