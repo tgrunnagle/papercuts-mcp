@@ -37,6 +37,8 @@ These are conventions, not enforced. Using them makes filters work across agents
 | `evidence` | `{"cmd": "go test ./...", "exit_code": 1, "error_excerpt": "…"}` | What actually failed. Keep `error_excerpt` under about 4 KB. Secrets in it are redacted. |
 | `fix.kind` | `{"fix": {"kind": "test"}}` | In metadata context when resolving as `fixed`: what kind of change removed the papercut (`doc` \| `skill` \| `guard` \| `test` \| `tool` \| `process` \| `code`). |
 | `related` | `[41, 57]` | Ids of papercuts that overlap this one without being duplicates, in a report or addendum context. Always JSON integers, never strings: `"42"` does not match `42`. `context_filter: {"related": [42]}` finds the papercuts that point at 42. |
+| `versions` | `{"gh": "2.80.0", "claude-code": "2.1.337"}` | The version of each tool, plugin, or client the papercut involves, as a string, in a report or occurrence context. A CLI's key is its command name, a plugin's key is its name, and the agent client's key is its `agent.name`, each lowercased with every character outside `a-z0-9_-` replaced by `-` (`docker compose` becomes `docker-compose`). `papercuts_get` returns the latest version per key as `recorded_versions`. |
+| `commit` | `"5ccaf3247176aec103f6271fcf12c0da3c3024a9"` | The full SHA of `HEAD` in `repo_name` when the papercut was seen. Always set it together with `repo_name`. `papercuts_get` returns the latest per `repo_name` as `recorded_commits`. |
 
 ## Filtering
 

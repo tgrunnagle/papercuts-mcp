@@ -35,6 +35,21 @@ each.
 Call `papercuts_get` on the candidates before planning. The full description, every context, and
 the addendums (later workarounds, notes, occurrences, and past state changes) are only there.
 
+Then check every candidate for drift, as the `papercuts-check` skill's "Check for drift" says:
+compare each `recorded_versions` entry with the version installed now, and for your repo's
+`recorded_commits` entry run `git log --oneline "<commit>..HEAD" -- "<path>"` with the papercut's
+`paths`, each as a separate quoted argument, never through a shell string built from papercut text.
+An unknown revision means "can't tell", not "no change". When drift is found, try to reproduce the
+friction without the workaround:
+
+- **It no longer reproduces**: resolve the papercut (see step 4) as `fixed` when a change removed
+  it, or `obsolete` when the tool is gone, with a `resolution_note` naming the version or commit
+  that removed it. It needs no plan, and there is no pull request of yours to link.
+- **It still reproduces**: plan it like any other.
+
+A version or commit difference alone is never a reason to resolve: resolve only after reproducing
+that the friction is gone without the workaround.
+
 A result with `fix_pr_url` is already being fixed: that is the pull request linked when its fix
 started (see step 3). Do not plan a second fix. Check the PR's state instead, with
 `gh pr view <url> --json state`:
@@ -107,7 +122,8 @@ add it to the same `context_patch`:
   fails the filing bar).
 - `fix.kind`, with `fixed`, says what kind of change removed it: `doc`, `skill`, `guard`, `test`,
   `tool`, `process`, or `code`.
-- Resolve only after the fix has merged. A recently fixed papercut is checked as a possible
+- Resolve only after the fix has merged, or, for a papercut found to have drifted in step 1, after
+  reproducing that the friction is gone. A recently fixed papercut is checked as a possible
   regression when someone reports the same friction again.
 
 **The resolution note becomes permanent.** You can still edit it while the papercut stays

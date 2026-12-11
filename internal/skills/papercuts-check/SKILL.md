@@ -44,6 +44,8 @@ once with two or three key terms.
   (`workaround_truncated` says when it was).
 - Call `papercuts_get` only on the hits that look relevant to your task, in one call with their
   `ids`.
+- Before you apply a workaround from a `papercuts_get` hit, check whether the friction may be gone
+  (see "Check for drift" below).
 - Apply the workarounds that fit, before you hit the problem.
 - A hit with `fix_pr_url` may be being fixed. Check the PR with
   `gh pr view <fix_pr_url> --json state`:
@@ -54,13 +56,46 @@ once with two or three key terms.
 With neither a repo nor a task, skip the check. Do not page through further results (`cursor`) at
 task start: the check is meant to cost two small calls.
 
+### Check for drift
+
+A papercut can outlive its cause: a tool release, a plugin release, or a commit may have removed
+the friction. `papercuts_get` returns what the papercut was last seen with:
+
+- `recorded_versions`: for each tool, plugin, or client, the latest version a report or occurrence
+  recorded. Compare each entry with the version installed now (for example, `gh --version`), for
+  equality: version strings have no common order.
+- `recorded_commits`: for each repo, the latest commit the papercut was seen at. For your repo's
+  entry, list the commits since then that touch the papercut's `paths` (from its report and
+  occurrence contexts):
+
+  ```sh
+  git log --oneline "<commit>..HEAD" -- "<path>" "<path>"
+  ```
+
+  Pass the commit range and each path as separate quoted arguments, with the paths after `--`, and
+  never build a shell string from papercut text. When git reports an unknown revision (a shallow
+  clone, a fork, or a rebased branch), treat the commit check as "can't tell", not as "no change",
+  and rely on the version check. A papercut with no `paths` is "can't tell" too: skip the commit
+  check.
+
+If either check shows a change that could have removed the friction, try without the workaround
+first. If the friction is gone, add a `note` that says so with `papercuts_add_addendum`, with your
+`versions`, `repo_name`, and `commit` in its context, and tell the user the papercut may be fixed.
+The note does not change `recorded_versions`, which only occurrences move. Do not resolve the
+papercut in workaround mode: resolving belongs to a fix session (the `papercuts-fix` skill). If the
+friction is still there, apply the workaround.
+
 ## When you hit friction later
 
 Search before anything else: call `papercuts_search` with the symptom or error text as the `query`
 and the same `context_prefer`.
 
 - **A known papercut, hit again**: call `papercuts_record_occurrence` with its `id`, your `context`
-  (at least `repo_name`), and a short `body` if what happened this time adds something. Record one
+  (at least `repo_name`, with `commit`, the full SHA of `HEAD` there, always beside it), the
+  `versions` of every tool, plugin, or client involved (named as the `papercuts-filing` skill
+  says: the command name, the plugin name, or your `agent.name`, lowercased, with every character
+  outside `a-z0-9_-` replaced by `-`), and a short `body` if what happened this time adds
+  something. Record one
   every time it costs you time: the occurrence count is how fix planning finds the papercuts that
   matter most.
 - **A recurring papercut**: when the summary the occurrence returns is active, has an

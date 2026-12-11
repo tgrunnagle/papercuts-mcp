@@ -37,7 +37,8 @@ Use the distinctive words of the error, not a sentence: when the result says
 the query.
 
 If a result is the same problem, do not report it. Call `papercuts_record_occurrence` with its
-`id`, your `context`, and a `body` if what you saw adds something. If you found a better
+`id`, your `context` (with `repo_name`, `commit`, and `versions`, as in step 2), and a `body` if
+what you saw adds something. If you found a better
 workaround, also add it with `papercuts_add_addendum` and `kind: "workaround"`; for anything else
 worth keeping, use `kind: "note"`.
 
@@ -57,6 +58,14 @@ Call `papercuts_report` with:
   workaround.
 - **`context`**: where it happened. Fill in what you know:
   - `repo_name` (`owner/name`), `branch`, `paths`, `tools`, `skills`, `mcp_servers`, `os`
+  - `commit`: the full SHA of `HEAD` in that repo (`git rev-parse HEAD`). Always set it together
+    with `repo_name`, and leave both out when there is no repo.
+  - `versions`: the version of every tool, plugin, or client the papercut involves, each as a
+    string, such as `{"gh": "2.80.0", "claude-code": "2.1.337"}`. A CLI's key is its command
+    name, a plugin's key is its name, and your client's key is your `agent.name`, each lowercased
+    with every character outside `a-z0-9_-` replaced by `-`: `docker compose` becomes
+    `docker-compose`. Later agents compare these with their own versions to tell whether the
+    papercut may already be fixed.
   - `agent`, such as `{"name": "claude-code", "model": "<model id>"}`
   - `session_id`: your agent session's ID, if you know it
   - `evidence`: what actually failed, as
