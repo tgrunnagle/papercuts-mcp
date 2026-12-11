@@ -4,6 +4,7 @@ package mcpserver_test
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -594,5 +595,89 @@ func TestE2ESearchThenGet(t *testing.T) {
 	got := doGet(t, e.cs, map[string]any{"ids": []int64{out.Results[0].ID}})
 	if len(got.Papercuts) != 1 || got.Papercuts[0].Report.Context["repo_name"] != "org/a" {
 		t.Errorf("get of the hit = %+v", got.Papercuts)
+	}
+}
+
+// TestE2EGetRecordedVersionsOutsidePage covers #72 AC2.6: with
+// addendum_limit 1, recorded_versions and recorded_commits still reflect an
+// older occurrence that is outside the page, and the same holds for a page
+// that addendum_kinds or addendum_before selects.
+func TestE2EGetRecordedVersionsOutsidePage(t *testing.T) {
+	e := newReadEnv(t)
+	id := e.report(t, papercuts.Report{Title: "gh pr view fails on draft pull requests", Context: map[string]any{
+		"repo_name": "org/a", "commit": "aaaaaaa", "versions": map[string]any{"gh": "2.80.0"},
+	}})
+	e.addendum(t, id, papercuts.AddendumNote, "happens only on draft pull requests")
+	res, err := e.svc.RecordOccurrence(ctx, papercuts.OccurrenceInput{ID: id, Context: map[string]any{
+		"repo_name": "org/a", "commit": "bbbbbbb", "versions": map[string]any{"gh": "2.106.1"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	occ := res.Occurrence
+	e.addendum(t, id, papercuts.AddendumNote, "the friction is gone with gh 9.9.9")
+
+	// Each page leaves the occurrence out: the newest addendum only, notes
+	// only, or the addendums older than the occurrence.
+	for _, c := range []struct {
+		name      string
+		args      map[string]any
+		wantKinds []string
+	}{
+		{"addendum_limit 1", map[string]any{"addendum_limit": 1}, []string{"note"}},
+		{"addendum_kinds note", map[string]any{"addendum_kinds": []string{"note"}}, []string{"note", "note"}},
+		{"addendum_before the occurrence", map[string]any{"addendum_before": occ.ID}, []string{"note"}},
+	} {
+		args := map[string]any{"ids": []int64{id}}
+		maps.Copy(args, c.args)
+		out := doGet(t, e.cs, args)
+		if len(out.Papercuts) != 1 {
+			t.Fatalf("%s: got %d papercuts", c.name, len(out.Papercuts))
+		}
+		p := out.Papercuts[0]
+		var kinds []string
+		for _, a := range p.Addendums {
+			kinds = append(kinds, a.Kind)
+		}
+		if !slices.Equal(kinds, c.wantKinds) {
+			t.Fatalf("%s: addendum kinds = %v, want %v", c.name, kinds, c.wantKinds)
+		}
+		gh, ok := p.RecordedVersions["gh"]
+		if !ok || len(p.RecordedVersions) != 1 || gh.Version != "2.106.1" || !gh.SeenAt.Equal(occ.CreatedAt) {
+			t.Errorf("%s: recorded_versions = %+v, want gh 2.106.1 seen at %v", c.name, p.RecordedVersions, occ.CreatedAt)
+		}
+		cm, ok := p.RecordedCommits["org/a"]
+		if !ok || len(p.RecordedCommits) != 1 || cm.Commit != "bbbbbbb" || !cm.SeenAt.Equal(occ.CreatedAt) {
+			t.Errorf("%s: recorded_commits = %+v, want org/a bbbbbbb seen at %v", c.name, p.RecordedCommits, occ.CreatedAt)
+		}
+	}
+}
+
+// TestE2EGetRecordedEmpty covers #72 AC2.8: a papercut with no versions and
+// no commit returns {} for both fields, never null, in structuredContent and
+// in the text block.
+func TestE2EGetRecordedEmpty(t *testing.T) {
+	e := newReadEnv(t)
+	id := e.titled(t, "go test cache is stale")
+	res := call(t, e.cs, mcpserver.GetToolName, map[string]any{"ids": []int64{id}, "addendum_limit": 0})
+	if res.IsError {
+		t.Fatalf("get: %s", resultText(res))
+	}
+	b, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"structuredContent": string(b), "text": resultText(res)} {
+		var out struct {
+			Papercuts []map[string]json.RawMessage `json:"papercuts"`
+		}
+		if err := json.Unmarshal([]byte(text), &out); err != nil || len(out.Papercuts) != 1 {
+			t.Fatalf("%s: %v (%d papercuts)", name, err, len(out.Papercuts))
+		}
+		for _, field := range []string{"recorded_versions", "recorded_commits"} {
+			if got := string(out.Papercuts[0][field]); got != "{}" {
+				t.Errorf("%s: %s = %s, want {}", name, field, got)
+			}
+		}
 	}
 }

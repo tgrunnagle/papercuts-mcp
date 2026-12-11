@@ -112,10 +112,11 @@ func TestSkillFilesHaveNoTemplateActions(t *testing.T) {
 }
 
 // wellKnownKeys are the § 4.3 well-known context keys: the ones AC1.4 lists,
-// and related (#71).
+// related (#71), and versions and commit (#72).
 var wellKnownKeys = []string{
 	"repo_name", "branch", "paths", "skills", "tools", "mcp_servers", "agent", "os",
 	"github.issue_url", "github.pr_url", "session_id", "evidence", "fix.kind", "related",
+	"versions", "commit",
 }
 
 // tableKeys returns the keys in the first column of the markdown table that

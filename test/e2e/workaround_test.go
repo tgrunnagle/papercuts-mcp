@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -50,6 +51,9 @@ var (
 // run's repo, records occurrences with the prompt's rendered context to set
 // their order, and seeds a twin of the target, the same text in another repo,
 // so the task query's context_prefer boost is the only thing between them.
+// The target's report and its occurrence record versions and a commit, and
+// papercuts_get returns the latest of each as recorded_versions and
+// recorded_commits.
 func TestWorkaroundMode(t *testing.T) {
 	c := tier.Connect(t)
 	repo := harness.RepoName(t)
@@ -67,17 +71,27 @@ func TestWorkaroundMode(t *testing.T) {
 
 	// The most-hit papercut, the target, and one never hit again: 3, 2, and
 	// 1 occurrences, counting the report's own.
+	// The target's report also records the versions and commit it was seen
+	// with (#72 AC2.9).
+	targetCtx := maps.Clone(reportCtx)
+	targetCtx["versions"] = map[string]any{"gh": "2.80.0", "docker": "28.5.1"}
+	targetCtx["commit"] = workaroundReportCommit
 	most := c.Seed(harness.With(workaroundOthers[0], "context", reportCtx))
-	target := c.Seed(harness.With(workaroundTarget, "context", reportCtx))
+	target := c.Seed(harness.With(workaroundTarget, "context", targetCtx))
 	least := c.Seed(harness.With(workaroundOthers[1], "context", reportCtx))
 	// The twin is seeded after the target, so it has the higher id and would
 	// win every tie between the two: only the boost puts the target first.
 	twin := c.Seed(harness.With(workaroundTarget, "context", map[string]any{"repo_name": otherRepo}))
 
 	// AC1.1: the rendered context is accepted as an occurrence's context.
-	for _, id := range []any{most["id"], most["id"], target["id"]} {
+	for _, id := range []any{most["id"], most["id"]} {
 		c.Call(mcpserver.RecordOccurrenceToolName, map[string]any{"id": id, "context": reportCtx})
 	}
+	// The target is seen again with a newer gh, at a later commit.
+	occurrenceCtx := maps.Clone(reportCtx)
+	occurrenceCtx["versions"] = map[string]any{"gh": "2.106.1"}
+	occurrenceCtx["commit"] = workaroundOccurrenceCommit
+	c.Call(mcpserver.RecordOccurrenceToolName, map[string]any{"id": target["id"], "context": occurrenceCtx})
 
 	// AC1.1 and AC1.2: the repo browse.
 	got := harness.Results(t, c.Call(mcpserver.SearchToolName, browse))
@@ -129,9 +143,44 @@ func TestWorkaroundMode(t *testing.T) {
 	if p["current_workaround"] != full || report["workaround"] != full {
 		t.Errorf("papercuts_get: current_workaround = %q, report workaround = %q; want the whole workaround", p["current_workaround"], report["workaround"])
 	}
-	if rc := harness.Object(t, report, "context"); !maps.Equal(rc, reportCtx) {
-		t.Errorf("papercuts_get: report context = %v, want %v", rc, reportCtx)
+	if rc := harness.Object(t, report, "context"); !reflect.DeepEqual(rc, targetCtx) {
+		t.Errorf("papercuts_get: report context = %v, want %v", rc, targetCtx)
 	}
+
+	// #72 AC2.9: the recorded versions and commit, each from the latest
+	// report or occurrence context that holds it.
+	occurrence := newestAddendum(t, p, "occurrence")
+	wantVersions := map[string]any{
+		"gh":     map[string]any{"version": "2.106.1", "seen_at": occurrence["created_at"]},
+		"docker": map[string]any{"version": "28.5.1", "seen_at": report["created_at"]},
+	}
+	if got := harness.Object(t, p, "recorded_versions"); !reflect.DeepEqual(got, wantVersions) {
+		t.Errorf("papercuts_get: recorded_versions = %v, want %v", got, wantVersions)
+	}
+	wantCommits := map[string]any{repo: map[string]any{"commit": workaroundOccurrenceCommit, "seen_at": occurrence["created_at"]}}
+	if got := harness.Object(t, p, "recorded_commits"); !reflect.DeepEqual(got, wantCommits) {
+		t.Errorf("papercuts_get: recorded_commits = %v, want %v", got, wantCommits)
+	}
+}
+
+// The commits the workaround-mode target is reported and seen again at.
+const (
+	workaroundReportCommit     = "5ccaf3247176aec103f6271fcf12c0da3c3024a9"
+	workaroundOccurrenceCommit = "1d906727f3a0c2b9e8d4f5a6b7c8d9e0f1a2b3c4"
+)
+
+// newestAddendum returns the newest addendum of kind in a papercuts_get
+// papercut, failing the test when it has none.
+func newestAddendum(t *testing.T, p map[string]any, kind string) map[string]any {
+	t.Helper()
+	as, _ := p["addendums"].([]any)
+	for _, a := range as {
+		if m, ok := a.(map[string]any); ok && m["kind"] == kind {
+			return m
+		}
+	}
+	t.Fatalf("papercuts_get: no %s addendum in %v", kind, p["addendums"])
+	return nil
 }
 
 // matchReasons returns a search result's match reasons.
