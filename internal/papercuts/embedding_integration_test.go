@@ -89,7 +89,7 @@ func TestCreateStoresEmbedding(t *testing.T) {
 		t.Fatalf("embedder got %d texts, want 1", len(texts))
 	}
 	rec := res.Record.Papercut
-	if want := papercuts.EmbeddedText(rec.Title, rec.Description, rec.Workaround); texts[0] != want {
+	if want := papercuts.EmbeddedText(rec.Title, rec.Description, nil, rec.Workaround); texts[0] != want {
 		t.Errorf("embedded text = %q, want %q", texts[0], want)
 	}
 	if strings.Contains(texts[0], ghToken) {

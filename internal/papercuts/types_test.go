@@ -96,7 +96,7 @@ func TestSeverityOrder(t *testing.T) {
 
 func TestAgentWritableKinds(t *testing.T) {
 	want := map[AddendumKind]bool{
-		AddendumNote: true, AddendumWorkaround: true,
+		AddendumNote: true, AddendumWorkaround: true, AddendumRootCause: true,
 		AddendumOccurrence: false, AddendumStateChange: false,
 	}
 	for k, w := range want {
@@ -104,7 +104,7 @@ func TestAgentWritableKinds(t *testing.T) {
 			t.Errorf("%s.AgentWritable() = %v, want %v", k, got, w)
 		}
 	}
-	if len(AgentWritableKinds) != 2 {
-		t.Errorf("AgentWritableKinds = %v, want exactly note and workaround", AgentWritableKinds)
+	if len(AgentWritableKinds) != 3 {
+		t.Errorf("AgentWritableKinds = %v, want exactly note, workaround, and root_cause", AgentWritableKinds)
 	}
 }

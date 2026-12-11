@@ -73,13 +73,13 @@ func (e env) addWorkaround(t *testing.T, ctx context.Context, id int64, body str
 func (e env) text(t *testing.T, id int64) string {
 	t.Helper()
 	var title, desc string
-	var w *string
+	var rc, w *string
 	if err := e.pool.QueryRow(ctx, `
-		SELECT p.title, p.description, s.current_workaround
-		FROM papercuts p JOIN papercut_search s ON s.papercut_id = p.id WHERE p.id = $1`, id).Scan(&title, &desc, &w); err != nil {
+		SELECT p.title, p.description, s.current_root_cause, s.current_workaround
+		FROM papercuts p JOIN papercut_search s ON s.papercut_id = p.id WHERE p.id = $1`, id).Scan(&title, &desc, &rc, &w); err != nil {
 		t.Fatal(err)
 	}
-	return papercuts.EmbeddedText(title, desc, w)
+	return papercuts.EmbeddedText(title, desc, rc, w)
 }
 
 type row struct {

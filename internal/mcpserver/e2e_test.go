@@ -301,7 +301,8 @@ func asSlice(v any) []any {
 	return s
 }
 
-// TestE2EWriteToolSchemas covers AC1.4.
+// TestE2EWriteToolSchemas covers AC1.4, and #73 AC1.10: root_cause is an
+// add_addendum kind and an addendum_kinds value of papercuts_get.
 func TestE2EWriteToolSchemas(t *testing.T) {
 	cs, _ := connect(t)
 	tools := listTools(t, cs)
@@ -319,8 +320,12 @@ func TestE2EWriteToolSchemas(t *testing.T) {
 		}
 	}
 	kind := asMap(asMap(asMap(tools[mcpserver.AddAddendumToolName].InputSchema)["properties"])["kind"])
-	if got, want := kind["enum"], []any{"note", "workaround"}; !reflect.DeepEqual(got, want) {
+	if got, want := kind["enum"], []any{"note", "workaround", "root_cause"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%s kind enum = %v, want %v", mcpserver.AddAddendumToolName, got, want)
+	}
+	kinds := asMap(asMap(asMap(asMap(tools[mcpserver.GetToolName].InputSchema)["properties"])["addendum_kinds"])["items"])
+	if enum := asSlice(kinds["enum"]); !slices.Contains(enum, any("root_cause")) {
+		t.Errorf("%s addendum_kinds items enum = %v, want it to include root_cause", mcpserver.GetToolName, enum)
 	}
 	report := asMap(asMap(tools[mcpserver.ReportToolName].InputSchema)["properties"])
 	for _, prop := range []string{"title", "description", "workaround", "severity", "context", "confirm_new"} {

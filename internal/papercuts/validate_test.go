@@ -100,6 +100,42 @@ func TestValidateOptionalAndRequiredBodies(t *testing.T) {
 	}
 }
 
+// TestValidateRootCauseBody covers #73 AC1.3: a root_cause body is required
+// and 1 to 300 characters, and every rejection names body and the limit.
+func TestValidateRootCauseBody(t *testing.T) {
+	for _, n := range []int{1, 300} {
+		if err := ValidateAddendumBody(AddendumRootCause, ptr(strings.Repeat("r", n))); err != nil {
+			t.Errorf("root cause of %d: %v", n, err)
+		}
+	}
+	// 300 four-byte characters are 300 characters, not 1200.
+	if err := ValidateAddendumBody(AddendumRootCause, ptr(strings.Repeat("\U0001F600", 300))); err != nil {
+		t.Errorf("300 four-byte characters: %v", err)
+	}
+	for name, c := range map[string]struct {
+		body *string
+		rule Rule
+	}{
+		"missing":         {nil, RuleRequired},
+		"empty":           {ptr(""), RuleRequired},
+		"whitespace-only": {ptr(" \t\n "), RuleRequired},
+		"301 characters":  {ptr(strings.Repeat("r", 301)), RuleLength},
+	} {
+		err := ValidateAddendumBody(AddendumRootCause, c.body)
+		if err == nil {
+			t.Errorf("%s root cause accepted", name)
+			continue
+		}
+		ve := asValidationError(t, err)
+		if ve.Field != "body" || ve.Rule != c.rule {
+			t.Errorf("%s: field %q rule %q, want body %q", name, ve.Field, ve.Rule, c.rule)
+		}
+		if !strings.HasPrefix(err.Error(), "body:") || !strings.Contains(err.Error(), "1 to 300 characters") {
+			t.Errorf("%s: message %q lacks body or the limit", name, err)
+		}
+	}
+}
+
 func TestValidateRejectsWhitespaceOnly(t *testing.T) {
 	for name, validate := range map[string]func(string) error{
 		"title": ValidateTitle, "description": ValidateDescription,

@@ -164,7 +164,7 @@ var AddendumKinds = []AddendumKind{
 // AgentWritableKinds lists the kinds an agent may pass to
 // papercuts_add_addendum. Occurrences have their own tool, and state_change
 // addendums are written only by the server.
-var AgentWritableKinds = []AddendumKind{AddendumNote, AddendumWorkaround}
+var AgentWritableKinds = []AddendumKind{AddendumNote, AddendumWorkaround, AddendumRootCause}
 
 // ParseAddendumKind parses an addendum kind. Matching is exact and
 // case-sensitive; the empty string is rejected.

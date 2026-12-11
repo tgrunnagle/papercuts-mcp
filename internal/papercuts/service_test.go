@@ -36,8 +36,26 @@ func TestAddAddendumRejectsServerKinds(t *testing.T) {
 			t.Errorf("kind %q: error = %v (%T), want a kind *ValidationError", kind, err, err)
 			continue
 		}
-		if !strings.Contains(err.Error(), "allowed values: note, workaround;") {
+		if !strings.Contains(err.Error(), "allowed values: note, workaround, root_cause;") {
 			t.Errorf("kind %q: message %q does not list exactly the allowed kinds", kind, err)
+		}
+	}
+}
+
+// TestAddAddendumRootCauseBodyRules covers #73 AC1.3: a root_cause body that
+// is empty, whitespace-only, or over 300 characters is refused with an error
+// naming body and the limit, before any store call, so nothing is written.
+func TestAddAddendumRootCauseBodyRules(t *testing.T) {
+	svc := papercuts.NewService(noStore{t: t}, redact.New(true), nil, papercuts.ServiceOptions{})
+	for _, body := range []string{"", " \t\n ", strings.Repeat("r", 301)} {
+		_, err := svc.AddAddendum(context.Background(), papercuts.AddendumInput{ID: 1, Kind: papercuts.AddendumRootCause, Body: body})
+		var ve *papercuts.ValidationError
+		if !errors.As(err, &ve) || ve.Field != "body" {
+			t.Errorf("body of %d characters: error = %v (%T), want a body *ValidationError", len(body), err, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), "1 to 300 characters") {
+			t.Errorf("body of %d characters: message %q does not name the limit", len(body), err)
 		}
 	}
 }

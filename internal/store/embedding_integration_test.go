@@ -5,7 +5,9 @@ package store_test
 import (
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/tgrunnagle/papercuts-mcp/internal/embed"
 	"github.com/tgrunnagle/papercuts-mcp/internal/papercuts"
 	"github.com/tgrunnagle/papercuts-mcp/internal/store"
 )
@@ -99,4 +101,39 @@ func TestTryBackfillLock(t *testing.T) {
 		t.Fatalf("take after release: %v, %v", ok, err)
 	}
 	_ = release(ctx)
+}
+
+// TestBackfillEmbedsRootCause covers #73 AC1.6: after a root_cause addendum
+// the row is stale, and the backfill worker embeds text with
+// "Root cause: <body>" right after the title, the same text EmbeddedText
+// builds.
+func TestBackfillEmbedsRootCause(t *testing.T) {
+	s, pool := newStore(t)
+	id := create(t, s, "test_multiple_episodes_with_reset fails", new("rerun it")).Papercut.ID
+	exec(t, pool, "UPDATE papercut_search SET embedded_version = embedding_version, embedding_model = 'fake-model' WHERE papercut_id = $1", id)
+	before := projection(t, pool, id)
+	appendAddendum(t, s, id, papercuts.AddendumRootCause, new("the state endpoint returns NaN"))
+	if after := projection(t, pool, id); after.EmbeddingVersion != before.EmbeddingVersion+1 {
+		t.Fatalf("embedding_version %d -> %d, want +1", before.EmbeddingVersion, after.EmbeddingVersion)
+	}
+
+	fake := embed.NewFake("fake-model", 768)
+	res, err := embed.NewBackfill(s, fake, embed.BackfillOptions{Interval: time.Hour}).Cycle(ctx)
+	if err != nil || !res.Locked || res.Embedded != 1 {
+		t.Fatalf("cycle = %+v, %v; want one row embedded", res, err)
+	}
+	texts := fake.Texts()
+	want := "test_multiple_episodes_with_reset fails\n\nRoot cause: the state endpoint returns NaN\n\n" +
+		"description of test_multiple_episodes_with_reset fails\n\nWorkaround: rerun it"
+	if len(texts) != 1 || texts[0] != want {
+		t.Fatalf("embedded texts = %q, want [%q]", texts, want)
+	}
+	rc, w := "the state endpoint returns NaN", "rerun it"
+	if got := papercuts.EmbeddedText("test_multiple_episodes_with_reset fails",
+		"description of test_multiple_episodes_with_reset fails", &rc, &w); got != want {
+		t.Errorf("EmbeddedText = %q, want the backfill's text %q", got, want)
+	}
+	if p := projection(t, pool, id); p.EmbeddedVersion == nil || *p.EmbeddedVersion != p.EmbeddingVersion {
+		t.Errorf("row still stale after the cycle: %+v", p)
+	}
 }

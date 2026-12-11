@@ -14,6 +14,9 @@ const (
 	MaxWorkaroundLen     = 8000
 	MaxAddendumBodyLen   = 8000
 	MaxResolutionNoteLen = 8000
+	// MaxRootCauseLen bounds a root_cause addendum's body, which every
+	// summary carries in full (docs/design/mvp.md § 4.2).
+	MaxRootCauseLen = 300
 )
 
 // The validators below are pure. The service calls them after redaction
@@ -41,19 +44,24 @@ func ValidateWorkaround(s *string) error {
 }
 
 // ValidateAddendumBody checks an addendum body for its kind: required for
-// note and workaround, optional for occurrence and state_change, and at most
-// 8000 characters when given.
+// note, workaround, and root_cause, optional for occurrence and
+// state_change; at most 300 characters for root_cause and 8000 for the
+// others when given.
 func ValidateAddendumBody(kind AddendumKind, body *string) error {
 	if _, err := ParseAddendumKind(string(kind)); err != nil {
 		return err
 	}
-	required := kind == AddendumNote || kind == AddendumWorkaround
+	required := kind == AddendumNote || kind == AddendumWorkaround || kind == AddendumRootCause
+	hi := MaxAddendumBodyLen
+	if kind == AddendumRootCause {
+		hi = MaxRootCauseLen
+	}
 	if body == nil {
 		if required {
 			return &ValidationError{
 				Field:  "body",
 				Rule:   RuleRequired,
-				Limit:  lengthLimit(1, MaxAddendumBodyLen),
+				Limit:  lengthLimit(1, hi),
 				Detail: "a " + string(kind) + " addendum needs a body",
 			}
 		}
@@ -63,7 +71,7 @@ func ValidateAddendumBody(kind AddendumKind, body *string) error {
 	if required {
 		lo = 1
 	}
-	return checkText("body", *body, required, lo, MaxAddendumBodyLen)
+	return checkText("body", *body, required, lo, hi)
 }
 
 // ValidateResolutionNote checks a resolution note's length: at most 8000
