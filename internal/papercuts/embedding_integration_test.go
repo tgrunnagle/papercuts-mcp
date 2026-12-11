@@ -165,3 +165,47 @@ func TestCreateWithEmbeddingDisabled(t *testing.T) {
 		t.Errorf("the disabled embedder was called %d times", n)
 	}
 }
+
+// TestRootCauseSecretRedacted: a root cause holding a secret is accepted with
+// the secret replaced, and only the placeholder reaches the stored addendum,
+// current_root_cause and the summary, search_tsv, and the text the backfill
+// worker embeds.
+func TestRootCauseSecretRedacted(t *testing.T) {
+	e := newEnv(t)
+	id := e.report(t, "release job prints a credential")
+	res, err := e.svc.AddAddendum(ctx, papercuts.AddendumInput{
+		ID: id, Kind: papercuts.AddendumRootCause, Body: "the publish step echoes " + ghToken + " on failure",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const placeholder = "[REDACTED:github_token]"
+	if len(res.Redacted) != 1 || res.Redacted[0] != redact.KindGitHubToken {
+		t.Errorf("redacted = %v, want github_token", res.Redacted)
+	}
+	for what, got := range map[string]*string{
+		"addendum body": res.Addendum.Body, "summary root_cause": res.Summary.RootCause,
+		"current_root_cause": e.get(t, id).Projection.CurrentRootCause,
+	} {
+		if got == nil || strings.Contains(*got, ghToken) || !strings.Contains(*got, placeholder) {
+			t.Errorf("%s = %v, want the placeholder and not the token", what, got)
+		}
+	}
+	// The simple parser splits the token at the underscore; its long tail
+	// is a lexeme of its own.
+	if n := count(t, e.pool, "SELECT count(*) FROM papercut_search WHERE papercut_id = $1 AND position($2 IN search_tsv::text) > 0",
+		id, "abcdefghijklmnop"); n != 0 {
+		t.Error("search_tsv holds the token")
+	}
+
+	f := embed.NewFake("fake-model", 768)
+	cyc, err := embed.NewBackfill(e.st, f, embed.BackfillOptions{Interval: time.Hour}).Cycle(ctx)
+	if err != nil || cyc.Embedded != 1 {
+		t.Fatalf("cycle = %+v, %v; want one row embedded", cyc, err)
+	}
+	texts := f.Texts()
+	if len(texts) != 1 || strings.Contains(texts[0], ghToken) ||
+		!strings.Contains(texts[0], "\n\nRoot cause: the publish step echoes "+placeholder) {
+		t.Errorf("embedded texts = %q, want the root cause with the placeholder and not the token", texts)
+	}
+}
