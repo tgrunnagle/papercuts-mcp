@@ -35,10 +35,25 @@ each.
 Call `papercuts_get` on the candidates before planning. The full description, every context, and
 the addendums (later workarounds, notes, occurrences, and past state changes) are only there.
 
+A result with `fix_pr_url` is already being fixed: that is the pull request linked when its fix
+started (see 3). Do not plan a second fix. Check the PR's state instead, with
+`gh pr view <url> --json state`:
+
+- `OPEN`: leave the papercut to that PR.
+- `MERGED`: the fix landed but the papercut was never resolved. Resolve it (see 4).
+- `CLOSED`: the fix was abandoned. Delete the link (see 3), then plan the papercut like any other.
+
+Other papercuts may point at the one you are reading as related (an overlapping papercut that is
+not a duplicate). To find them, browse with its id as a JSON integer:
+
+```json
+{"context_filter": {"related": [42]}, "state": "any"}
+```
+
 ## 2. Group and propose a plan
 
 - Group related papercuts: several often share one cause, such as one missing doc section or one
-  fragile test setup.
+  fragile test setup. Papercuts linked as `related` are a good place to start.
 - Rank the groups by impact: occurrences, severity, and how recently they were seen.
 - Propose a fix plan before changing anything. For each group give the papercut ids, the cause,
   the change (a doc, a skill, a guard, a test, a tool, a process, or code), and how you will check
@@ -46,7 +61,7 @@ the addendums (later workarounds, notes, occurrences, and past state changes) ar
 - Some papercuts are noise that fails the filing bar (see the `papercuts-filing` skill). Plan to
   close them as `invalid` rather than fix them.
 
-## 3. When work starts
+## 3. When work starts and when the PR opens
 
 Link the issue that tracks the work in each papercut's metadata context, so other agents can see
 it is being handled. Call `papercuts_update`:
@@ -58,15 +73,32 @@ it is being handled. Call `papercuts_update`:
 `context_patch` is a JSON merge patch: objects merge, and `null` deletes a key. To correct a
 papercut's severity, pass `severity` in the same way.
 
+When the fixing pull request opens, link it too, and leave the papercut active:
+
+```json
+{"id": 42, "context_patch": {"github": {"pr_url": "https://github.com/org/repo/pull/8"}}}
+```
+
+While the papercut is active, every search result for it carries the link as `fix_pr_url`, so other
+agents can see that a fix is in flight and do not start another. Use the PR's full
+`https://github.com/<owner>/<repo>/pull/<number>` URL: nothing else is shown as `fix_pr_url`.
+
+If the PR closes without merging, delete the link, so the papercut no longer looks handled:
+
+```json
+{"id": 42, "context_patch": {"github": {"pr_url": null}}}
+```
+
 ## 4. Resolve once the fix merges
 
-Call `papercuts_update` with `active: false`, a `resolution`, a `resolution_note`, and the fix's
-links in `context_patch`:
+Call `papercuts_update` with `active: false`, a `resolution`, a `resolution_note`, and `fix.kind`
+in `context_patch`. `github.pr_url` is already set from when the PR opened (see 3); if it is not,
+add it to the same `context_patch`:
 
 ```json
 {"id": 42, "active": false, "resolution": "fixed",
  "resolution_note": "The README now says to start Docker before the integration tests, and the test target checks for it.",
- "context_patch": {"github": {"pr_url": "https://github.com/org/repo/pull/8"}, "fix": {"kind": "doc"}}}
+ "context_patch": {"fix": {"kind": "doc"}}}
 ```
 
 - `resolution` is one of `fixed` (a change removed the friction), `obsolete` (the tool or code is

@@ -62,6 +62,9 @@ Call `papercuts_report` with:
   - `evidence`: what actually failed, as
     `{"cmd": "go test ./...", "exit_code": 1, "error_excerpt": "…"}`, with `error_excerpt` under
     about 4 KB
+  - `related`: the ids of existing papercuts that overlap this one without being the same problem
+    (seen in your search, or among the `candidates` of a `possible_duplicates` result), as JSON
+    integers: `[41, 57]`, never `["41", "57"]`, which filters do not match
 
   Keys use letters, digits, `_`, and `-` (no dots). The `papercuts://reference/context-keys`
   resource lists every well-known key.
@@ -85,7 +88,19 @@ candidates, then:
 - **No real match**: the candidates are a different problem. Call `papercuts_report` again with the
   same fields and `confirm_new: true`.
 
-## 4. Continue the original task
+## 4. Link papercuts that already exist
+
+To mark two existing papercuts as related, add a `note` to one of them whose `context` names the
+other, again as a JSON integer:
+
+```json
+{"id": 41, "kind": "note", "body": "Overlaps 57: both come from the stale lockfile.", "context": {"related": [57]}}
+```
+
+Searching with `context_filter: {"related": [57]}` then finds papercut 41. The link is one-way: 57
+does not match `{"related": [41]}` unless it gets a note of its own.
+
+## 5. Continue the original task
 
 After reporting or recording an occurrence, go back to what you were doing. Do not stop to fix the
 papercut unless the session exists to fix friction (the `papercuts-fix` skill).

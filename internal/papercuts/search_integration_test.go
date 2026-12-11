@@ -749,3 +749,28 @@ func TestSearchFixPRURLAbsent(t *testing.T) {
 		check(t, id)
 	})
 }
+
+// TestSearchRelatedThroughNote covers AC2.2: a note on papercut A whose
+// context is {"related": [B]} makes A match context_filter
+// {"related": [B]}, and B does not match it. The id is a JSON integer: the
+// same id as a string does not match.
+func TestSearchRelatedThroughNote(t *testing.T) {
+	e := newSearchEnv(t)
+	a := e.create(t, "pnpm install fails on a stale lockfile", nil)
+	b := e.create(t, "renovate lockfile updates break the cache key", nil)
+	if _, err := e.svc.AddAddendum(ctx, papercuts.AddendumInput{
+		ID: a, Kind: papercuts.AddendumNote, Body: "Overlaps the cache key papercut.",
+		Context: map[string]any{"related": []any{b}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := e.searcher(nil)
+	out := e.search(t, s, papercuts.SearchInput{ContextFilter: map[string]any{"related": []any{b}}})
+	if got := ids(out.Results); !slices.Equal(got, []int64{a}) {
+		t.Errorf("context_filter related [%d]: %v, want [%d] (not %d)", b, got, a, b)
+	}
+	out = e.search(t, s, papercuts.SearchInput{ContextFilter: map[string]any{"related": []any{fmt.Sprint(b)}}})
+	if got := ids(out.Results); len(got) != 0 {
+		t.Errorf("context_filter related [%q]: %v, want none", fmt.Sprint(b), got)
+	}
+}

@@ -267,7 +267,8 @@ papercuts_record_occurrence {"id": 1, "body": "Hit again on a fresh laptop with 
 ```
 
 Later, in a session meant to fix friction (fix mode), an agent browses the repository's papercuts
-by how often they happen, reads the top one, fixes it, and resolves it once the fix merges:
+by how often they happen, reads the top one, and fixes it. When its pull request opens, the agent
+links it, and the papercut stays active:
 
 ```json
 papercuts_search {"context_filter": {"repo_name": "acme/web"}, "sort": "occurrences"}
@@ -276,12 +277,21 @@ papercuts_search {"context_filter": {"repo_name": "acme/web"}, "sort": "occurren
 papercuts_get {"ids": [1]}
 → {"papercuts": [{"id": 1, "report": {…}, "addendums": [{"kind": "occurrence", …}], …}]}
 
+papercuts_update {"id": 1, "context_patch": {"github": {"pr_url": "https://github.com/acme/web/pull/123"}}}
+→ {"metadata": {"active": true, …}, "papercut": {"id": 1, "fix_pr_url": "https://github.com/acme/web/pull/123", …}}
+```
+
+Until the papercut is resolved, every search result for it carries `fix_pr_url`, so other agents
+can see the fix in flight instead of starting a second one. Once the pull request merges, the agent
+resolves the papercut:
+
+```json
 papercuts_update {
   "id": 1,
   "active": false,
   "resolution": "fixed",
   "resolution_note": "The dev Postgres now listens on 5433 (acme/web#123).",
-  "context_patch": {"github": {"pr_url": "https://github.com/acme/web/pull/123"}}
+  "context_patch": {"fix": {"kind": "code"}}
 }
 → {"metadata": {"active": false, "resolution": "fixed", …}, "papercut": {…}}
 ```

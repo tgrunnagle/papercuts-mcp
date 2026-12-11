@@ -45,6 +45,11 @@ once with two or three key terms.
 - Call `papercuts_get` only on the hits that look relevant to your task, in one call with their
   `ids`.
 - Apply the workarounds that fit, before you hit the problem.
+- A hit with `fix_pr_url` may be being fixed. Check the PR with
+  `gh pr view <fix_pr_url> --json state`:
+  - `OPEN`: apply the workaround and do not start another fix; the PR is the fix.
+  - `MERGED` or `CLOSED`: tell the user that papercut `<id>` needs resolving (merged) or its PR link
+    removing (closed), and treat it as having no fix in flight.
 
 With neither a repo nor a task, skip the check. Do not page through further results (`cursor`) at
 task start: the check is meant to cost two small calls.
@@ -58,6 +63,10 @@ and the same `context_prefer`.
   (at least `repo_name`), and a short `body` if what happened this time adds something. Record one
   every time it costs you time: the occurrence count is how fix planning finds the papercuts that
   matter most.
+- **A recurring papercut**: when the summary the occurrence returns is active, has an
+  `occurrence_count` of at least 5, and has no open PR behind its `fix_pr_url` (none, or one whose
+  PR merged or closed), tell the user its `id` and count, and suggest a fix session with the
+  `papercuts-fix` skill. Then continue your task: do not stop to fix it yourself.
 - **Its workaround was wrong, or you found a better one**: add it with `papercuts_add_addendum` and
   `kind: "workaround"`.
 - **A resolved papercut is back**: call `papercuts_record_occurrence` with `reopen: true`, which
