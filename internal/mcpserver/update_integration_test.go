@@ -309,3 +309,32 @@ func TestE2EUpdateRefusedDuringMaintenance(t *testing.T) {
 		t.Errorf("severity %q, want medium unchanged", md.Severity)
 	}
 }
+
+// TestE2EUpdateFixPRURL covers #71 AC1.5 for papercuts_update and #71 AC1.3
+// for its reactivation path: linking a pull request on an active papercut puts it in
+// the response summary as fix_pr_url, resolving drops fix_pr_url (the
+// papercut is no longer active), and reactivating with active: true leaves
+// none, since the § 4.5 state rule removes github.pr_url.
+func TestE2EUpdateFixPRURL(t *testing.T) {
+	e := newReadEnv(t)
+	id := e.titled(t, "helm upgrade times out on a slow cluster")
+	out := doUpdate(t, e.cs, map[string]any{"id": id, "context_patch": map[string]any{
+		"github": map[string]any{"pr_url": fixPR},
+	}})
+	checkFixPRURL(t, "update linking the pull request", out.Papercut, fixPR)
+	checkFixPRURL(t, "search after linking", doSearch(t, e.cs, map[string]any{}).Results[0], fixPR)
+
+	out = doUpdate(t, e.cs, resolveArgs(id))
+	checkFixPRURL(t, "update resolving", out.Papercut, "")
+
+	out = doUpdate(t, e.cs, map[string]any{"id": id, "active": true})
+	checkFixPRURL(t, "update reactivating", out.Papercut, "")
+	if _, has := out.Metadata.Context["github"]; has {
+		t.Errorf("metadata context after reactivating = %v, want no github.pr_url", out.Metadata.Context)
+	}
+	res := doSearch(t, e.cs, map[string]any{}).Results
+	if len(res) != 1 || res[0].ID != id {
+		t.Fatalf("search after reactivating: %v, want [%d]", ids(res), id)
+	}
+	checkFixPRURL(t, "search after reactivating", res[0], "")
+}

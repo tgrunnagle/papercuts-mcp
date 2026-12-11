@@ -381,3 +381,42 @@ func TestE2EValidationErrorsHaveNoCode(t *testing.T) {
 	toolErr(t, e.cs, mcpserver.AddAddendumToolName, map[string]any{"id": id, "kind": "note", "body": ""}, "body")
 	toolErr(t, e.cs, mcpserver.UpdateToolName, map[string]any{"id": id}, "sets no field")
 }
+
+// TestE2EReportPossibleDuplicatesFixPRURL covers #71 AC1.4: a candidate with a
+// fix in flight carries fix_pr_url on the wire.
+func TestE2EReportPossibleDuplicatesFixPRURL(t *testing.T) {
+	e := newReadEnv(t)
+	id := reportCreated(t, e.cs, "pnpm install fails on a stale lockfile")
+	e.linkPR(t, id)
+	out := doReport(t, e.cs, map[string]any{"title": "pnpm install fails on a stale lockfile", "description": "again"})
+	if out.Status != "possible_duplicates" || len(out.Candidates) == 0 || out.Candidates[0].ID != id {
+		t.Fatalf("status %q, candidates %+v; want possible_duplicates with %d first", out.Status, out.Candidates, id)
+	}
+	checkFixPRURL(t, "candidate", out.Candidates[0].summaryOut, fixPR)
+}
+
+// TestE2EWriteSummariesFixPRURL covers #71 AC1.5 for
+// papercuts_record_occurrence and papercuts_add_addendum, and #71 AC1.3 for
+// the reopen path: both responses
+// carry fix_pr_url while the papercut is active with a linked pull request,
+// and after it is resolved and reopened with reopen: true there is none.
+func TestE2EWriteSummariesFixPRURL(t *testing.T) {
+	e := newReadEnv(t)
+	id := e.titled(t, "kubectl port-forward drops after idle")
+	e.linkPR(t, id)
+	occ := doOccurrence(t, e.cs, map[string]any{"id": id})
+	checkFixPRURL(t, "record_occurrence", occ.Papercut, fixPR)
+	add := doAddendum(t, e.cs, map[string]any{"id": id, "kind": "note", "body": "the fix is under review"})
+	checkFixPRURL(t, "add_addendum", add.Papercut, fixPR)
+
+	e.resolve(t, id, papercuts.ResolutionFixed)
+	occ = doOccurrence(t, e.cs, map[string]any{"id": id, "reopen": true})
+	if !occ.Papercut.Active {
+		t.Fatalf("summary after reopen = %+v, want active", occ.Papercut)
+	}
+	checkFixPRURL(t, "record_occurrence reopening", occ.Papercut, "")
+	if gh, has := getOne(t, e.cs, id).Metadata.Context["github"]; has {
+		t.Errorf("metadata context github after reopen = %v, want removed", gh)
+	}
+	checkFixPRURL(t, "search after reopening", doSearch(t, e.cs, map[string]any{}).Results[0], "")
+}

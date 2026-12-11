@@ -252,20 +252,55 @@ func TestLockDuplicateCheckSerializes(t *testing.T) {
 
 // TestSummariesTx reads candidate summaries with the full workaround.
 func TestSummariesTx(t *testing.T) {
-	s, _ := newStore(t)
+	s, pool := newStore(t)
 	w := "restart Docker Desktop"
 	id := create(t, s, "go test hangs", &w).Papercut.ID
+	sums := summariesTx(t, s, id, id+100)
+	if len(sums) != 1 || sums[0].ID != id || sums[0].CurrentWorkaround == nil || *sums[0].CurrentWorkaround != w ||
+		sums[0].RepoName == nil || *sums[0].RepoName != "papercuts-mcp" || !sums[0].Active || sums[0].FixPRURL != nil {
+		t.Errorf("summaries = %+v", sums)
+	}
+
+	// fix_pr_url (#71 AC1.4): set while the papercut is active and its metadata
+	// context's github.pr_url is a pull request URL, and absent once it is
+	// resolved or when the value is not one.
+	const url = "https://github.com/o/r/pull/8"
+	setPR := func(id int64, v string) {
+		exec(t, pool, `UPDATE papercut_metadata SET context = jsonb_build_object('github', jsonb_build_object('pr_url', $2::text))
+			WHERE papercut_id = $1`, id, v)
+	}
+	setPR(id, url)
+	notPR := create(t, s, "go vet is slow", nil).Papercut.ID
+	setPR(notPR, "https://github.com/o/r/issues/8")
+	if sums := summariesTx(t, s, id, notPR); len(sums) != 2 {
+		t.Fatalf("summaries = %+v, want 2", sums)
+	} else {
+		for _, sm := range sums {
+			switch {
+			case sm.ID == id && (sm.FixPRURL == nil || *sm.FixPRURL != url):
+				t.Errorf("active papercut with a pull request: fix_pr_url = %v, want %s", sm.FixPRURL, url)
+			case sm.ID == notPR && sm.FixPRURL != nil:
+				t.Errorf("github.pr_url not a pull request: fix_pr_url = %s, want none", *sm.FixPRURL)
+			}
+		}
+	}
+	setResolved(t, s, id, papercuts.ResolutionFixed, time.Now())
+	if sums := summariesTx(t, s, id); len(sums) != 1 || sums[0].FixPRURL != nil {
+		t.Errorf("resolved papercut: summaries = %+v, want no fix_pr_url", sums)
+	}
+}
+
+// summariesTx reads the summaries of ids through SummariesTx.
+func summariesTx(t *testing.T, s *store.Store, ids ...int64) []papercuts.Summary {
+	t.Helper()
 	var sums []papercuts.Summary
 	err := s.WriteTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		sums, err = s.SummariesTx(ctx, tx, []int64{id, id + 100})
+		sums, err = s.SummariesTx(ctx, tx, ids)
 		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sums) != 1 || sums[0].ID != id || sums[0].CurrentWorkaround == nil || *sums[0].CurrentWorkaround != w ||
-		sums[0].RepoName == nil || *sums[0].RepoName != "papercuts-mcp" || !sums[0].Active {
-		t.Errorf("summaries = %+v", sums)
-	}
+	return sums
 }

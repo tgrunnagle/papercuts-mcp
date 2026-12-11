@@ -332,10 +332,11 @@ Validation:
 | `agent` | `{"name": "claude-code", "model": "claude-opus-5-5"}` | The reporting agent. |
 | `os` | `"darwin"` | |
 | `github.issue_url` | `{"github": {"issue_url": "…"}}` | Issue that tracks the fix (typically in metadata context). |
-| `github.pr_url` | `{"github": {"pr_url": "…"}}` | PR that fixes it (typically in metadata context, set when resolving). |
+| `github.pr_url` | `{"github": {"pr_url": "…"}}` | PR that fixes it (in metadata context, set when the fixing PR opens). While the papercut is active it marks a fix in flight (§4.5), which summaries show as `fix_pr_url` (§8.3). |
 | `session_id` | `"7f3c…"` | The agent session's ID. Lets v2 count distinct sessions (§13). |
 | `evidence` | `{"cmd": "go test ./...", "exit_code": 1, "error_excerpt": "…"}` | What actually failed. Keep `error_excerpt` under about 4 KB. Redaction (§4.4) applies. |
 | `fix.kind` | `{"fix": {"kind": "test"}}` | In metadata context when resolving as `fixed`: what kind of change removed the papercut (`doc` \| `skill` \| `guard` \| `test` \| `tool` \| `process` \| `code`). |
+| `related` | `[41, 57]` | In a report or addendum context: ids of papercuts that overlap this one without being duplicates, as JSON integers (never strings, since containment does not match `"42"` against `42`). `context_filter: {"related": [42]}` finds the papercuts that point at 42. |
 
 **Filtering semantics.** A `context_filter` object matches a papercut if the report's context,
 **any of its addendums' contexts**, or its metadata context contains the filter, using JSONB
@@ -520,6 +521,11 @@ State rules:
   clears `resolution`, `resolution_note`, `duplicate_of`, and `resolved_at`. It also removes the
   `fix` and `github.pr_url` keys from metadata context, since they describe a fix that didn't hold.
   `github.issue_url` is kept, because the issue usually still tracks the work.
+- **Fix in flight.** An active papercut whose metadata context holds `github.pr_url` as a string
+  has a fix in flight: the fix skill sets the key when the fixing PR opens and leaves the papercut
+  active until the PR merges (§8.4). Summaries show it as `fix_pr_url` when it is a GitHub pull
+  request URL (§8.3). Because reactivation removes `github.pr_url`, it also ends a fix in flight,
+  so a reopened papercut never advertises a PR that didn't hold.
 - Any change to `active`, `resolution`, or `duplicate_of` appends a `state_change` addendum (§4.2)
   in the same transaction, holding the before and after values and any context keys the change
   removed. This covers `papercuts_update` and `papercuts_record_occurrence` with `reopen: true`.
@@ -1163,10 +1169,15 @@ default searches; clients should confirm it rather than auto-approve it. It also
 these.
 
 A **summary** (returned by search and writes) is
-`{id, title, severity, active, resolution?, resolved_at?, duplicate_of?, current_workaround, workaround_truncated, occurrence_count, last_seen_at, created_at, repo_name?, score?, match?}`.
+`{id, title, severity, active, resolution?, resolved_at?, duplicate_of?, current_workaround, workaround_truncated, occurrence_count, last_seen_at, created_at, repo_name?, fix_pr_url?, score?, match?}`.
 `current_workaround` is cut to 300 characters, and `workaround_truncated` says when it was.
 `score` is the fused score, present only on query-mode search results.
 `repo_name` comes from the report's context; the full contexts are only in `papercuts_get`.
+`fix_pr_url` is the metadata context's `github.pr_url`, present only while the papercut is active
+and only when the value is a string matching
+`^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$`: a fix in flight (§4.5).
+Metadata context is writable by any caller and the field reaches every search result, so nothing
+but a GitHub pull request URL is lifted out.
 `papercuts_search`'s `degraded` is `["vector"]` when the query embed failed or timed out, and on
 every search, in both modes, when `EMBEDDING_ENABLED=false` (§6.3); it is absent otherwise.
 Summaries stay small so search results are cheap in the agent's context window. Write tools also
@@ -1339,9 +1350,9 @@ revision. The digests below are real: they are the probe's `SKILL.md`, 212 bytes
 | Skill | Prompt name (args) | Skill resource | Purpose |
 |-------|--------------------|----------------|---------|
 | Overview | `papercuts-overview` | `skill://papercuts-overview/SKILL.md` | What a papercut is (and isn't), the two modes, the tool map, and the rule: no secrets or tokens in any field. |
-| Workaround mode | `papercuts-check` (`repo_name?`, `task?`) | `skill://papercuts-check/SKILL.md` | At task start: the two-step check below (a repo browse plus a task query), read the top hits with `get`, apply the workarounds, and record an occurrence when a known papercut is hit again. |
-| Filing | `papercuts-filing` (`repo_name?`) | `skill://papercuts-filing/SKILL.md` | The filing bar and never-log list (below), search first, how to write the title, description, and workaround, which context keys to fill (including `evidence` and `session_id`), how to handle `possible_duplicates` (duplicate vs. regression), and "record it and continue the task". |
-| Fix planning | `papercuts-fix` (`repo_name?`, `limit?`) | `skill://papercuts-fix/SKILL.md` | Browse by `occurrences` / `severity`, group related papercuts, propose a plan, set `github.issue_url` in metadata context with `papercuts_update` when work starts, and resolve with `papercuts_update` (`active: false`, `resolution`, `resolution_note`, `github.pr_url` and `fix.kind` in `context_patch`) once the fix merges. Close noise as `invalid`. Warn that the resolution note becomes permanent at the next state change (§4.4). Check recently fixed papercuts (`state=inactive`, `resolution=fixed`, `sort=resolved`) so they aren't fixed twice. |
+| Workaround mode | `papercuts-check` (`repo_name?`, `task?`) | `skill://papercuts-check/SKILL.md` | At task start: the two-step check below (a repo browse plus a task query), read the top hits with `get`, apply the workarounds, and record an occurrence when a known papercut is hit again. A hit with `fix_pr_url` may be being fixed: check the PR with `gh pr view <url> --json state`, and while it is open apply the workaround and don't start another fix; if it merged or closed, tell the user the papercut needs resolving or its link removing. When recording an occurrence on a **recurring papercut** (active, `occurrence_count` at least 5, and no open PR behind `fix_pr_url`), tell the user its id and count and suggest a fix session, then continue the task. |
+| Filing | `papercuts-filing` (`repo_name?`) | `skill://papercuts-filing/SKILL.md` | The filing bar and never-log list (below), search first, how to write the title, description, and workaround, which context keys to fill (including `evidence`, `session_id`, and `related` for overlapping papercuts), how to handle `possible_duplicates` (duplicate vs. regression), and "record it and continue the task". |
+| Fix planning | `papercuts-fix` (`repo_name?`, `limit?`) | `skill://papercuts-fix/SKILL.md` | Browse by `occurrences` / `severity`, group related papercuts, propose a plan, set `github.issue_url` in metadata context with `papercuts_update` when work starts, set `github.pr_url` with `papercuts_update` when the fixing PR opens, leaving the papercut active (a fix in flight, §4.5), and delete it with `{"github": {"pr_url": null}}` if the PR closes unmerged. Resolve with `papercuts_update` (`active: false`, `resolution`, `resolution_note`, `fix.kind` in `context_patch`) once the fix merges. Skip planning a papercut that has `fix_pr_url`; check its PR's state instead. Close noise as `invalid`. Warn that the resolution note becomes permanent at the next state change (§4.4). Check recently fixed papercuts (`state=inactive`, `resolution=fixed`, `sort=resolved`) so they aren't fixed twice. |
 | Context keys | — | `papercuts://reference/context-keys` (plain resource) | The table of well-known keys from §4.3. |
 
 **Task-start check (check skill).** Neither kind of search alone covers what an agent needs
@@ -1638,8 +1649,9 @@ non-zero with a clear message if any are invalid.
     `papercuts-check` repo browse and task query, the `context_prefer` boost, and `papercuts_get`
     for a workaround the summary cut), **filing** (`TestFilingFlow`: search, report, a duplicate
     handled with an occurrence and a workaround, an unrelated report, and a redacted token absent
-    from the server logs), **fix mode** (`TestFixMode`: the `papercuts-fix` browses, fix links, and
-    `fixed` and `duplicate` resolutions), and **regression** (`TestRegression`: a report of a fixed
+    from the server logs), **fix mode** (`TestFixMode`: the `papercuts-fix` browses, fix links, the
+    fix in flight as `fix_pr_url` in the `papercuts-check` repo browse, and `fixed` and `duplicate`
+    resolutions), and **regression** (`TestRegression`: a report of a fixed
     papercut blocked as a regression, then `reopen: true`). Two more cover the shapes real use
     takes next: **concurrent agents** (`TestConcurrentAgents`: five sessions report the same
     friction at once and create one papercut, the other four blocked as its duplicates, then twenty

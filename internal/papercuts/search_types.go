@@ -97,7 +97,18 @@ type Summary struct {
 	CreatedAt         time.Time `json:"created_at"`
 	// RepoName is the report context's repo_name when it is a string.
 	RepoName *string `json:"repo_name,omitempty"`
+	// FixPRURL is the metadata context's github.pr_url while the papercut is
+	// active and the value is a string matching FixPRURLPattern: the pull
+	// request of a fix in flight (docs/design/mvp.md § 4.5).
+	FixPRURL *string `json:"fix_pr_url,omitempty"`
 }
+
+// FixPRURLPattern is the regular expression, in a syntax both Go and
+// PostgreSQL accept, that a metadata context's github.pr_url must match for
+// a summary to carry it as fix_pr_url (docs/design/mvp.md § 8.3). Metadata
+// context is writable by any caller and the field reaches every search
+// result, so only a GitHub pull request URL is lifted out.
+const FixPRURLPattern = `^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$`
 
 // SearchResult is one search result: a summary, and in query mode its fused
 // score. Match lists the reasons it matched: in query mode the lists that

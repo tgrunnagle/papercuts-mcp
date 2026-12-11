@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -40,6 +41,26 @@ func TestSummaryEncoderTruncation(t *testing.T) {
 	}
 	if s := newSummary(papercuts.Summary{ID: 1}); s.CurrentWorkaround != nil || s.WorkaroundTruncated {
 		t.Errorf("no workaround: current_workaround %v, truncated %v; want null, false", s.CurrentWorkaround, s.WorkaroundTruncated)
+	}
+}
+
+// TestSummaryEncoderFixPRURL checks that fix_pr_url reaches the wire when the
+// service summary has one, and is left out when it has none.
+func TestSummaryEncoderFixPRURL(t *testing.T) {
+	url := "https://github.com/o/r/pull/8"
+	b, err := json.Marshal(newSummary(papercuts.Summary{ID: 1, FixPRURL: &url}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"fix_pr_url":"`+url+`"`) {
+		t.Errorf("summary %s, want fix_pr_url %s", b, url)
+	}
+	b, err = json.Marshal(newSummary(papercuts.Summary{ID: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "fix_pr_url") {
+		t.Errorf("summary %s has fix_pr_url; want none", b)
 	}
 }
 

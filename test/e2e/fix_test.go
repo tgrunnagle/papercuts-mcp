@@ -25,8 +25,9 @@ var fixSeeds = []struct {
 
 // TestFixMode is the fix-mode scenario (docs/design/mvp.md § 11): an agent
 // follows papercuts-fix. It runs the prompt's three rendered browses, links
-// an issue and a pull request to the papercut it works on, resolves it as
-// fixed, and resolves another as its duplicate.
+// an issue and a pull request to the papercut it works on, sees the fix in
+// flight in papercuts-check's repo browse, resolves it as fixed, and
+// resolves another as its duplicate.
 func TestFixMode(t *testing.T) {
 	c := tier.Connect(t)
 	repo := harness.RepoName(t)
@@ -74,6 +75,24 @@ func TestFixMode(t *testing.T) {
 		t.Errorf("papercuts_get: metadata context github = %v, want issue_url %s and pr_url %s", gh, issueURL, prURL)
 	}
 
+	// #71 AC1.6: with the pull request linked and the papercut still active,
+	// papercuts-check's rendered repo browse shows the fix in flight.
+	check := c.RenderedCalls(skills.Check, map[string]string{"repo_name": repo})
+	if len(check) == 0 {
+		t.Fatalf("papercuts-check rendered no calls; want the repo browse first")
+	}
+	repoBrowse := harness.Results(t, c.Call(mcpserver.SearchToolName, check[0]))
+	if r := resultByID(t, "papercuts-check repo browse", repoBrowse, high); r["fix_pr_url"] != prURL {
+		t.Errorf("papercuts-check repo browse: fix_pr_url = %v, want %s", r["fix_pr_url"], prURL)
+	}
+	for _, r := range repoBrowse {
+		if r["id"] != high {
+			if v, has := r["fix_pr_url"]; has {
+				t.Errorf("papercuts-check repo browse: %v has fix_pr_url %v, want none", r["id"], v)
+			}
+		}
+	}
+
 	// AC3.3: resolved as fixed, it leaves the default browse for the
 	// recently-fixed one, with a state_change addendum.
 	const note = "Fixed by serializing the retry test's shared state."
@@ -86,6 +105,11 @@ func TestFixMode(t *testing.T) {
 		t.Errorf("recently-fixed browse = %v, want only %v", ids, high)
 	} else if fixed[0]["resolution"] != "fixed" {
 		t.Errorf("recently-fixed browse: resolution = %v, want fixed", fixed[0]["resolution"])
+	}
+	// #71 AC1.6: resolved, it no longer shows a fix in flight.
+	anyState := harness.Results(t, c.Call(mcpserver.SearchToolName, map[string]any{"context_filter": reportCtx, "state": "any"}))
+	if v, has := resultByID(t, "state any browse after the fix", anyState, high)["fix_pr_url"]; has {
+		t.Errorf("state any browse after the fix: fix_pr_url = %v, want none", v)
 	}
 	got := c.Get(high, nil)
 	if md := harness.Object(t, got, "metadata"); md["active"] != false || md["resolution"] != "fixed" || md["resolution_note"] != note {
@@ -105,6 +129,19 @@ func TestFixMode(t *testing.T) {
 	if root := harness.Object(t, c.Get(medium1, nil), "metadata")["duplicate_root"]; root != high {
 		t.Errorf("papercuts_get of the duplicate: duplicate_root = %v, want %v", root, high)
 	}
+}
+
+// resultByID returns the search result with the given id, failing the test
+// when there is none.
+func resultByID(t *testing.T, what string, results []map[string]any, id any) map[string]any {
+	t.Helper()
+	for _, r := range results {
+		if r["id"] == id {
+			return r
+		}
+	}
+	t.Fatalf("%s: no result %v in %v", what, id, harness.IDs(results))
+	return nil
 }
 
 // addendumsOf returns a papercuts_get papercut's addendums of the given

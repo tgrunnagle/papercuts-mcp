@@ -32,10 +32,11 @@ These are conventions, not enforced. Using them makes filters work across agents
 | `agent` | `{"name": "claude-code", "model": "claude-opus-5-5"}` | The reporting agent. |
 | `os` | `"darwin"` | The operating system. |
 | `github.issue_url` | `{"github": {"issue_url": "…"}}` | Issue that tracks the fix (typically in metadata context). |
-| `github.pr_url` | `{"github": {"pr_url": "…"}}` | PR that fixes it (typically in metadata context, set when resolving). |
+| `github.pr_url` | `{"github": {"pr_url": "…"}}` | PR that fixes it, in metadata context. Set when the fixing PR opens: while the papercut is active, search results show it as `fix_pr_url`, a fix in flight. Delete it with `{"github": {"pr_url": null}}` if the PR closes unmerged. |
 | `session_id` | `"7f3c…"` | The agent session's ID, so distinct sessions can be counted. |
 | `evidence` | `{"cmd": "go test ./...", "exit_code": 1, "error_excerpt": "…"}` | What actually failed. Keep `error_excerpt` under about 4 KB. Secrets in it are redacted. |
 | `fix.kind` | `{"fix": {"kind": "test"}}` | In metadata context when resolving as `fixed`: what kind of change removed the papercut (`doc` \| `skill` \| `guard` \| `test` \| `tool` \| `process` \| `code`). |
+| `related` | `[41, 57]` | Ids of papercuts that overlap this one without being duplicates, in a report or addendum context. Always JSON integers, never strings: `"42"` does not match `42`. `context_filter: {"related": [42]}` finds the papercuts that point at 42. |
 
 ## Filtering
 

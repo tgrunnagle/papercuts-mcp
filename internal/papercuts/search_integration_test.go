@@ -648,3 +648,145 @@ func TestBrowsePaginationEverySort(t *testing.T) {
 		}
 	}
 }
+
+// setPRURL sets id's metadata context github.pr_url to v through
+// Service.Update, as the fix skill does when the fixing pull request opens.
+func (e searchEnv) setPRURL(t *testing.T, id int64, v any) {
+	t.Helper()
+	e.update(t, papercuts.UpdateRequest{
+		ID: id, ContextPatch: papercuts.Some[any](map[string]any{"github": map[string]any{"pr_url": v}}),
+	})
+}
+
+// TestSearchFixPRURL covers #71 AC1.1: an active papercut whose github.pr_url is
+// a GitHub pull request URL carries it as fix_pr_url in browse-mode and
+// query-mode results.
+func TestSearchFixPRURL(t *testing.T) {
+	e := newSearchEnv(t)
+	const url = "https://github.com/o/r/pull/8"
+	id := e.create(t, "terraform plan hangs on a locked state", nil)
+	other := e.create(t, "terraform init downloads providers twice", nil)
+	e.setPRURL(t, id, url)
+	s := e.searcher(nil)
+	for name, in := range map[string]papercuts.SearchInput{
+		"browse": {},
+		"query":  {Query: "terraform"},
+	} {
+		out := e.search(t, s, in)
+		r, ok := find(out.Results, id)
+		if !ok {
+			t.Fatalf("%s: %d not in %v", name, id, ids(out.Results))
+		}
+		if r.FixPRURL == nil || *r.FixPRURL != url {
+			t.Errorf("%s: fix_pr_url = %v, want %s", name, r.FixPRURL, url)
+		}
+		if r, ok := find(out.Results, other); !ok || r.FixPRURL != nil {
+			t.Errorf("%s: papercut with no github.pr_url: found %v, fix_pr_url %v; want found, none", name, ok, r.FixPRURL)
+		}
+	}
+}
+
+// TestSearchFixPRURLAbsent covers #71 AC1.2: an inactive papercut with a
+// pull request URL, active papercuts whose github.pr_url is not a GitHub
+// pull request URL or whose github is not an object, and an active papercut
+// with no github.pr_url. None carries fix_pr_url in a state "any" search.
+func TestSearchFixPRURLAbsent(t *testing.T) {
+	e := newSearchEnv(t)
+	s := e.searcher(nil)
+	check := func(t *testing.T, id int64) {
+		t.Helper()
+		for name, in := range map[string]papercuts.SearchInput{
+			"browse": {State: sp("any"), Limit: new(papercuts.MaxSearchLimit)},
+			"query":  {Query: "papercut", State: sp("any"), Limit: new(papercuts.MaxSearchLimit)},
+		} {
+			r, ok := find(e.search(t, s, in).Results, id)
+			if !ok {
+				t.Fatalf("%s: %d not found", name, id)
+			}
+			if r.FixPRURL != nil {
+				t.Errorf("%s: fix_pr_url = %q, want none", name, *r.FixPRURL)
+			}
+		}
+	}
+
+	t.Run("inactive", func(t *testing.T) {
+		id := e.create(t, "inactive papercut with a pull request", nil)
+		e.setPRURL(t, id, "https://github.com/o/r/pull/8")
+		e.resolve(t, id, papercuts.ResolutionFixed, "fixed by pull 8")
+		if pr := e.get(t, id).Metadata.Context["github"]; pr == nil {
+			t.Fatalf("resolving removed github.pr_url; want it kept")
+		}
+		check(t, id)
+	})
+
+	t.Run("not a pull request URL", func(t *testing.T) {
+		for _, v := range []any{
+			8,
+			map[string]any{"url": "https://github.com/o/r/pull/8"},
+			"file:///home/o/r/pull/8",
+			"http://github.com/o/r/pull/8",
+			"https://gitlab.com/o/r/pull/8",
+			"https://github.com.example.com/o/r/pull/8",
+			"https://github.com/o/r/issues/8",
+			"https://github.com/o/r",
+			"https://github.com/o/r/pull/8/files",
+			"https://github.com/o/r/pull/8 and more",
+			"https://github.com/o/r/pull/8\n",
+		} {
+			t.Run(fmt.Sprintf("%#v", v), func(t *testing.T) {
+				id := e.create(t, fmt.Sprintf("papercut with pr_url %#v", v), nil)
+				e.setPRURL(t, id, v)
+				check(t, id)
+			})
+		}
+	})
+
+	t.Run("github not an object", func(t *testing.T) {
+		for _, v := range []any{
+			"https://github.com/o/r/pull/8",
+			[]any{"https://github.com/o/r/pull/8"},
+		} {
+			t.Run(fmt.Sprintf("%#v", v), func(t *testing.T) {
+				id := e.create(t, fmt.Sprintf("papercut with github %#v", v), nil)
+				e.update(t, papercuts.UpdateRequest{ID: id, ContextPatch: papercuts.Some[any](map[string]any{"github": v})})
+				if got := e.get(t, id).Metadata.Context["github"]; fmt.Sprint(got) != fmt.Sprint(v) {
+					t.Fatalf("metadata context github = %#v, want %#v", got, v)
+				}
+				check(t, id)
+			})
+		}
+	})
+
+	t.Run("no github.pr_url", func(t *testing.T) {
+		id := e.create(t, "papercut with only an issue link", nil)
+		e.update(t, papercuts.UpdateRequest{
+			ID: id, ContextPatch: papercuts.Some[any](map[string]any{"github": map[string]any{"issue_url": "https://github.com/o/r/issues/7"}}),
+		})
+		check(t, id)
+	})
+}
+
+// TestSearchRelatedThroughNote covers #71 AC2.2: a note on papercut A whose
+// context is {"related": [B]} makes A match context_filter
+// {"related": [B]}, and B does not match it. The id is a JSON integer: the
+// same id as a string does not match.
+func TestSearchRelatedThroughNote(t *testing.T) {
+	e := newSearchEnv(t)
+	a := e.create(t, "pnpm install fails on a stale lockfile", nil)
+	b := e.create(t, "renovate lockfile updates break the cache key", nil)
+	if _, err := e.svc.AddAddendum(ctx, papercuts.AddendumInput{
+		ID: a, Kind: papercuts.AddendumNote, Body: "Overlaps the cache key papercut.",
+		Context: map[string]any{"related": []any{b}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := e.searcher(nil)
+	out := e.search(t, s, papercuts.SearchInput{ContextFilter: map[string]any{"related": []any{b}}})
+	if got := ids(out.Results); !slices.Equal(got, []int64{a}) {
+		t.Errorf("context_filter related [%d]: %v, want [%d] (not %d)", b, got, a, b)
+	}
+	out = e.search(t, s, papercuts.SearchInput{ContextFilter: map[string]any{"related": []any{fmt.Sprint(b)}}})
+	if got := ids(out.Results); len(got) != 0 {
+		t.Errorf("context_filter related [%q]: %v, want none", fmt.Sprint(b), got)
+	}
+}
