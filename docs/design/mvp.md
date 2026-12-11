@@ -1649,8 +1649,9 @@ non-zero with a clear message if any are invalid.
     `papercuts-check` repo browse and task query, the `context_prefer` boost, and `papercuts_get`
     for a workaround the summary cut), **filing** (`TestFilingFlow`: search, report, a duplicate
     handled with an occurrence and a workaround, an unrelated report, and a redacted token absent
-    from the server logs), **fix mode** (`TestFixMode`: the `papercuts-fix` browses, fix links, and
-    `fixed` and `duplicate` resolutions), and **regression** (`TestRegression`: a report of a fixed
+    from the server logs), **fix mode** (`TestFixMode`: the `papercuts-fix` browses, fix links, the
+    fix in flight as `fix_pr_url` in the `papercuts-check` repo browse, and `fixed` and `duplicate`
+    resolutions), and **regression** (`TestRegression`: a report of a fixed
     papercut blocked as a regression, then `reopen: true`). Two more cover the shapes real use
     takes next: **concurrent agents** (`TestConcurrentAgents`: five sessions report the same
     friction at once and create one papercut, the other four blocked as its duplicates, then twenty
