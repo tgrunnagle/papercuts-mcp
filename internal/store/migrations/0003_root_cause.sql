@@ -1,7 +1,9 @@
 -- The root_cause addendum kind and papercut_search.current_root_cause
 -- (docs/design/mvp.md § 4.2, § 4.6, § 5). Every existing row gets a NULL
 -- current_root_cause, which leaves its search_tsv and embedded text as they
--- were, so nothing is marked stale.
+-- were, so nothing is marked stale. After a down and a second up, the
+-- root_cause addendums the down kept are not read back into
+-- current_root_cause: run papercuts-mcp reindex to restore it.
 -- Frozen once merged: schema changes are new migrations.
 
 -- +goose Up

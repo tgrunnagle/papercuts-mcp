@@ -60,8 +60,9 @@ var derivedSQL = `
 // It keeps embedding, embedding_model, embedding_version, and
 // embedded_version, except that it raises embedding_version by 1 where
 // current_workaround or current_root_cause changed: the embedded text
-// (papercuts.EmbeddedText) depends on nothing else that can change. Its writes do not use WriteTx, whose shared lock would be refused
-// against its own exclusive one.
+// (papercuts.EmbeddedText) depends on nothing else that can change. Its
+// writes do not use WriteTx, whose shared lock would be refused against its
+// own exclusive one.
 func Reindex(ctx context.Context, conn *pgx.Conn) (ReindexResult, error) {
 	granted, err := TryServeLockExclusive(ctx, conn)
 	if err != nil {

@@ -166,9 +166,10 @@ func (e *Engine) preferred(ctx context.Context, ids []int64, prefer map[string]a
 }
 
 // summaryColumns are the columns scanSummary reads, over fromClause.
-// root_cause is the projection's current_root_cause. repo_name is read only when it is a string; fix_pr_url only while the
-// papercut is active and its metadata context's github.pr_url is a string
-// matching papercuts.FixPRURLPattern.
+// root_cause is the projection's current_root_cause. repo_name is read only
+// when it is a string; fix_pr_url only while the papercut is active and its
+// metadata context's github.pr_url is a string matching
+// papercuts.FixPRURLPattern.
 const summaryColumns = `p.id, p.title, m.severity::text, m.active, m.resolution::text, m.resolved_at,
 		m.duplicate_of, s.current_workaround, s.current_root_cause, s.occurrence_count, s.last_seen_at, p.created_at,
 		CASE WHEN jsonb_typeof(p.context->'repo_name') = 'string' THEN p.context->>'repo_name' END,
