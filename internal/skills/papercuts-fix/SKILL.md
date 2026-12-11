@@ -36,12 +36,12 @@ Call `papercuts_get` on the candidates before planning. The full description, ev
 the addendums (later workarounds, notes, occurrences, and past state changes) are only there.
 
 A result with `fix_pr_url` is already being fixed: that is the pull request linked when its fix
-started (see 3). Do not plan a second fix. Check the PR's state instead, with
+started (see step 3). Do not plan a second fix. Check the PR's state instead, with
 `gh pr view <url> --json state`:
 
 - `OPEN`: leave the papercut to that PR.
-- `MERGED`: the fix landed but the papercut was never resolved. Resolve it (see 4).
-- `CLOSED`: the fix was abandoned. Delete the link (see 3), then plan the papercut like any other.
+- `MERGED`: the fix landed but the papercut was never resolved. Resolve it (see step 4).
+- `CLOSED`: the fix was abandoned. Delete the link (see step 3), then plan the papercut like any other.
 
 Other papercuts may point at the one you are reading as related (an overlapping papercut that is
 not a duplicate). To find them, browse with its id as a JSON integer:
@@ -92,7 +92,7 @@ If the PR closes without merging, delete the link, so the papercut no longer loo
 ## 4. Resolve once the fix merges
 
 Call `papercuts_update` with `active: false`, a `resolution`, a `resolution_note`, and `fix.kind`
-in `context_patch`. `github.pr_url` is already set from when the PR opened (see 3); if it is not,
+in `context_patch`. `github.pr_url` is already set from when the PR opened (see step 3); if it is not,
 add it to the same `context_patch`:
 
 ```json

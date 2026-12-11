@@ -658,7 +658,7 @@ func (e searchEnv) setPRURL(t *testing.T, id int64, v any) {
 	})
 }
 
-// TestSearchFixPRURL covers AC1.1: an active papercut whose github.pr_url is
+// TestSearchFixPRURL covers #71 AC1.1: an active papercut whose github.pr_url is
 // a GitHub pull request URL carries it as fix_pr_url in browse-mode and
 // query-mode results.
 func TestSearchFixPRURL(t *testing.T) {
@@ -686,10 +686,10 @@ func TestSearchFixPRURL(t *testing.T) {
 	}
 }
 
-// TestSearchFixPRURLAbsent covers AC1.2, in three rows: an inactive
-// papercut with a pull request URL, active papercuts whose github.pr_url is
-// not a GitHub pull request URL, and an active papercut with no
-// github.pr_url. None carries fix_pr_url in a state "any" search.
+// TestSearchFixPRURLAbsent covers #71 AC1.2: an inactive papercut with a
+// pull request URL, active papercuts whose github.pr_url is not a GitHub
+// pull request URL or whose github is not an object, and an active papercut
+// with no github.pr_url. None carries fix_pr_url in a state "any" search.
 func TestSearchFixPRURLAbsent(t *testing.T) {
 	e := newSearchEnv(t)
 	s := e.searcher(nil)
@@ -741,6 +741,22 @@ func TestSearchFixPRURLAbsent(t *testing.T) {
 		}
 	})
 
+	t.Run("github not an object", func(t *testing.T) {
+		for _, v := range []any{
+			"https://github.com/o/r/pull/8",
+			[]any{"https://github.com/o/r/pull/8"},
+		} {
+			t.Run(fmt.Sprintf("%#v", v), func(t *testing.T) {
+				id := e.create(t, fmt.Sprintf("papercut with github %#v", v), nil)
+				e.update(t, papercuts.UpdateRequest{ID: id, ContextPatch: papercuts.Some[any](map[string]any{"github": v})})
+				if got := e.get(t, id).Metadata.Context["github"]; fmt.Sprint(got) != fmt.Sprint(v) {
+					t.Fatalf("metadata context github = %#v, want %#v", got, v)
+				}
+				check(t, id)
+			})
+		}
+	})
+
 	t.Run("no github.pr_url", func(t *testing.T) {
 		id := e.create(t, "papercut with only an issue link", nil)
 		e.update(t, papercuts.UpdateRequest{
@@ -750,7 +766,7 @@ func TestSearchFixPRURLAbsent(t *testing.T) {
 	})
 }
 
-// TestSearchRelatedThroughNote covers AC2.2: a note on papercut A whose
+// TestSearchRelatedThroughNote covers #71 AC2.2: a note on papercut A whose
 // context is {"related": [B]} makes A match context_filter
 // {"related": [B]}, and B does not match it. The id is a JSON integer: the
 // same id as a string does not match.

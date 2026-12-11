@@ -382,7 +382,7 @@ func TestE2EValidationErrorsHaveNoCode(t *testing.T) {
 	toolErr(t, e.cs, mcpserver.UpdateToolName, map[string]any{"id": id}, "sets no field")
 }
 
-// TestE2EReportPossibleDuplicatesFixPRURL covers AC1.4: a candidate with a
+// TestE2EReportPossibleDuplicatesFixPRURL covers #71 AC1.4: a candidate with a
 // fix in flight carries fix_pr_url on the wire.
 func TestE2EReportPossibleDuplicatesFixPRURL(t *testing.T) {
 	e := newReadEnv(t)
@@ -395,8 +395,9 @@ func TestE2EReportPossibleDuplicatesFixPRURL(t *testing.T) {
 	checkFixPRURL(t, "candidate", out.Candidates[0].summaryOut, fixPR)
 }
 
-// TestE2EWriteSummariesFixPRURL covers AC1.5 for papercuts_record_occurrence
-// and papercuts_add_addendum, and AC1.3 for the reopen path: both responses
+// TestE2EWriteSummariesFixPRURL covers #71 AC1.5 for
+// papercuts_record_occurrence and papercuts_add_addendum, and #71 AC1.3 for
+// the reopen path: both responses
 // carry fix_pr_url while the papercut is active with a linked pull request,
 // and after it is resolved and reopened with reopen: true there is none.
 func TestE2EWriteSummariesFixPRURL(t *testing.T) {

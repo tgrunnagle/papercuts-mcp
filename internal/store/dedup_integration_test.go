@@ -261,7 +261,7 @@ func TestSummariesTx(t *testing.T) {
 		t.Errorf("summaries = %+v", sums)
 	}
 
-	// fix_pr_url (AC1.4): set while the papercut is active and its metadata
+	// fix_pr_url (#71 AC1.4): set while the papercut is active and its metadata
 	// context's github.pr_url is a pull request URL, and absent once it is
 	// resolved or when the value is not one.
 	const url = "https://github.com/o/r/pull/8"

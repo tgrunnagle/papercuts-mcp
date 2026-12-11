@@ -310,8 +310,8 @@ func TestE2EUpdateRefusedDuringMaintenance(t *testing.T) {
 	}
 }
 
-// TestE2EUpdateFixPRURL covers AC1.5 for papercuts_update and AC1.3 for its
-// reactivation path: linking a pull request on an active papercut puts it in
+// TestE2EUpdateFixPRURL covers #71 AC1.5 for papercuts_update and #71 AC1.3
+// for its reactivation path: linking a pull request on an active papercut puts it in
 // the response summary as fix_pr_url, resolving drops fix_pr_url (the
 // papercut is no longer active), and reactivating with active: true leaves
 // none, since the § 4.5 state rule removes github.pr_url.
