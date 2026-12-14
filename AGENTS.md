@@ -69,7 +69,7 @@ pinned tools.
 | `task release` | Publishes the GitHub release for the tag at HEAD. Run only by `.github/workflows/release.yml` (started by hand with a version); it fails outside GitHub Actions | Go, cosign, syft, `GITHUB_TOKEN` |
 | `task deploy` | Builds the image and starts (or replaces) this checkout's instance, waits for `/readyz`, and prints its URL | a reachable Docker daemon, curl |
 | `task deploy:fixed` | Like `task deploy`, but publishes the server on `127.0.0.1:PORT` (default 28080) instead of a port Docker picks; `task deploy:fixed PORT=9000` picks another | a reachable Docker daemon, curl |
-| `task deploy:fixed:down` | Removes the instance published on `127.0.0.1:PORT` (default 28080), whichever checkout deployed it, as `task deploy:down` would; `PORT=` matches `task deploy:fixed`'s | a reachable Docker daemon |
+| `task deploy:fixed:down` | Removes the instance published on `127.0.0.1:PORT` (default 28080), whichever checkout deployed it: containers, network, and image, but not the database volume; `PORT=` matches `task deploy:fixed`'s | a reachable Docker daemon |
 | `task deploy:down` | Removes this checkout's instance: containers, network, database volume, and image | a reachable Docker daemon |
 | `task deploy:list` | Lists every instance on the host, running or stopped, from every checkout | a reachable Docker daemon |
 | `task verify` | Runs `lint`, `test`, `test:integration`, and `test:e2e` in that order, stopping at the first failure | everything above |
@@ -139,8 +139,9 @@ shell.
 one instance on the host can hold a port: when another instance already publishes it, the target
 names that instance and fails, so pick another `PORT` or remove it. A later `task deploy` moves the
 instance back to a port Docker picks. `task deploy:fixed:down` (with the same `PORT`) removes the
-instance on the port from any checkout, and `task deploy:down` in the checkout that deployed it
-works too.
+instance on the port from any checkout but keeps its database volume, so deploying the instance again
+finds its data. `task deploy:down` in the checkout that deployed it removes the volume too, as does
+`PAPERCUTS_INSTANCE=<instance name> task deploy:down` from any checkout.
 
 `task test:e2e` uses its own instance, `<instance name>-e2e`, and `task test:e2e:vector` its own,
 `<instance name>-e2e-vector`, so neither touches the one `task deploy` started; `task test:e2e:kind`

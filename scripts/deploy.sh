@@ -9,7 +9,7 @@
 #                         instead of a port Docker picks
 #   deploy.sh down-fixed PORT
 #                         remove the instance publishing 127.0.0.1:PORT,
-#                         whichever checkout deployed it
+#                         whichever checkout deployed it, but keep its volumes
 #   deploy.sh down        remove the instance's containers, network, volumes,
 #                         and image
 #   deploy.sh list        list every instance on the host, from every checkout
@@ -213,13 +213,15 @@ up() {
 # orphans, so a down without the embeddings profile would leave a vector-tier
 # instance's ollama and ollama-pull containers, and the network they hold. The
 # model volume is external to every instance, so down -v never removes it.
+# `down keep-volumes` leaves the instance's volumes, and so its database.
 down() {
-	local profile profiles=()
+	local profile profiles=() flags=(--remove-orphans --rmi local)
+	[ "${1:-}" = keep-volumes ] || flags+=(-v)
 	while IFS= read -r profile; do
 		profile=${profile%$'\r'}
 		[ -z "$profile" ] || profiles+=(--profile "$profile")
 	done < <(compose config --profiles)
-	compose "${profiles[@]}" down -v --remove-orphans --rmi local
+	compose "${profiles[@]}" down "${flags[@]}"
 	printf 'Removed instance %s (compose project %s)\n' "$instance" "$project"
 }
 
@@ -256,8 +258,9 @@ up_fixed() {
 }
 
 # down_fixed removes the instance that publishes the host port $fixed_port,
-# whichever checkout deployed it, as down does. It refuses a container that is
-# not a papercuts instance, and succeeds when nothing publishes the port.
+# whichever checkout deployed it, but keeps its volumes, so deploying the
+# instance again finds its database. It refuses a container that is not a
+# papercuts instance, and succeeds when nothing publishes the port.
 down_fixed() {
 	local holder holder_project holder_name
 	holder=$(port_holders)
@@ -271,7 +274,8 @@ down_fixed() {
 		instance=${project#papercuts-}
 		# A vector-tier instance has the override's services too.
 		[[ $instance != *-e2e-vector ]] || compose_files+=(-f "$vector_override")
-		down
+		down keep-volumes
+		printf 'Kept its database volume. Remove that too with: PAPERCUTS_INSTANCE=%s task deploy:down\n' "$instance"
 		return
 	done <<<"$holder"
 	printf 'No instance publishes port %s; nothing to remove\n' "$fixed_port"
