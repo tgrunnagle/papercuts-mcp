@@ -162,10 +162,11 @@ tasks:
     cmds:
       - '"{{.BASH}}" scripts/deploy.sh up-fixed {{.PORT | default "28080"}}'
 
-  # Removes whichever instance publishes PORT, from any checkout, as
-  # deploy:down would; deploy:down in the checkout that deployed it works too.
+  # Removes whichever instance publishes PORT, from any checkout, but keeps its
+  # database volume, so deploying it again finds its data. deploy:down in the
+  # checkout that deployed it removes the volume too.
   deploy:fixed:down:
-    desc: Remove the instance published on 127.0.0.1:PORT (default 28080), whichever checkout deployed it
+    desc: Remove the instance published on 127.0.0.1:PORT (default 28080), whichever checkout deployed it, keeping its database
     preconditions: [*bash-precondition]
     cmds:
       - '"{{.BASH}}" scripts/deploy.sh down-fixed {{.PORT | default "28080"}}'
