@@ -6,7 +6,8 @@ name: CI
 # (docs/design/mvp.md § 11); the e2e and e2e-vector jobs build the Docker
 # image and run their tier against a deployed instance. The docker job checks
 # the image itself, and the smoke job runs the compose stack as a user would.
-# The release-snapshot job builds the release archives as a release would.
+# The release-snapshot job builds the release archives as a release would, and
+# the vulncheck job checks the code against the Go vulnerability database.
 # The release workflow (release.yml) calls this workflow on the commit it is
 # about to release and releases only if every job passes.
 on:
@@ -50,6 +51,29 @@ jobs:
         with:
           version: ${{ env.TASK_VERSION }}
       - run: task lint
+
+  # Known vulnerabilities in code the server can reach, from the Go
+  # vulnerability database. The release workflow reruns this workflow, so a
+  # release with one stops here before its tag is pushed.
+  vulncheck:
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No cache: with the same key inputs as lint and release-snapshot, this
+      # job would save the shared entry without their tools' build cache.
+      # Building govulncheck from source takes seconds.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+      - run: task vulncheck
 
   test:
     if: github.event_name == 'push' || !github.event.pull_request.draft

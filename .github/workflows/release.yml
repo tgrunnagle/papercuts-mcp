@@ -13,8 +13,9 @@ name: Release
 # 3. pushes the annotated tag v<version> on the commit;
 # 4. builds the server image from deploy/Dockerfile for linux/amd64 and
 #    linux/arm64 and pushes it to ghcr.io by digest only, with a BuildKit SBOM
-#    and SLSA provenance; checks it, signs it with keyless cosign, records a
-#    GitHub provenance attestation, and only then applies the version tags;
+#    and SLSA provenance; checks it, signs the index and each platform's
+#    manifest with keyless cosign, records a GitHub provenance attestation,
+#    and only then applies the version tags;
 # 5. runs GoReleaser (.goreleaser.yaml, through `task release`), which builds
 #    the binaries for linux, darwin, and windows on amd64 and arm64, archives
 #    them with an SPDX SBOM each, signs checksums.txt with keyless cosign, and
@@ -214,10 +215,14 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
+      # --recursive signs the multi-platform index and every manifest it
+      # lists, so a check of the linux/amd64 or linux/arm64 digest (what a
+      # runtime or an admission policy may resolve a tag to) passes as well
+      # as one of the index digest.
       - name: Sign the image
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "$IMAGE@$DIGEST"
+        run: cosign sign --yes --recursive "$IMAGE@$DIGEST"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}

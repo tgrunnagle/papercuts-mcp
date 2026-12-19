@@ -68,17 +68,11 @@ func goVersions(root string) (image, goMod string, err error) {
 	return image, goMod, nil
 }
 
-// versionAtLeast reports whether the Go version a ("1.27.4") is at or above b
-// ("1.27"), compared component by component; a missing patch component is 0.
-// Both are in the forms goVersions returns.
-func versionAtLeast(a, b string) bool {
-	pa, pb := versionParts(a), versionParts(b)
-	for i := range pa {
-		if pa[i] != pb[i] {
-			return pa[i] > pb[i]
-		}
-	}
-	return true
+// sameVersion reports whether the Go versions a ("1.27.4") and b ("1.27.4")
+// are equal, compared component by component; a missing patch component is
+// 0. Both are in the forms goVersions returns.
+func sameVersion(a, b string) bool {
+	return versionParts(a) == versionParts(b)
 }
 
 func versionParts(v string) [3]int {

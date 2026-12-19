@@ -24,10 +24,12 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// TestDockerfileGoVersionCoversGoMod checks the repository's own files: the
-// official golang image sets GOTOOLCHAIN=local, so a go directive ahead of
-// the build stage's Go, patch release included, fails the image build.
-func TestDockerfileGoVersionCoversGoMod(t *testing.T) {
+// TestDockerfileGoVersionMatchesGoMod checks the repository's own files: the
+// build stage's Go must equal go.mod's go directive, patch release included.
+// The official golang image sets GOTOOLCHAIN=local, so a go directive ahead
+// of it fails the image build; and task vulncheck scans the standard library
+// of go.mod's version, so an image ahead of it ships one the scan never saw.
+func TestDockerfileGoVersionMatchesGoMod(t *testing.T) {
 	root, err := moduleRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -36,8 +38,8 @@ func TestDockerfileGoVersionCoversGoMod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !versionAtLeast(image, goMod) {
-		t.Errorf("%s builds with Go %s but go.mod says go %s, which GOTOOLCHAIN=local refuses: raise the golang image (tag and digest) to at least go.mod's version", dockerfile, image, goMod)
+	if !sameVersion(image, goMod) {
+		t.Errorf("%s builds with Go %s but go.mod says go %s: set both to the same version (the golang image by tag and digest), since GOTOOLCHAIN=local refuses a newer go directive and task vulncheck scans only go.mod's version", dockerfile, image, goMod)
 	}
 }
 
@@ -65,24 +67,22 @@ func TestGoVersions(t *testing.T) {
 	}
 }
 
-func TestVersionAtLeast(t *testing.T) {
+func TestSameVersion(t *testing.T) {
 	for _, tc := range []struct {
 		image, goMod string
 		want         bool
 	}{
-		{"1.27.4", "1.27", true},
-		{"1.27.4", "1.27.0", true},
 		{"1.27.4", "1.27.4", true},
+		{"1.27", "1.27.0", true},
+		{"1.27.0", "1.27", true},
+		{"1.27.4", "1.27", false},
+		{"1.27.5", "1.27.4", false},
 		{"1.27.4", "1.27.5", false},
-		{"1.28.0", "1.27.9", true},
-		{"1.28", "1.27.9", true},
-		{"1.27", "1.27.1", false},
-		{"1.26.9", "1.27", false},
-		{"1.30.0", "1.4", true},
-		{"2.0.0", "1.99", true},
+		{"1.28.0", "1.27.0", false},
+		{"2.0.0", "1.0.0", false},
 	} {
-		if got := versionAtLeast(tc.image, tc.goMod); got != tc.want {
-			t.Errorf("versionAtLeast(%q, %q) = %v, want %v", tc.image, tc.goMod, got, tc.want)
+		if got := sameVersion(tc.image, tc.goMod); got != tc.want {
+			t.Errorf("sameVersion(%q, %q) = %v, want %v", tc.image, tc.goMod, got, tc.want)
 		}
 	}
 }
