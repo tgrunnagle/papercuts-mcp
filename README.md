@@ -520,9 +520,11 @@ Each [GitHub release](https://github.com/tgrunnagle/papercuts-mcp/releases) ship
 - `checksums.txt`, listing every archive and SBOM, and its Sigstore bundle
   `checksums.txt.sigstore.json`.
 
-The release workflow signs `checksums.txt` and the image with keyless cosign, so the signing
-identity is the workflow itself, run on `main`, and records GitHub build provenance attestations
-for every archive and the image. The image also carries a BuildKit SBOM and SLSA provenance. To
+The release workflow signs `checksums.txt` and the image (its multi-platform index and each
+platform's manifest) with keyless cosign, so the signing identity is the workflow itself, run on
+`main`, and records GitHub build provenance attestations for every archive and the image. It
+releases only a commit on which CI passes, including `govulncheck` against the Go vulnerability
+database. The image also carries a BuildKit SBOM and SLSA provenance. To
 verify a download (the release notes give the same commands with the version and digest filled
 in):
 
@@ -576,6 +578,8 @@ Builds and tests run through [Task](https://taskfile.dev) targets on macOS, Linu
   against the real Ollama model. The first run on a host downloads the model into the shared
   Docker volume `papercuts-ollama-models`; `AGENTS.md` says how to remove it.
 - `task lint` runs golangci-lint, including the gofmt check.
+- `task vulncheck` checks the code against the Go vulnerability database with govulncheck. It needs
+  the network.
 - `task docker:build` builds the server image.
 - `task release:snapshot` builds the release archives into `dist/`, unsigned and unpublished.
 - `task verify` runs lint, unit, integration, and e2e tests, stopping at the first failure.

@@ -17,7 +17,10 @@ acknowledged as soon as practical and fixed before they are disclosed.
 
 ## Supported versions
 
-Only the latest commit on `main` gets security fixes.
+Security fixes go into the next release; only the latest release, and `main`, get them. Releases
+are listed on the [releases page](https://github.com/tgrunnagle/papercuts-mcp/releases), and the
+README's Releases section says how to verify that a download or image was built and signed by
+this repository's release workflow.
 
 ## Scope
 
