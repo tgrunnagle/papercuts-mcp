@@ -578,8 +578,8 @@ Builds and tests run through [Task](https://taskfile.dev) targets on macOS, Linu
   against the real Ollama model. The first run on a host downloads the model into the shared
   Docker volume `papercuts-ollama-models`; `AGENTS.md` says how to remove it.
 - `task lint` runs golangci-lint, including the gofmt check.
-- `task vulncheck` checks the code against the Go vulnerability database with govulncheck. It needs
-  the network.
+- `task vulncheck` checks the code against the Go vulnerability database with govulncheck, for
+  every platform a release ships. It needs the network.
 - `task docker:build` builds the server image.
 - `task release:snapshot` builds the release archives into `dist/`, unsigned and unpublished.
 - `task verify` runs lint, unit, integration, and e2e tests, stopping at the first failure.

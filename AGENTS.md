@@ -63,7 +63,7 @@ pinned tools.
 | `task test:e2e:vector` | Runs the **vector tier**: deploys a fresh `<instance name>-e2e-vector` instance with the `embeddings` profile (Ollama serving the pinned model, read from the **model volume**), runs the vector-tier tests (build tag `e2e_vector`, under `test/e2e/vector/`) against it, and removes it; `KEEP=1` keeps it. Not part of `task verify` | Go, a reachable Docker daemon, curl; the Ollama image (about 8.6 GB), registry access the first time it fills the model volume, and about 1 GB of RAM per instance |
 | `task test:e2e:kind` | Runs the **kind tier**: creates a fresh **kind cluster** running Postgres, the server with auth enabled, and Keycloak as its OIDC issuer over TLS, runs the kind-tier tests (build tag `e2e_kind`, under `test/e2e/kind/`) against it through port forwards, prints the server's and Keycloak's logs when a test fails, and deletes the cluster; `KEEP=1` keeps it. Not part of `task verify` | Go, a reachable Docker daemon, curl, kind, kubectl, openssl; registry access for the node, Keycloak, and Postgres images, and about 2 GB of RAM per cluster |
 | `task lint` | Runs golangci-lint, including the gofmt check, over the integration-, e2e-, e2e_vector-, and e2e_kind-tagged code too | Go |
-| `task vulncheck` | Runs the pinned govulncheck, which reports known vulnerabilities in code the server calls, from its dependencies and the Go standard library. CI's `vulncheck` job runs it, so a release stops on one. Not part of `task verify` | Go, network access to vuln.go.dev |
+| `task vulncheck` | Runs the pinned govulncheck once for each platform the release ships, reporting known vulnerabilities in code the server calls, from its dependencies and the Go standard library of `go.mod`'s version (which `deploy/Dockerfile`'s Go must equal). CI's `vulncheck` job runs it, so a release stops on one. Not part of `task verify` | Go, network access to vuln.go.dev |
 | `task fmt` | Formats every Go file with gofmt | Go |
 | `task docker:build` | Builds the server image from `deploy/Dockerfile` as `papercuts-mcp:local`; `IMAGE=` and `VERSION=` override the tag and the stamped version | a reachable Docker daemon |
 | `task release:snapshot` | Builds the release archives and checksums into `dist/` with the pinned GoReleaser, as the release workflow does, but unsigned and unpublished; `SKIP=sign` also makes the SBOMs, which needs [syft](https://github.com/anchore/syft) on `PATH` | Go |
@@ -165,10 +165,10 @@ release; the README's Releases section lists what a release ships and how to ver
 and govulncheck are pinned in `Taskfile.yml`, and syft, cosign, BuildKit, and the SBOM scanner in
 the workflow. CI's `release-snapshot` job runs `task release:snapshot SKIP=sign` on every pull
 request, so a change that breaks the release build fails before a release, and its `vulncheck` job
-runs `task vulncheck`, so a release stops on a known vulnerability in code the server calls. The branch check only catches mistakes, since
-the branch supplies the workflow file; whoever can run workflows (write access) can release. The
-workflow pushes the tag with its `GITHUB_TOKEN`, so a ruleset on `v*` tags must let GitHub Actions
-create them.
+runs `task vulncheck`, so a release stops on a known vulnerability in code the server calls. The
+branch check only catches mistakes, since the branch supplies the workflow file; whoever can run
+workflows (write access) can release. The workflow pushes the tag with its `GITHUB_TOKEN`, so a
+ruleset on `v*` tags must let GitHub Actions create them.
 
 ```sh
 gh workflow run release.yml --ref main -f version=0.1.0
