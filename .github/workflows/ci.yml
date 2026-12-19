@@ -63,13 +63,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # No cache: with the same key inputs as lint and release-snapshot, this
+      # job would save the shared entry without their tools' build cache.
+      # Building govulncheck from source takes seconds.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          # Taskfile.yml holds the govulncheck pin.
-          cache-dependency-path: |
-            go.sum
-            Taskfile.yml
+          cache: false
       - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
           version: ${{ env.TASK_VERSION }}

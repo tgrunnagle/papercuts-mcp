@@ -26,10 +26,8 @@ vars:
   GORELEASER_DIR: '{{.ROOT_DIR}}/bin/tools/goreleaser-{{.GORELEASER_VERSION}}-{{.GOVERSION}}'
   GORELEASER: '{{.GORELEASER_DIR}}/goreleaser{{exeExt}}'
 
-  # govulncheck checks the code against the Go vulnerability database. It is
-  # pinned here, built the same way as golangci-lint, and run by `task
-  # vulncheck`, which CI's vulncheck job runs, so a release (which reruns CI)
-  # stops on a known vulnerability in code the server can reach.
+  # govulncheck is pinned here, built the same way as golangci-lint, and run
+  # by `task vulncheck`.
   GOVULNCHECK_VERSION: v1.11.0
   GOVULNCHECK_DIR: '{{.ROOT_DIR}}/bin/tools/govulncheck-{{.GOVULNCHECK_VERSION}}-{{.GOVERSION}}'
   GOVULNCHECK: '{{.GOVULNCHECK_DIR}}/govulncheck{{exeExt}}'
@@ -102,12 +100,19 @@ tasks:
 
   # Reports only vulnerabilities in code the server calls, from the module's
   # dependencies and the Go standard library of the toolchain go.mod selects.
-  # It needs the network, to read vuln.go.dev.
+  # govulncheck analyzes one GOOS/GOARCH at a time, so it runs once for each
+  # platform .goreleaser.yaml ships, with the release build's CGO_ENABLED=0;
+  # those are set for the scan only, not for building the tool. It needs the
+  # network, to read vuln.go.dev.
   vulncheck:
-    desc: Check the code against the Go vulnerability database with the pinned govulncheck
+    desc: Check the code against the Go vulnerability database with the pinned govulncheck, for every shipped platform
     deps: [govulncheck]
     cmds:
-      - '"{{.GOVULNCHECK}}" ./...'
+      - for:
+          matrix:
+            GOOS: [linux, darwin, windows]
+            GOARCH: [amd64, arm64]
+        cmd: 'echo "govulncheck {{.ITEM.GOOS}}/{{.ITEM.GOARCH}}" && CGO_ENABLED=0 GOOS={{.ITEM.GOOS}} GOARCH={{.ITEM.GOARCH}} "{{.GOVULNCHECK}}" ./...'
 
   govulncheck:
     internal: true

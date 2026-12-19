@@ -6,9 +6,10 @@
 # Both base images are pinned by the digest of their multi-arch index. The
 # build stage runs on the build platform and cross-compiles for the target one,
 # so a multi-platform build (the release workflow's linux/amd64 and
-# linux/arm64) needs no emulation. The build stage's Go version must be
-# at least the go directive in go.mod, patch release included (the image sets
-# GOTOOLCHAIN=local); TestDockerfileGoVersionCoversGoMod checks it.
+# linux/arm64) needs no emulation. The build stage's Go version must equal
+# the go directive in go.mod, patch release included: the image sets
+# GOTOOLCHAIN=local, and `task vulncheck` scans go.mod's version.
+# TestDockerfileGoVersionMatchesGoMod checks it.
 
 FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 WORKDIR /src
