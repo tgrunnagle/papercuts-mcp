@@ -128,13 +128,20 @@ func TestVectorSettingsDoNotLeak(t *testing.T) {
 	if _, err := l.Vector(ctx, queryVec, testModel, testDims, anyState); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{"hnsw.iterative_scan": "off", "hnsw.ef_search": "40"} {
-		var got string
-		if err := pool.QueryRow(ctx, "SELECT current_setting($1)", name).Scan(&got); err != nil {
+	// The server defaults depend on the pgvector version (1.0 turned
+	// iterative scans on by default), so compare with reset_val, the value
+	// the session would return to, after checking that it differs from what
+	// Vector sets: otherwise a leak would go unseen.
+	for name, set := range map[string]string{"hnsw.iterative_scan": "relaxed_order", "hnsw.ef_search": "100"} {
+		var got, def string
+		if err := pool.QueryRow(ctx, "SELECT setting, reset_val FROM pg_settings WHERE name = $1", name).Scan(&got, &def); err != nil {
 			t.Fatal(err)
 		}
-		if got != want {
-			t.Errorf("%s after the call = %q, want the server default %q", name, got, want)
+		if def == set {
+			t.Fatalf("%s: the server default is %q, what Vector sets, so the test proves nothing", name, def)
+		}
+		if got != def {
+			t.Errorf("%s after the call = %q, want the server default %q", name, got, def)
 		}
 	}
 }

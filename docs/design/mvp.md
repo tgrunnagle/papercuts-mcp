@@ -915,14 +915,15 @@ contains it (`@>`, §4.3); `severity_min` follows the enum order `low < medium <
    pgvector returns as NaN. Every call runs in its own transaction with
    `SET LOCAL hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search = 100` (pgvector 0.8 or
    later), so selective filters still return enough rows: every call is filtered, by model and
-   `state` at least. Results are re-sorted by distance in Go, then by id descending, because
+   `state` at least. pgvector 1.0 turns iterative scans on by default, in `strict_order`; the
+   list sets its own values either way. Results are re-sorted by distance in Go, then by id descending, because
    relaxed order can return them slightly out of order.
 
 An integration test runs each list with a selective filter (for example, a single repo) and checks
 that it still returns every matching row. On a test-sized corpus the planner scans the vector
 list's tables exactly rather than through the HNSW index, which is right in production, so the
 vector test forces the index plan (`enable_seqscan` and `enable_sort` off), asserts it, and checks
-that the same query without the iterative-scan settings misses rows.
+that the same query with `hnsw.iterative_scan = off` misses rows.
 
 ### 7.2 Fusion
 

@@ -79,8 +79,9 @@ func (e env) seedSelective(t *testing.T, variant selectiveVariant) []int64 {
 }
 
 // forcedRun runs the vector list's SQL for f in a transaction with the index
-// plan forced, through vectorTx when settings is true and bare otherwise,
-// and returns its hits and the query's EXPLAIN output.
+// plan forced, through vectorTx when settings is true and otherwise bare with
+// iterative scans off (pgvector 1.0 turned them on by default), and returns
+// its hits and the query's EXPLAIN output.
 func (e env) forcedRun(t *testing.T, f Filter, settings bool) (hits []VectorHit, plan string) {
 	t.Helper()
 	sql, a, err := vectorQuery(queryVec, testModel, testDims, f)
@@ -88,7 +89,11 @@ func (e env) forcedRun(t *testing.T, f Filter, settings bool) (hits []VectorHit,
 		t.Fatal(err)
 	}
 	err = pgx.BeginTxFunc(ctx, e.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		for _, s := range []string{"SET LOCAL enable_seqscan = off", "SET LOCAL enable_sort = off"} {
+		forced := []string{"SET LOCAL enable_seqscan = off", "SET LOCAL enable_sort = off"}
+		if !settings {
+			forced = append(forced, "SET LOCAL hnsw.iterative_scan = off")
+		}
+		for _, s := range forced {
 			if _, err := tx.Exec(ctx, s); err != nil {
 				return err
 			}
@@ -136,8 +141,8 @@ func TestVectorSelectiveFilter(t *testing.T) {
 	assertSet(t, "Vector", hitIDs(e.vector(t, queryVec, f)), want...)
 }
 
-// AC5.2: without the iterative-scan settings the same SQL and plan miss
-// matches, so the settings, not the planner, deliver AC5.1.
+// AC5.2: with iterative scans off the same SQL and plan miss matches, so the
+// iterative scan, not the planner, delivers AC5.1.
 func TestVectorSelectiveFilterNeedsIterativeScan(t *testing.T) {
 	e := newEnv(t)
 	e.seedSelective(t, matchInReport)
@@ -145,9 +150,9 @@ func TestVectorSelectiveFilterNeedsIterativeScan(t *testing.T) {
 	hits, plan := e.forcedRun(t, Filter{State: StateAny, ContextFilter: repo("a/b")}, false)
 	assertIndexPlan(t, plan)
 	if len(hits) >= 5 {
-		t.Errorf("without the settings the list returned %d of 5 matches, want fewer", len(hits))
+		t.Errorf("with iterative scans off the list returned %d of 5 matches, want fewer", len(hits))
 	}
-	t.Logf("without the settings: %d of 5 matches", len(hits))
+	t.Logf("with iterative scans off: %d of 5 matches", len(hits))
 }
 
 // AC5.3: the same holds for matches through occurrence addendums, and for a
