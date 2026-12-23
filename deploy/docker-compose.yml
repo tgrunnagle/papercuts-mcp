@@ -46,7 +46,7 @@ services:
       start_interval: 1s
 
   ollama:
-    image: ollama/ollama:0.40.22
+    image: ollama/ollama:0.40.25
     profiles: [embeddings]
     volumes:
       - ollama:/root/.ollama
@@ -63,7 +63,7 @@ services:
   # One-shot: pulls the pinned model into the ollama volume and exits. The tag
   # here and EMBEDDING_MODEL below must match.
   ollama-pull:
-    image: ollama/ollama:0.40.22
+    image: ollama/ollama:0.40.25
     profiles: [embeddings]
     command: ["pull", "nomic-embed-text:v1.5"]
     environment:
