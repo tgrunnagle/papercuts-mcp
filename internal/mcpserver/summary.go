@@ -16,6 +16,7 @@ const MaxSummaryWorkaround = 300
 type summary struct {
 	ID       int64              `json:"id"`
 	Title    string             `json:"title"`
+	Type     papercuts.Type     `json:"type"`
 	Severity papercuts.Severity `json:"severity"`
 	Active   bool               `json:"active"`
 	// Resolution and ResolvedAt are present only while inactive.
@@ -50,6 +51,7 @@ func newSummary(s papercuts.Summary) summary {
 	out := summary{
 		ID:              s.ID,
 		Title:           s.Title,
+		Type:            s.Type,
 		Severity:        s.Severity,
 		Active:          s.Active,
 		Resolution:      s.Resolution,

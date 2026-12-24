@@ -14,7 +14,7 @@ import (
 const GetToolName = "papercuts_get"
 
 const getDescription = "Get full papercuts by id: the original report with its context, the current metadata " +
-	"(severity, state, resolution, duplicate_root), the current workaround in full, the current root cause, " +
+	"(type, severity, state, resolution, duplicate_root), the current workaround in full, the current root cause, " +
 	"and the addendum history (notes, workarounds, root causes, occurrences, state changes), newest first. " +
 	"Use it after papercuts_search to read a papercut in detail. " +
 	"Addendums are paged: addendum_counts gives the total per kind, and when addendums_truncated is true, " +
@@ -89,6 +89,7 @@ type reportOut struct {
 
 // metadataOut is the editable metadata (docs/design/mvp.md § 4.5).
 type metadataOut struct {
+	Type           papercuts.Type        `json:"type"`
 	Severity       papercuts.Severity    `json:"severity"`
 	Active         bool                  `json:"active"`
 	Resolution     *papercuts.Resolution `json:"resolution,omitempty"`
@@ -187,7 +188,7 @@ func newPapercut(r papercuts.Record) papercutOut {
 // newMetadata encodes metadata, with root as its duplicate_root.
 func newMetadata(md papercuts.Metadata, root *int64) metadataOut {
 	return metadataOut{
-		Severity: md.Severity, Active: md.Active, Resolution: md.Resolution, ResolutionNote: md.ResolutionNote,
+		Type: md.Type, Severity: md.Severity, Active: md.Active, Resolution: md.Resolution, ResolutionNote: md.ResolutionNote,
 		DuplicateOf: md.DuplicateOf, DuplicateRoot: root, ResolvedAt: md.ResolvedAt,
 		Context: orEmpty(md.Context), UpdatedAt: md.UpdatedAt,
 	}

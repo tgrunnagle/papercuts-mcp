@@ -13,7 +13,7 @@ import (
 // UpdateToolName is the name of the metadata tool.
 const UpdateToolName = "papercuts_update"
 
-const updateDescription = "Edit a papercut's metadata: severity, state, resolution, and metadata context. " +
+const updateDescription = "Edit a papercut's metadata: type (friction or bug), severity, state, resolution, and metadata context. " +
 	"Pass only the fields to change; an omitted field is unchanged, and null is not accepted (except inside " +
 	"context_patch). Repeating a call is a no-op. " +
 	"Resolve with active: false, resolution, and resolution_note (and duplicate_of when resolution is duplicate). " +
@@ -39,8 +39,10 @@ var updateInputSchema = &jsonschema.Schema{
 	Required: []string{"id"},
 	Properties: map[string]*jsonschema.Schema{
 		"id": {Type: "integer", Description: "The papercut to edit."},
+		"type": {Type: "string", Enum: enum(papercuts.Types),
+			Description: "What the papercut records: friction (a problem in the workflow around the work) or bug (software that does not do what it is meant to do)."},
 		"severity": {Type: "string", Enum: enum(papercuts.Severities),
-			Description: "How much time it costs: low, medium, or high."},
+			Description: "How much it costs: low, medium, or high. For friction, the time it takes; for a bug, the consequence for whoever hits it."},
 		"active": {Type: "boolean",
 			Description: "false resolves the papercut (with resolution and resolution_note); true reactivates a resolved one (alone, without resolution fields)."},
 		"resolution": {Type: "string", Enum: enum(papercuts.Resolutions),
@@ -65,8 +67,8 @@ type updateWriteOut struct {
 var updateOutputSchema = writeOutputSchema[updateWriteOut]()
 
 // destructiveIdempotent are papercuts_update's annotations
-// (docs/design/mvp.md § 8.3): it overwrites severity, context, and notes
-// with no history and can hide papercuts from default searches, so clients
+// (docs/design/mvp.md § 8.3): it overwrites type, severity, context, and
+// notes with no history and can hide papercuts from default searches, so clients
 // should confirm it, and a repeated call is a no-op.
 func destructiveIdempotent(title string) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{Title: title, DestructiveHint: new(true), IdempotentHint: true, OpenWorldHint: new(false)}

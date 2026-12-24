@@ -27,7 +27,11 @@ func appendOnly(title string) *mcp.ToolAnnotations {
 }
 
 const reportDescription = "Report a new papercut: friction that cost you time, such as a gotcha, a flaky tool, " +
-	"or a known issue with its workaround. Search first with papercuts_search. " +
+	"or a known issue with its workaround, or a bug you found outside your task. Search first with papercuts_search. " +
+	"Set type to bug when software does not do what it is meant to do, whoever ships it; leave it as friction, the default, " +
+	"for any other problem in the workflow around the work, such as a misleading doc, a setup trap, or a flaky test. " +
+	"Never report a security vulnerability: reports are permanent and redaction does not catch such details, " +
+	"so use the project's private channel for it. " +
 	"The server checks the report against existing papercuts before creating it: when it likely duplicates " +
 	"an active papercut, or is a regression of one recently fixed, nothing is created and the result is " +
 	"status possible_duplicates with up to 5 candidates (each with match_kind duplicate or regression) and " +
@@ -37,10 +41,11 @@ const reportDescription = "Report a new papercut: friction that cost you time, s
 
 // reportIn is the papercuts_report input (docs/design/mvp.md § 8.3).
 type reportIn struct {
-	Title       string         `json:"title" jsonschema:"A short, specific summary of the friction, 1 to 200 characters on one line."`
+	Title       string         `json:"title" jsonschema:"A short, specific summary of the problem, 1 to 200 characters on one line."`
 	Description string         `json:"description" jsonschema:"What happened, what you expected, and how you hit it, up to 8000 characters."`
 	Workaround  *string        `json:"workaround,omitempty" jsonschema:"What got you past it, if anything, up to 8000 characters."`
-	Severity    *string        `json:"severity,omitempty" jsonschema:"How much time it costs: low, medium (the default), or high."`
+	Type        *string        `json:"type,omitempty" jsonschema:"What the papercut records: friction (the default: a problem in the workflow around the work) or bug (software that does not do what it is meant to do)."`
+	Severity    *string        `json:"severity,omitempty" jsonschema:"How much it costs: low, medium (the default), or high. For friction, the time it takes; for a bug, the consequence for whoever hits it."`
 	Context     map[string]any `json:"context,omitempty" jsonschema:"A JSON object describing where it happened, e.g. {\"repo_name\": \"org/repo\", \"tool\": \"docker\"}. Keys use letters, digits, _ and - (no dots)."`
 	ConfirmNew  bool           `json:"confirm_new,omitempty" jsonschema:"Create the papercut even though it matched existing ones: pass true only after a possible_duplicates result whose candidates are not the same problem."`
 }
@@ -87,6 +92,7 @@ var possibleDuplicatesNextSteps = nextSteps{
 
 var (
 	reportInputSchema = inputSchema[reportIn](func(p map[string]*jsonschema.Schema) {
+		p["type"].Enum = enum(papercuts.Types)
 		p["severity"].Enum = enum(papercuts.Severities)
 	})
 	reportWriteOutputSchema = writeOutputSchema[reportWriteOut]()
@@ -101,6 +107,9 @@ func addReportTool(s *mcp.Server, opts Options) {
 		Annotations:  appendOnly("Report a papercut"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in reportIn) (*mcp.CallToolResult, reportWriteOut, error) {
 		r := papercuts.Report{Title: in.Title, Description: in.Description, Workaround: in.Workaround, Context: in.Context}
+		if in.Type != nil {
+			r.Type = papercuts.Type(*in.Type)
+		}
 		if in.Severity != nil {
 			r.Severity = papercuts.Severity(*in.Severity)
 		}

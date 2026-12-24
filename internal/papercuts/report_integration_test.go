@@ -266,6 +266,37 @@ func TestReportRegressionCandidate(t *testing.T) {
 	}
 }
 
+// TestReportIgnoresType covers #88 AC1.6: the duplicate check matches the
+// same problem filed under the other type, in both pools, and the
+// candidate's summary shows its own type.
+func TestReportIgnoresType(t *testing.T) {
+	for _, tc := range []struct{ filed, reported papercuts.Type }{
+		{papercuts.TypeFriction, papercuts.TypeBug},
+		{papercuts.TypeBug, papercuts.TypeFriction},
+	} {
+		t.Run(string(tc.reported)+" matches "+string(tc.filed), func(t *testing.T) {
+			e := newEnv(t)
+			first, again := newReport(dockerTitle), newReport(dockerTitle)
+			first.Type, again.Type = tc.filed, tc.reported
+			id := wantCreated(t, e.mustReport(t, first, false))
+
+			for _, kind := range []papercuts.MatchKind{papercuts.MatchDuplicate, papercuts.MatchRegression} {
+				if kind == papercuts.MatchRegression {
+					e.fixedAt(t, id, time.Now().Add(-10*24*time.Hour))
+				}
+				before := rowCounts(t, e.pool)
+				c := wantCandidate(t, e.mustReport(t, again, false), id, kind)
+				if c.Type != tc.filed {
+					t.Errorf("%s candidate type = %q, want %q", kind, c.Type, tc.filed)
+				}
+				if after := rowCounts(t, e.pool); after != before {
+					t.Errorf("%s: row counts %v, want %v unchanged", kind, after, before)
+				}
+			}
+		})
+	}
+}
+
 // TestReportCandidateCapAndOrder covers AC2.3: 8 matches, 6 active and 2
 // recently fixed, give 5 candidates, active ones first.
 func TestReportCandidateCapAndOrder(t *testing.T) {

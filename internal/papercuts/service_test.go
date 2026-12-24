@@ -69,6 +69,7 @@ func TestMalformedUpdateTakesNoLock(t *testing.T) {
 		{ID: 1, Active: papercuts.Null[bool]()},
 		{ID: 1, ContextPatch: papercuts.Some[any]([]any{})},
 		{ID: 1, Severity: papercuts.Some(papercuts.Severity("urgent"))},
+		{ID: 1, Type: papercuts.Some(papercuts.Type("chore"))},
 	} {
 		var ve *papercuts.ValidationError
 		if _, err := svc.Update(context.Background(), r); !errors.As(err, &ve) {

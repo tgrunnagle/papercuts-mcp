@@ -193,6 +193,9 @@ func TestCreateDefaultsAndValidates(t *testing.T) {
 	if sev := e.get(t, id).Metadata.Severity; sev != papercuts.SeverityMedium {
 		t.Errorf("severity = %q, want medium", sev)
 	}
+	if typ := e.get(t, id).Metadata.Type; typ != papercuts.TypeFriction {
+		t.Errorf("type = %q, want friction", typ)
+	}
 	tables := []string{"papercuts", "papercut_metadata", "papercut_search"}
 	for _, table := range tables {
 		if n := count(t, e.pool, "SELECT count(*) FROM "+table+" WHERE "+map[bool]string{true: "id", false: "papercut_id"}[table == "papercuts"]+" = $1", id); n != 1 {
@@ -242,6 +245,10 @@ func TestInputValidationWritesNothing(t *testing.T) {
 			_, err := e.svc.Create(ctx, papercuts.Report{Title: "t", Description: "d", Severity: "urgent"}, nil)
 			return err
 		}, "severity", papercuts.RuleEnum},
+		{"create: unknown type", func() error {
+			_, err := e.svc.Create(ctx, papercuts.Report{Title: "t", Description: "d", Type: "chore"}, nil)
+			return err
+		}, "type", papercuts.RuleEnum},
 		{"create: blank title", func() error {
 			_, err := e.svc.Create(ctx, papercuts.Report{Title: "  ", Description: "d"}, nil)
 			return err

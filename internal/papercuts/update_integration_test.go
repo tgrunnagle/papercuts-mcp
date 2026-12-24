@@ -21,11 +21,12 @@ func TestUpdateNoOpTouchesNothing(t *testing.T) {
 		resolveReq(id, papercuts.ResolutionFixed, "fixed"),
 		{ID: id, Severity: papercuts.Some(papercuts.SeverityHigh)},
 		{ID: id, ContextPatch: papercuts.Some[any](map[string]any{"fix": map[string]any{"kind": "guard"}})},
+		{ID: id, Type: papercuts.Some(papercuts.TypeBug)},
 		{ID: id, Active: papercuts.Some(false)},
 	}
 	for i, call := range calls {
 		first := e.update(t, call)
-		if i < 3 && !first.Changed {
+		if i < 4 && !first.Changed {
 			t.Errorf("call %d: first call changed nothing", i)
 		}
 		before := e.get(t, id)
@@ -191,6 +192,7 @@ func TestNonStateEditsKeepNoHistory(t *testing.T) {
 	id := e.report(t, "edits")
 	e.resolve(t, id, papercuts.ResolutionFixed, "first note")
 	for _, r := range []papercuts.UpdateRequest{
+		{ID: id, Type: papercuts.Some(papercuts.TypeBug)},
 		{ID: id, Severity: papercuts.Some(papercuts.SeverityLow)},
 		{ID: id, ResolutionNote: papercuts.Some("second note")},
 		{ID: id, ContextPatch: papercuts.Some[any](map[string]any{"github": map[string]any{"pr_url": "https://github.com/o/r/pull/3"}})},
@@ -209,6 +211,69 @@ func TestNonStateEditsKeepNoHistory(t *testing.T) {
 		}
 		if !after.Metadata.ResolvedAt.Equal(*before.Metadata.ResolvedAt) {
 			t.Errorf("%+v: resolved_at changed", r)
+		}
+	}
+	if md := e.get(t, id).Metadata; md.Type != papercuts.TypeBug {
+		t.Errorf("type = %q after the edits, want bug", md.Type)
+	}
+
+	// A type edit on an active papercut keeps no history either (#88 AC1.4).
+	active := e.report(t, "still open")
+	before := e.get(t, active)
+	res := e.update(t, papercuts.UpdateRequest{ID: active, Type: papercuts.Some(papercuts.TypeBug)})
+	after := e.get(t, active)
+	if !res.Changed || res.StateChange != nil || len(after.Addendums) != 0 {
+		t.Errorf("type edit: changed %v, state change %+v, %d addendums; want true, none, 0", res.Changed, res.StateChange, len(after.Addendums))
+	}
+	if after.Metadata.Type != papercuts.TypeBug || !after.Metadata.UpdatedAt.After(before.Metadata.UpdatedAt) {
+		t.Errorf("type edit: type %q, updated_at %v -> %v; want bug and later", after.Metadata.Type,
+			before.Metadata.UpdatedAt, after.Metadata.UpdatedAt)
+	}
+}
+
+// TestTypeSurvivesOtherWrites covers #88 AC1.5: an occurrence, an addendum,
+// a resolve, and a reactivation leave a papercut's type unchanged.
+func TestTypeSurvivesOtherWrites(t *testing.T) {
+	e := newEnv(t)
+	created, err := e.svc.Create(ctx, papercuts.Report{Title: "csv export drops a row", Description: "d", Type: papercuts.TypeBug}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Record.Papercut.ID
+	occurrence := func(reopen bool) func() error {
+		return func() error {
+			_, err := e.svc.RecordOccurrence(ctx, papercuts.OccurrenceInput{ID: id, Reopen: reopen})
+			return err
+		}
+	}
+	update := func(r papercuts.UpdateRequest) func() error {
+		return func() error { _, err := e.svc.Update(ctx, r); return err }
+	}
+	addendum := func(k papercuts.AddendumKind) func() error {
+		return func() error {
+			_, err := e.svc.AddAddendum(ctx, papercuts.AddendumInput{ID: id, Kind: k, Body: "more"})
+			return err
+		}
+	}
+	for _, step := range []struct {
+		name string
+		run  func() error
+	}{
+		{"create", func() error { return nil }},
+		{"occurrence", occurrence(false)},
+		{"note", addendum(papercuts.AddendumNote)},
+		{"workaround", addendum(papercuts.AddendumWorkaround)},
+		{"root_cause", addendum(papercuts.AddendumRootCause)},
+		{"resolve", update(resolveReq(id, papercuts.ResolutionFixed, "patched"))},
+		{"reactivate", update(reactivateReq(id))},
+		{"resolve again", update(resolveReq(id, papercuts.ResolutionFixed, "patched"))},
+		{"reopen", occurrence(true)},
+	} {
+		if err := step.run(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if typ := e.get(t, id).Metadata.Type; typ != papercuts.TypeBug {
+			t.Errorf("type after %s = %q, want bug", step.name, typ)
 		}
 	}
 }

@@ -34,11 +34,41 @@ func TestE2EReportCreated(t *testing.T) {
 	if out.Status != "created" || p == nil {
 		t.Fatalf("status %q, papercut %v; want created with a papercut", out.Status, p)
 	}
-	if p.ID <= 0 || p.Severity != "medium" || !p.Active || p.OccurrenceCount != 1 {
-		t.Errorf("papercut = %+v, want a new id, severity medium, active, occurrence_count 1", *p)
+	if p.ID <= 0 || p.Type != "friction" || p.Severity != "medium" || !p.Active || p.OccurrenceCount != 1 {
+		t.Errorf("papercut = %+v, want a new id, type friction, severity medium, active, occurrence_count 1", *p)
 	}
 	if out.Redacted != nil {
 		t.Errorf("redacted = %v, want none", out.Redacted)
+	}
+}
+
+// TestE2EReportType covers #88 AC1.1 and AC1.2: a report's type is in its
+// created summary and in papercuts_get's metadata, and defaults to friction.
+func TestE2EReportType(t *testing.T) {
+	e := newReadEnv(t)
+	for _, c := range []struct {
+		title string
+		typ   any
+		want  string
+	}{
+		{"csv export drops the last row", "bug", "bug"},
+		{"integration tests need docker running", "friction", "friction"},
+		{"make lint wants an undocumented flag", nil, "friction"},
+	} {
+		args := map[string]any{"title": c.title, "description": "description of " + c.title}
+		if c.typ != nil {
+			args["type"] = c.typ
+		}
+		out := doReport(t, e.cs, args)
+		if out.Status != "created" || out.Papercut == nil {
+			t.Fatalf("type %v: status %q, papercut %v; want created", c.typ, out.Status, out.Papercut)
+		}
+		if out.Papercut.Type != c.want {
+			t.Errorf("type %v: summary type = %q, want %q", c.typ, out.Papercut.Type, c.want)
+		}
+		if got := getOne(t, e.cs, out.Papercut.ID).Metadata.Type; got != c.want {
+			t.Errorf("type %v: papercuts_get metadata.type = %q, want %q", c.typ, got, c.want)
+		}
 	}
 }
 
@@ -49,15 +79,15 @@ func TestE2EReportCreatedSummaryMatchesSearch(t *testing.T) {
 	e := newReadEnv(t)
 	out := doReport(t, e.cs, map[string]any{
 		"title": "terraform plan hangs on a locked state", "description": "plan waited forever on the lock",
-		"workaround": "run terraform force-unlock with the lock id", "severity": "high",
+		"workaround": "run terraform force-unlock with the lock id", "type": "bug", "severity": "high",
 		"context": map[string]any{"repo_name": "org/infra", "tool": "terraform"},
 	})
 	if out.Status != "created" || out.Papercut == nil {
 		t.Fatalf("status %q, papercut %v; want created", out.Status, out.Papercut)
 	}
 	got := *out.Papercut
-	if deref(got.RepoName) != "org/infra" || deref(got.CurrentWorkaround) != "run terraform force-unlock with the lock id" {
-		t.Errorf("created summary = %+v, want repo_name org/infra and the workaround", got)
+	if got.Type != "bug" || deref(got.RepoName) != "org/infra" || deref(got.CurrentWorkaround) != "run terraform force-unlock with the lock id" {
+		t.Errorf("created summary = %+v, want type bug, repo_name org/infra, and the workaround", got)
 	}
 	res := doSearch(t, e.cs, map[string]any{"state": "any"}).Results
 	if len(res) != 1 {
@@ -217,6 +247,7 @@ func TestE2EReportValidationErrors(t *testing.T) {
 		{"long title", map[string]any{"title": strings.Repeat("t", 201), "description": "d"}, []string{"title", "too long", "200"}},
 		{"long description", map[string]any{"title": "t", "description": strings.Repeat("d", 8001)}, []string{"description", "too long", "8000"}},
 		{"severity", map[string]any{"title": "t", "description": "d", "severity": "critical"}, []string{"severity", "enum"}},
+		{"type", map[string]any{"title": "t", "description": "d", "type": "chore"}, []string{"/properties/type", "friction", "bug"}},
 		{"dotted context key", map[string]any{"title": "t", "description": "d", "context": map[string]any{"a.b": "x"}}, []string{"context", "a.b", "key must match"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
