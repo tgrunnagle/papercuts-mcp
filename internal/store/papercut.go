@@ -71,11 +71,14 @@ func (s *Store) InsertPapercut(ctx context.Context, tx pgx.Tx, np NewPapercut) (
 		return Record{}, fmt.Errorf("insert papercut: %w", err)
 	}
 
+	typeValue, args := "DEFAULT", []any{pc.ID, string(np.Severity)}
+	if np.Type != "" {
+		typeValue, args = "$3::text::papercut_type", append(args, string(np.Type))
+	}
 	md, err := scanMetadata(tx.QueryRow(ctx, `
-		INSERT INTO papercut_metadata (papercut_id, severity)
-		VALUES ($1, $2::text::severity)
-		RETURNING `+metadataColumns,
-		pc.ID, string(np.Severity)))
+		INSERT INTO papercut_metadata (papercut_id, severity, type)
+		VALUES ($1, $2::text::severity, `+typeValue+`)
+		RETURNING `+metadataColumns, args...))
 	if err != nil {
 		return Record{}, fmt.Errorf("insert metadata: %w", err)
 	}
@@ -165,10 +168,10 @@ func getTx(ctx context.Context, tx pgx.Tx, q GetQuery) ([]Record, []int64, error
 		var r Record
 		var hasProjection bool
 		pc, md, pr := &r.Papercut, &r.Metadata, &r.Projection
-		var sev string
+		var typ, sev string
 		var res *string
 		if err := rows.Scan(&pc.ID, &pc.Title, &pc.Description, &pc.Workaround, &pc.Context, &pc.CreatedAt,
-			&md.PapercutID, &sev, &md.Active, &res, &md.ResolutionNote, &md.DuplicateOf, &md.ResolvedAt, &md.Context, &md.UpdatedAt,
+			&md.PapercutID, &typ, &sev, &md.Active, &res, &md.ResolutionNote, &md.DuplicateOf, &md.ResolvedAt, &md.Context, &md.UpdatedAt,
 			&hasProjection, &pr.CurrentWorkaround, &pr.CurrentRootCause, &pr.OccurrenceCount, &pr.LastSeenAt); err != nil {
 			rows.Close()
 			return nil, nil, err
@@ -177,7 +180,7 @@ func getTx(ctx context.Context, tx pgx.Tx, q GetQuery) ([]Record, []int64, error
 			rows.Close()
 			return nil, nil, fmt.Errorf("papercut %d has no search projection row; run papercuts-mcp reindex", pc.ID)
 		}
-		md.Severity, md.Resolution = papercuts.Severity(sev), toResolution(res)
+		md.Type, md.Severity, md.Resolution = papercuts.Type(typ), papercuts.Severity(sev), toResolution(res)
 		r.AddendumCounts = map[papercuts.AddendumKind]int{}
 		for _, k := range papercuts.AddendumKinds {
 			r.AddendumCounts[k] = 0
@@ -379,7 +382,7 @@ func readRecorded(ctx context.Context, tx pgx.Tx, ids []int64, byID map[int64]*R
 
 // metadataCols are the papercut_metadata columns, in the order scanMetadata
 // reads them.
-var metadataCols = []string{"papercut_id", "severity::text", "active", "resolution::text", "resolution_note",
+var metadataCols = []string{"papercut_id", "type::text", "severity::text", "active", "resolution::text", "resolution_note",
 	"duplicate_of", "resolved_at", "context", "updated_at"}
 
 // metadataColumns is the column list that scanMetadata reads.
@@ -392,13 +395,13 @@ func metadataColumnsOf(alias string) string {
 
 func scanMetadata(row pgx.Row) (papercuts.Metadata, error) {
 	var md papercuts.Metadata
-	var sev string
+	var typ, sev string
 	var res *string
-	if err := row.Scan(&md.PapercutID, &sev, &md.Active, &res, &md.ResolutionNote,
+	if err := row.Scan(&md.PapercutID, &typ, &sev, &md.Active, &res, &md.ResolutionNote,
 		&md.DuplicateOf, &md.ResolvedAt, &md.Context, &md.UpdatedAt); err != nil {
 		return papercuts.Metadata{}, err
 	}
-	md.Severity, md.Resolution = papercuts.Severity(sev), toResolution(res)
+	md.Type, md.Severity, md.Resolution = papercuts.Type(typ), papercuts.Severity(sev), toResolution(res)
 	return md, nil
 }
 

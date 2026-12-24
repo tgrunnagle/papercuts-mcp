@@ -25,6 +25,15 @@ func TestParseEnums(t *testing.T) {
 	if got, err := ParseSeverity(""); err != nil || got != SeverityMedium {
 		t.Errorf("ParseSeverity(omitted) = %q, %v; want medium", got, err)
 	}
+	for _, v := range []string{"friction", "bug"} {
+		got, err := ParseType(v)
+		if err != nil || string(got) != v {
+			t.Errorf("ParseType(%q) = %q, %v", v, got, err)
+		}
+	}
+	if got, err := ParseType(""); err != nil || got != TypeFriction {
+		t.Errorf("ParseType(omitted) = %q, %v; want friction", got, err)
+	}
 	for _, v := range []string{"fixed", "obsolete", "duplicate", "wont_fix", "invalid"} {
 		got, err := ParseResolution(v)
 		if err != nil || string(got) != v {
@@ -48,6 +57,8 @@ func TestParseEnumsRejectsUnknown(t *testing.T) {
 	}{
 		{"severity", func(s string) error { _, err := ParseSeverity(s); return err },
 			"low, medium, high", []string{"High", "critical", "MEDIUM"}},
+		{"type", func(s string) error { _, err := ParseType(s); return err },
+			"friction, bug", []string{"Bug", "feature", "FRICTION"}},
 		{"resolution", func(s string) error { _, err := ParseResolution(s); return err },
 			"fixed, obsolete, duplicate, wont_fix, invalid", []string{"Fixed", "wontfix", "closed", ""}},
 		{"kind", func(s string) error { _, err := ParseAddendumKind(s); return err },

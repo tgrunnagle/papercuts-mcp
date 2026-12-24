@@ -74,6 +74,26 @@ func TestCreateWritesThreeRows(t *testing.T) {
 	}
 }
 
+// TestCreateType: an empty type takes the column's default, and a set one is
+// stored; an unknown one fails the create.
+func TestCreateType(t *testing.T) {
+	s, _ := newStore(t)
+	for in, want := range map[papercuts.Type]papercuts.Type{
+		"": papercuts.TypeFriction, papercuts.TypeFriction: papercuts.TypeFriction, papercuts.TypeBug: papercuts.TypeBug,
+	} {
+		rec, err := s.Create(ctx, store.NewPapercut{Title: "t", Description: "d", Type: in, Severity: papercuts.SeverityLow})
+		if err != nil {
+			t.Fatalf("type %q: %v", in, err)
+		}
+		if rec.Metadata.Type != want {
+			t.Errorf("type %q stored as %q, want %q", in, rec.Metadata.Type, want)
+		}
+	}
+	if _, err := s.Create(ctx, store.NewPapercut{Title: "t", Description: "d", Type: "chore", Severity: papercuts.SeverityLow}); err == nil {
+		t.Error("create with an unknown type succeeded")
+	}
+}
+
 func TestCreateIsAtomic(t *testing.T) {
 	s, pool := newStore(t)
 	_, err := s.Create(ctx, store.NewPapercut{

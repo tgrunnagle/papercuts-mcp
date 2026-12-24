@@ -140,7 +140,7 @@ func (s *Store) AppendAddendum(ctx context.Context, tx pgx.Tx, na NewAddendum) (
 	return a, nil
 }
 
-// UpdateMetadata writes every editable column of md (severity, active,
+// UpdateMetadata writes every editable column of md (type, severity, active,
 // resolution, resolution_note, duplicate_of, resolved_at, and context) to
 // the metadata row of md.PapercutID, sets updated_at to now, and returns the
 // row as stored. It applies no rule of its own: the caller computes md from
@@ -160,11 +160,12 @@ func (s *Store) UpdateMetadata(ctx context.Context, tx pgx.Tx, md papercuts.Meta
 		    duplicate_of = $6,
 		    resolved_at = $7,
 		    context = $8,
+		    type = $9::text::papercut_type,
 		    updated_at = now()
 		WHERE papercut_id = $1
 		RETURNING `+metadataColumns,
 		md.PapercutID, string(md.Severity), md.Active, res, md.ResolutionNote,
-		md.DuplicateOf, md.ResolvedAt, orEmpty(md.Context)))
+		md.DuplicateOf, md.ResolvedAt, orEmpty(md.Context), string(md.Type)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return papercuts.Metadata{}, fmt.Errorf("update metadata of papercut %d: %w", md.PapercutID, ErrNotFound)
 	}

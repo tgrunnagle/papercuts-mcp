@@ -298,7 +298,7 @@ func TestUpdateMetadata(t *testing.T) {
 		}
 		res, now := papercuts.ResolutionDuplicate, time.Now()
 		md.Active, md.Resolution, md.ResolutionNote, md.DuplicateOf, md.ResolvedAt = false, &res, new("same as b"), &b, &now
-		md.Severity, md.Context = papercuts.SeverityLow, map[string]any{"github": map[string]any{"issue_url": "u"}}
+		md.Type, md.Severity, md.Context = papercuts.TypeBug, papercuts.SeverityLow, map[string]any{"github": map[string]any{"issue_url": "u"}}
 		got, err = s.UpdateMetadata(ctx, tx, md)
 		return err
 	})
@@ -306,7 +306,7 @@ func TestUpdateMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Active || got.Resolution == nil || *got.Resolution != papercuts.ResolutionDuplicate ||
-		got.DuplicateOf == nil || *got.DuplicateOf != b || got.Severity != papercuts.SeverityLow ||
+		got.DuplicateOf == nil || *got.DuplicateOf != b || got.Type != papercuts.TypeBug || got.Severity != papercuts.SeverityLow ||
 		got.Context["github"] == nil || got.ResolvedAt == nil {
 		t.Errorf("updated metadata = %+v", got)
 	}
@@ -315,7 +315,7 @@ func TestUpdateMetadata(t *testing.T) {
 	}
 
 	err = s.WriteTx(ctx, func(tx pgx.Tx) error {
-		_, err := s.UpdateMetadata(ctx, tx, papercuts.Metadata{PapercutID: 999999, Severity: papercuts.SeverityLow, Active: true})
+		_, err := s.UpdateMetadata(ctx, tx, papercuts.Metadata{PapercutID: 999999, Type: papercuts.TypeFriction, Severity: papercuts.SeverityLow, Active: true})
 		return err
 	})
 	if !errors.Is(err, store.ErrNotFound) {
