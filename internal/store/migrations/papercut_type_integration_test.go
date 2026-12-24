@@ -32,6 +32,22 @@ func metadataRows(t *testing.T, pool *pgxpool.Pool) []string {
 	return out
 }
 
+// searchRows reads every papercut_search row in full as JSON text, ordered by
+// papercut_id. rcRows leaves out current_root_cause, which 0004 must keep too.
+func searchRows(t *testing.T, pool *pgxpool.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(),
+		"SELECT to_jsonb(s)::text FROM papercut_search s ORDER BY papercut_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 // seedTyped creates an active bug with a root cause, a bug resolved as
 // fixed, and a friction papercut closed as a duplicate of the first, and
 // marks every row embedded.
@@ -75,7 +91,7 @@ func TestPapercutTypeMigrationUp(t *testing.T) {
 	r := production(t, pool, 768)
 	downPapercutType(t, pool, r)
 
-	metadata, search := metadataRows(t, pool), rcRows(t, pool)
+	metadata, search := metadataRows(t, pool), searchRows(t, pool)
 	if len(metadata) != 3 || len(search) != 3 {
 		t.Fatalf("setup: %d metadata and %d search rows, want 3 of each", len(metadata), len(search))
 	}
@@ -88,8 +104,8 @@ func TestPapercutTypeMigrationUp(t *testing.T) {
 	if got := metadataRows(t, pool); !slices.Equal(got, metadata) {
 		t.Errorf("0004 up changed papercut_metadata\n before %v\n after  %v", metadata, got)
 	}
-	if got := rcRows(t, pool); !slices.Equal(got, search) {
-		t.Errorf("0004 up changed papercut_search\n before %+v\n after  %+v", search, got)
+	if got := searchRows(t, pool); !slices.Equal(got, search) {
+		t.Errorf("0004 up changed papercut_search\n before %v\n after  %v", search, got)
 	}
 	if n := countRows(t, pool, `SELECT count(*) FROM papercut_search
 		WHERE embedded_version IS DISTINCT FROM embedding_version`); n != 0 {
@@ -103,7 +119,7 @@ func TestPapercutTypeMigrationUp(t *testing.T) {
 func TestPapercutTypeMigrationDownUp(t *testing.T) {
 	pool := testdb.New(t, migrations.Options{EmbeddingDimensions: 768})
 	seedTyped(t, pool)
-	metadata, search := metadataRows(t, pool), rcRows(t, pool)
+	metadata, search := metadataRows(t, pool), searchRows(t, pool)
 	if n := countRows(t, pool, "SELECT count(*) FROM papercut_metadata WHERE type = 'bug'"); n != 2 {
 		t.Fatalf("setup: %d bugs, want 2", n)
 	}
@@ -122,7 +138,7 @@ func TestPapercutTypeMigrationDownUp(t *testing.T) {
 	if got := metadataRows(t, pool); !slices.Equal(got, metadata) {
 		t.Errorf("down and up changed papercut_metadata\n before %v\n after  %v", metadata, got)
 	}
-	if got := rcRows(t, pool); !slices.Equal(got, search) {
-		t.Errorf("down and up changed papercut_search\n before %+v\n after  %+v", search, got)
+	if got := searchRows(t, pool); !slices.Equal(got, search) {
+		t.Errorf("down and up changed papercut_search\n before %v\n after  %v", search, got)
 	}
 }

@@ -38,7 +38,9 @@ type cursorData struct {
 
 // cursorBinding hashes everything a cursor is bound to: the normalized
 // filter, context_prefer, and sort. Timestamps are normalized to UTC, and
-// encoding/json writes object keys sorted, so equal searches hash equally.
+// encoding/json writes object keys sorted, so equal searches hash equally. A
+// field added later is omitted when unset, so cursors issued before it existed
+// stay valid for the searches that do not use it.
 func cursorBinding(f SearchFilter, prefer map[string]any, sort SearchSort) string {
 	utc := func(t *time.Time) *time.Time {
 		if t == nil {
@@ -49,7 +51,7 @@ func cursorBinding(f SearchFilter, prefer map[string]any, sort SearchSort) strin
 	}
 	b, err := json.Marshal(struct {
 		State         SearchState    `json:"state"`
-		Type          *Type          `json:"type"`
+		Type          *Type          `json:"type,omitempty"`
 		Resolution    *Resolution    `json:"resolution"`
 		ContextFilter map[string]any `json:"context_filter"`
 		SeverityMin   *Severity      `json:"severity_min"`
