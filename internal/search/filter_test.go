@@ -13,13 +13,14 @@ import (
 const hostile = "a'; DROP TABLE papercuts; --"
 
 func TestFilterWhereBindsEveryValue(t *testing.T) {
+	typ := papercuts.TypeBug
 	res := papercuts.ResolutionFixed
 	sev := papercuts.SeverityMedium
 	seen := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	resolved := seen.Add(time.Hour)
 	ctxFilter := map[string]any{"repo_name": hostile, hostile: []any{hostile}}
 	f := Filter{
-		State: StateInactive, Resolution: &res, ContextFilter: ctxFilter,
+		State: StateInactive, Type: &typ, Resolution: &res, ContextFilter: ctxFilter,
 		SeverityMin: &sev, SeenSince: &seen, ResolvedSince: &resolved,
 	}
 	a := args{"query"}
@@ -30,19 +31,20 @@ func TestFilterWhereBindsEveryValue(t *testing.T) {
 	if strings.Contains(sql, "DROP") || strings.Contains(sql, "repo_name") {
 		t.Errorf("a filter value reached the SQL text: %s", sql)
 	}
-	want := args{"query", "fixed", ctxFilter, "medium", seen, resolved}
+	want := args{"query", "bug", "fixed", ctxFilter, "medium", seen, resolved}
 	if !reflect.DeepEqual(a, want) {
 		t.Errorf("args = %#v, want %#v", a, want)
 	}
 	for _, frag := range []string{
 		"NOT m.active",
-		"m.resolution = $2::text::resolution",
-		"p.context @> $3::jsonb",
-		"m.context @> $3::jsonb",
-		"a.kind <> 'state_change' AND a.context @> $3::jsonb",
-		"m.severity >= $4::text::severity",
-		"s.last_seen_at >= $5",
-		"m.resolved_at >= $6",
+		"m.type = $2::text::papercut_type",
+		"m.resolution = $3::text::resolution",
+		"p.context @> $4::jsonb",
+		"m.context @> $4::jsonb",
+		"a.kind <> 'state_change' AND a.context @> $4::jsonb",
+		"m.severity >= $5::text::severity",
+		"s.last_seen_at >= $6",
+		"m.resolved_at >= $7",
 	} {
 		if !strings.Contains(sql, frag) {
 			t.Errorf("where clause lacks %q:\n%s", frag, sql)
@@ -65,6 +67,8 @@ func TestFilterWhereState(t *testing.T) {
 }
 
 func TestFilterWhereRejectsInvalidValues(t *testing.T) {
+	badType := papercuts.Type(hostile)
+	emptyType := papercuts.Type("")
 	badRes := papercuts.Resolution(hostile)
 	badSev := papercuts.Severity(hostile)
 	emptySev := papercuts.Severity("")
@@ -74,6 +78,8 @@ func TestFilterWhereRejectsInvalidValues(t *testing.T) {
 	}{
 		"empty state":      {Filter{}, "state"},
 		"unknown state":    {Filter{State: State(hostile)}, "state"},
+		"type":             {Filter{State: StateAny, Type: &badType}, "type"},
+		"empty type":       {Filter{State: StateAny, Type: &emptyType}, "type"},
 		"resolution":       {Filter{State: StateAny, Resolution: &badRes}, "resolution"},
 		"severity_min":     {Filter{State: StateAny, SeverityMin: &badSev}, "severity_min"},
 		"empty severity":   {Filter{State: StateAny, SeverityMin: &emptySev}, "severity_min"},

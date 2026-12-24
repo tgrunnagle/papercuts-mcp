@@ -136,9 +136,10 @@ func TestFilterValuesAreBound(t *testing.T) {
 		assertSet(t, "full-text query "+q, e.fullText(t, q, anyState))
 		assertSet(t, "trigram query "+q, e.trigram(t, q, anyState))
 	}
-	badRes, badSev := papercuts.Resolution(hostile), papercuts.Severity(hostile)
+	badType, badRes, badSev := papercuts.Type(hostile), papercuts.Resolution(hostile), papercuts.Severity(hostile)
 	for name, f := range map[string]Filter{
 		"state":        {State: State(hostile)},
+		"type":         {State: StateAny, Type: &badType},
 		"resolution":   {State: StateAny, Resolution: &badRes},
 		"severity_min": {State: StateAny, SeverityMin: &badSev},
 	} {

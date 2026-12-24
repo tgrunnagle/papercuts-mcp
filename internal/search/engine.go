@@ -33,6 +33,7 @@ func NewEngine(lists *Lists, dims int) *Engine {
 func toFilter(f papercuts.SearchFilter) Filter {
 	return Filter{
 		State:         State(f.State),
+		Type:          f.Type,
 		Resolution:    f.Resolution,
 		ContextFilter: f.ContextFilter,
 		SeverityMin:   f.SeverityMin,

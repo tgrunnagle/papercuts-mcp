@@ -57,6 +57,13 @@ func planSearch(query string, in SearchInput) (searchPlan, error) {
 		}
 		state = &v
 	}
+	if in.Type != nil {
+		v, err := parseEnum("type", *in.Type, Types)
+		if err != nil {
+			return searchPlan{}, err
+		}
+		p.filter.Type = &v
+	}
 	if in.Resolution != nil {
 		v, err := parseEnum("resolution", *in.Resolution, Resolutions)
 		if err != nil {

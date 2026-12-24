@@ -49,6 +49,7 @@ func cursorBinding(f SearchFilter, prefer map[string]any, sort SearchSort) strin
 	}
 	b, err := json.Marshal(struct {
 		State         SearchState    `json:"state"`
+		Type          *Type          `json:"type"`
 		Resolution    *Resolution    `json:"resolution"`
 		ContextFilter map[string]any `json:"context_filter"`
 		SeverityMin   *Severity      `json:"severity_min"`
@@ -56,7 +57,7 @@ func cursorBinding(f SearchFilter, prefer map[string]any, sort SearchSort) strin
 		ResolvedSince *time.Time     `json:"resolved_since"`
 		Prefer        map[string]any `json:"context_prefer"`
 		Sort          SearchSort     `json:"sort"`
-	}{f.State, f.Resolution, f.ContextFilter, f.SeverityMin, utc(f.SeenSince), utc(f.ResolvedSince), prefer, sort})
+	}{f.State, f.Type, f.Resolution, f.ContextFilter, f.SeverityMin, utc(f.SeenSince), utc(f.ResolvedSince), prefer, sort})
 	if err != nil {
 		// The contexts were validated as JSON objects, so they marshal.
 		panic("papercuts: cannot marshal a search binding: " + err.Error())

@@ -152,7 +152,7 @@ func TestE2ESearchSchema(t *testing.T) {
 	}
 	schema := asMap(tool.InputSchema)
 	props := asMap(schema["properties"])
-	want := []string{"query", "state", "resolution", "context_filter", "context_prefer", "severity_min",
+	want := []string{"query", "state", "type", "resolution", "context_filter", "context_prefer", "severity_min",
 		"seen_since", "resolved_since", "sort", "limit", "cursor"}
 	var got []string
 	for k := range props {
@@ -168,6 +168,7 @@ func TestE2ESearchSchema(t *testing.T) {
 	}
 	for prop, values := range map[string][]any{
 		"state": {"active", "inactive", "any"},
+		"type":  {"friction", "bug"},
 		"sort":  {"last_seen", "occurrences", "severity", "created", "resolved"},
 	} {
 		if got := asMap(props[prop])["enum"]; !reflect.DeepEqual(got, values) {

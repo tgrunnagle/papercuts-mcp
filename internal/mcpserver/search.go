@@ -12,14 +12,15 @@ import (
 // SearchToolName is the name of the search tool.
 const SearchToolName = "papercuts_search"
 
-const searchDescription = "Search known papercuts (gotchas, workarounds, known issues, flaky tools) before non-trivial work and before reporting one. " +
+const searchDescription = "Search known papercuts (gotchas, workarounds, known issues, flaky tools, bugs) before non-trivial work and before reporting one. " +
 	"With a query, results are ranked by relevance (full-text, fuzzy title, and semantic matching) in one page; " +
 	"each result has a score and the match reasons. " +
 	"Without a query, it browses: a filtered list in sort order, paged with next_cursor. " +
 	"Pass your context in context_prefer (e.g. {\"repo_name\": \"org/repo\"}) to rank matching papercuts first, " +
 	"or in context_filter to return only those. " +
+	"Each result has a type, friction or bug; pass type to return only one of them, or omit it for both. " +
 	"Results are summaries with current_workaround cut to 300 characters; call papercuts_get for the full papercut. " +
-	"A result's root_cause, when present, is what an agent found actually causes it: a papercut whose root_cause matches your friction " +
+	"A result's root_cause, when present, is what an agent found actually causes it: a papercut whose root_cause matches your problem " +
 	"is probably the same papercut, even when its title names another symptom; read it with papercuts_get to confirm. " +
 	"A result with fix_pr_url is an active papercut with a fix in flight: check that pull request's state before starting another fix. " +
 	"degraded: [\"vector\"] means semantic matching was unavailable for this search."
@@ -30,6 +31,7 @@ const searchDescription = "Search known papercuts (gotchas, workarounds, known i
 type searchIn struct {
 	Query         string         `json:"query,omitempty" jsonschema:"What to search for, in words (at most 1000 characters). Omit, or leave empty, to browse instead."`
 	State         *string        `json:"state,omitempty" jsonschema:"Which papercuts to return by state: active (the default), inactive (resolved), or any. resolution and resolved_since imply inactive."`
+	Type          *string        `json:"type,omitempty" jsonschema:"Only papercuts of this type: friction or bug. Omit it for both."`
 	Resolution    *string        `json:"resolution,omitempty" jsonschema:"Only inactive papercuts resolved this way."`
 	ContextFilter map[string]any `json:"context_filter,omitempty" jsonschema:"A JSON object: return only papercuts whose report, metadata, or an addendum has a context containing these key-value pairs, e.g. {\"repo_name\": \"org/repo\"}."`
 	ContextPrefer map[string]any `json:"context_prefer,omitempty" jsonschema:"A JSON object: rank papercuts whose context contains these key-value pairs first, without excluding others; such results have \"context\" in match."`
@@ -52,6 +54,7 @@ type searchOut struct {
 
 var searchInputSchema = inputSchema[searchIn](func(p map[string]*jsonschema.Schema) {
 	p["state"].Enum = enum(papercuts.SearchStates)
+	p["type"].Enum = enum(papercuts.Types)
 	p["resolution"].Enum = enum(papercuts.Resolutions)
 	p["severity_min"].Enum = enum(papercuts.Severities)
 	p["sort"].Enum = enum(papercuts.SearchSorts)
@@ -83,6 +86,7 @@ func (in searchIn) service() papercuts.SearchInput {
 	out := papercuts.SearchInput{
 		Query:         in.Query,
 		State:         in.State,
+		Type:          in.Type,
 		Resolution:    in.Resolution,
 		SeverityMin:   in.SeverityMin,
 		SeenSince:     in.SeenSince,
