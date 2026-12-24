@@ -99,6 +99,9 @@ Call `papercuts_report` with:
 No secrets, tokens, or credentials in any field or context value. Use a placeholder such as
 `$GITHUB_TOKEN` instead.
 
+No report, addendum, or occurrence `body` may describe a security vulnerability either, even when it
+turns out to be the cause of a known papercut. It goes through the project's private channel.
+
 When the project already tracks the bug in an issue, link it once the report is created, with
 `papercuts_update`:
 

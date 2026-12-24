@@ -117,6 +117,10 @@ anything else: call `papercuts_search` with the symptom or error text as the `qu
   reactivates it and records the occurrence in one call. Searches return only active papercuts
   unless you pass `state: "any"`.
 - **Nothing matches**: if the friction or the bug meets the filing bar, report it as the
-  `papercuts-filing` skill says, with the `type` that fits. Never report a security vulnerability.
+  `papercuts-filing` skill says, with the `type` that fits.
+
+No report, addendum, or occurrence `body` may describe a security vulnerability, even when it turns
+out to be the cause of a known papercut: all of them are permanent. Report it through the project's
+private channel.
 
 Then continue your task.

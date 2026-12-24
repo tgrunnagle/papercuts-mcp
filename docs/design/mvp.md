@@ -14,8 +14,8 @@ An agent uses the retrieved papercuts in one of two ways, depending on why the s
 1. **Workaround mode.** At the start of a task (or on hitting an error), the agent searches for
    known papercuts that match its context and applies the documented workarounds instead of
    rediscovering them.
-2. **Fix mode.** In a session meant to pay down friction, the agent lists the highest-impact
-   active papercuts, plans fixes, links issues and PRs, and resolves papercuts once they are fixed.
+2. **Fix mode.** In a session meant to pay down papercuts, the agent lists the highest-impact
+   active ones, plans fixes, links issues and PRs, and resolves papercuts once they are fixed.
 
 v1 is a single Go binary that serves MCP over **streamable HTTP only**. It stores data in **Postgres
 (with pgvector)**, gets embeddings from any **OpenAI-compatible embeddings API** (Ollama by
@@ -1466,7 +1466,7 @@ Never report:
 - the bug that is your task
 - a bug that your own unmerged change introduced
 - a security vulnerability, which goes through the project's private channel: reports are permanent,
-  and redaction (§4.4) does not catch such details
+  and redaction (§4.4) does not catch such details. This covers addendums and occurrence bodies too
 
 The bar is the same for both types (§4.5): a bug must meet both conditions too.
 

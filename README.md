@@ -11,8 +11,8 @@ An agent uses the retrieved papercuts in one of two ways, depending on why the s
 - **Workaround mode.** At the start of a task, or on hitting an error, the agent searches for known
   papercuts that match its context and applies the documented workarounds instead of rediscovering
   them.
-- **Fix mode.** In a session meant to pay down friction, the agent lists the highest-impact active
-  papercuts, plans fixes, links issues and PRs, and resolves papercuts once they are fixed.
+- **Fix mode.** In a session meant to pay down papercuts, the agent lists the highest-impact active
+  ones, plans fixes, links issues and PRs, and resolves papercuts once they are fixed.
 
 A papercut is one **report** (title, description, optional workaround, and context such as the
 repository) plus **addendums**: each **occurrence** of it, later notes, workarounds, and root
@@ -272,9 +272,9 @@ papercuts_record_occurrence {"id": 1, "body": "Hit again on a fresh laptop with 
 → {"papercut": {"id": 1, "occurrence_count": 2, …}}
 ```
 
-Later, in a session meant to fix friction (fix mode), an agent browses the repository's papercuts
-by how often they happen, reads the top one, and fixes it. When its pull request opens, the agent
-links it, and the papercut stays active:
+Later, in a session meant to pay down papercuts (fix mode), an agent browses the repository's
+papercuts by how often they happen, reads the top one, and fixes it. When its pull request opens,
+the agent links it, and the papercut stays active:
 
 ```json
 papercuts_search {"context_filter": {"repo_name": "acme/web"}, "sort": "occurrences"}
