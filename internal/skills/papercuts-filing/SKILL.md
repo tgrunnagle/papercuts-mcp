@@ -1,6 +1,6 @@
 ---
 name: papercuts-filing
-description: When and how to report a papercut. Use when friction cost you time, to check it against the filing bar, search first, record an occurrence on a known papercut or write a new report, and get back to your task.
+description: When and how to report a papercut. Use when friction cost you time or you found a bug outside your task, to check it against the filing bar, search first, record an occurrence on a known papercut or write a new report, and get back to your task.
 ---
 
 # Filing papercuts
@@ -22,10 +22,16 @@ Never report:
 - flaky failures that passed on retry, unless they happen repeatedly
 - sandbox or permission prompts and denials
 - anything containing secrets, tokens, or credentials
+- the bug that is your task
+- a bug that your own unmerged change introduced
+- a security vulnerability: report it through the project's private channel. Reports are
+  permanent, and redaction does not catch the details of a vulnerability
+
+A bug must meet both conditions too, like any other papercut.
 
 ## 1. Search first
 
-Most friction has been seen before. Before reporting, call `papercuts_search` with the symptom or
+Most problems have been seen before. Before reporting, call `papercuts_search` with the symptom or
 error text as the `query`, preferring your repo:
 
 ```json
@@ -37,7 +43,7 @@ Use the distinctive words of the error, not a sentence: when the result says
 the query.
 
 A result's `root_cause`, when it has one, is what actually causes that papercut. When it matches
-your friction, it is the same papercut, even when its title is about another symptom: the title
+your problem, it is the same papercut, even when its title is about another symptom: the title
 records how the first agent hit it, and the root cause was added once the cause was known.
 
 If a result is the same problem, do not report it. Call `papercuts_record_occurrence` with its
@@ -53,13 +59,21 @@ Call `papercuts_report` with:
 - **`title`**: short and specific, phrased as the symptom someone would search for, not its cause
   or your fix. Good: "`go test ./...` hangs when Docker is not running". Bad: "Docker problem",
   "Fixed the test hang".
+- **`type`**: what the papercut records.
+  - `bug` is software that does not do what it is meant to do, whoever ships it: this repo, a
+    dependency, or a tool. Example: "`export --format csv` drops the last row when the file has no
+    trailing newline".
+  - `friction` (the default) is any other problem in the workflow around the work: a misleading
+    doc, a setup trap, a flaky test, a command that needs a non-obvious flag. Example: "the
+    integration tests fail with a socket error when Docker is not running".
 - **`description`**: what happens, when it happens (the command and the conditions), and why, if
   you know. Quote the exact error, trimmed to the lines that matter.
 - **`workaround`**: what got you past it, as steps the next agent can follow without your
   session's history. Leave it out if you have none; one can be added later.
 - **`severity`**, by consequence: `low` is a minor detour; `medium` (the default) costs real time
   or needs a non-obvious workaround; `high` blocks the task, or risks bad output, without the
-  workaround.
+  workaround. For a bug, measure the consequence for whoever hits the bug, not the time it cost
+  you.
 - **`context`**: where it happened. Fill in what you know:
   - `repo_name` (`owner/name`), `branch`, `paths`, `tools`, `skills`, `mcp_servers`, `os`
   - `commit`: the full SHA of `HEAD` in that repo (`git rev-parse HEAD`). Always set it together
@@ -85,6 +99,13 @@ Call `papercuts_report` with:
 No secrets, tokens, or credentials in any field or context value. Use a placeholder such as
 `$GITHUB_TOKEN` instead.
 
+When the project already tracks the bug in an issue, link it once the report is created, with
+`papercuts_update`:
+
+```json
+{"id": 42, "context_patch": {"github": {"issue_url": "https://github.com/org/repo/issues/7"}}}
+```
+
 ## 3. Handle `possible_duplicates`
 
 The server checks every report against existing papercuts before it creates anything. When it
@@ -99,6 +120,10 @@ candidates, then:
 - **`match_kind: "regression"`**, a recently fixed papercut, and it is the same problem: the fix
   did not hold. Call `papercuts_record_occurrence` with `reopen: true` and a `body` saying what you
   saw. That reactivates it and records the occurrence in one call.
+- **The same problem under the other type**: the check ignores `type`, so a candidate can be your
+  problem filed as `friction` when you reported a `bug`, or the reverse. It is still the same
+  papercut: record the occurrence as above. When its type is wrong, correct it with
+  `papercuts_update`: `{"id": 41, "type": "bug"}`.
 - **No real match**: the candidates are a different problem. Call `papercuts_report` again with the
   same fields and `confirm_new: true`.
 
@@ -117,4 +142,4 @@ does not match `{"related": [41]}` unless it gets a note of its own.
 ## 5. Continue the original task
 
 After reporting or recording an occurrence, go back to what you were doing. Do not stop to fix the
-papercut unless the session exists to fix friction (the `papercuts-fix` skill).
+papercut unless the session exists to fix papercuts (the `papercuts-fix` skill).

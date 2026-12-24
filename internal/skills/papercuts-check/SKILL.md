@@ -1,6 +1,6 @@
 ---
 name: papercuts-check
-description: The task-start check for known papercuts (gotchas, workarounds, flaky tools). Run it before non-trivial work in a repo to apply known workarounds, and use it again when you hit friction mid-task.
+description: The task-start check for known papercuts (gotchas, workarounds, flaky tools, known bugs). Run it before non-trivial work in a repo to apply known workarounds, and use it again when you hit friction or find a bug mid-task.
 ---
 
 # Papercuts task-start check
@@ -47,6 +47,8 @@ once with two or three key terms.
 - Before you apply a workaround from a `papercuts_get` hit, check whether the friction may be gone
   (see "Check for drift" below).
 - Apply the workarounds that fit, before you hit the problem.
+- A hit of type `bug` is a known defect in the software. Apply its workaround, and do not fix it
+  unless it is your task.
 - A hit with `fix_pr_url` may be being fixed. Check the PR with
   `gh pr view <fix_pr_url> --json state`:
   - `OPEN`: apply the workaround and do not start another fix; the PR is the fix.
@@ -85,10 +87,11 @@ The note does not change `recorded_versions`, which only occurrences move. Do no
 papercut in workaround mode: resolving belongs to a fix session (the `papercuts-fix` skill). If the
 friction is still there, apply the workaround.
 
-## When you hit friction later
+## When you hit friction or find a bug later
 
-Search before anything else: call `papercuts_search` with the symptom or error text as the `query`
-and the same `context_prefer`.
+This covers a bug you find outside your task as well as friction that cost you time. Search before
+anything else: call `papercuts_search` with the symptom or error text as the `query` and the same
+`context_prefer`.
 
 - **A known papercut, hit again**: call `papercuts_record_occurrence` with its `id`, your `context`
   (at least `repo_name`, with `commit`, the full SHA of `HEAD` there, always beside it), the
@@ -113,7 +116,7 @@ and the same `context_prefer`.
 - **A resolved papercut is back**: call `papercuts_record_occurrence` with `reopen: true`, which
   reactivates it and records the occurrence in one call. Searches return only active papercuts
   unless you pass `state: "any"`.
-- **Nothing matches**: if the friction meets the filing bar, report it as the `papercuts-filing`
-  skill says.
+- **Nothing matches**: if the friction or the bug meets the filing bar, report it as the
+  `papercuts-filing` skill says, with the `type` that fits. Never report a security vulnerability.
 
 Then continue your task.

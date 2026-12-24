@@ -1,12 +1,12 @@
 ---
 name: papercuts-fix
-description: Fix planning for papercuts. Use in a session meant to pay down workflow friction, to find the highest-impact papercuts, group them, propose a plan, link the work, and resolve papercuts once the fix merges.
+description: Fix planning for papercuts. Use in a session meant to pay down workflow friction or fix known bugs, to find the highest-impact papercuts, group them, propose a plan, link the work, and resolve papercuts once the fix merges.
 ---
 
 # Fixing papercuts
 
-In fix mode the session exists to remove friction. Start from what costs the most, and change
-nothing until there is a plan.
+In fix mode the session exists to remove friction and fix bugs. Start from what costs the most, and
+change nothing until there is a plan.
 
 ## 1. Find what matters
 
@@ -30,7 +30,8 @@ Then check what was fixed recently, so nothing is fixed twice and you can see wh
 ```
 
 To scope all three browses to one repo, add `"context_filter": {"repo_name": "<owner/name>"}` to
-each.
+each. They return both types; to plan only bugs or only friction, add `"type": "bug"` or
+`"type": "friction"` to each.
 
 Call `papercuts_get` on the candidates before planning. The full description, every context, and
 the addendums (later workarounds, notes, occurrences, and past state changes) are only there.
@@ -94,7 +95,7 @@ it is being handled. Call `papercuts_update`:
 ```
 
 `context_patch` is a JSON merge patch: objects merge, and `null` deletes a key. To correct a
-papercut's severity, pass `severity` in the same way.
+papercut's severity or type, pass `severity` or `type` in the same way.
 
 When the fixing pull request opens, link it too, and leave the papercut active:
 
@@ -124,10 +125,10 @@ add it to the same `context_patch`:
  "context_patch": {"fix": {"kind": "doc"}}}
 ```
 
-- `resolution` is one of `fixed` (a change removed the friction), `obsolete` (the tool or code is
-  gone), `duplicate` (pass `duplicate_of` with the papercut it duplicates), `wont_fix` (real, but
-  accepted on purpose), or `invalid` (noise: not a papercut, a one-off mistake, or a report that
-  fails the filing bar).
+- `resolution` is one of `fixed` (a change removed the friction or fixed the bug), `obsolete` (the
+  tool or code is gone), `duplicate` (pass `duplicate_of` with the papercut it duplicates),
+  `wont_fix` (real, but accepted on purpose), or `invalid` (noise: not a papercut, a one-off
+  mistake, or a report that fails the filing bar).
 - `fix.kind`, with `fixed`, says what kind of change removed it: `doc`, `skill`, `guard`, `test`,
   `tool`, `process`, or `code`.
 - Resolve only after the fix has merged, or, for a papercut found to have drifted in step 1, after
