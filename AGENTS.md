@@ -69,7 +69,7 @@ pinned tools.
 | `task release:snapshot` | Builds the release archives and checksums into `dist/` with the pinned GoReleaser, as the release workflow does, but unsigned and unpublished; `SKIP=sign` also makes the SBOMs, which needs [syft](https://github.com/anchore/syft) on `PATH` | Go |
 | `task release` | Publishes the GitHub release for the tag at HEAD. Run only by `.github/workflows/release.yml` (started by hand with a version); it fails outside GitHub Actions | Go, cosign, syft, `GITHUB_TOKEN` |
 | `task deploy` | Builds the image and starts (or replaces) this checkout's instance, waits for `/readyz`, and prints its URL | a reachable Docker daemon, curl |
-| `task deploy:fixed` | Like `task deploy`, but publishes the server on `127.0.0.1:PORT` (default 28080) instead of a port Docker picks; `task deploy:fixed PORT=9000` picks another | a reachable Docker daemon, curl |
+| `task deploy:fixed` | Builds the image and starts (or replaces) the instance named `fixed`, which every checkout shares, on `127.0.0.1:PORT` (default 28080) instead of a port Docker picks; `task deploy:fixed PORT=9000` picks another | a reachable Docker daemon, curl |
 | `task deploy:fixed:down` | Removes the instance published on `127.0.0.1:PORT` (default 28080), whichever checkout deployed it: containers, network, and image, but not the database volume; `PORT=` matches `task deploy:fixed`'s | a reachable Docker daemon |
 | `task deploy:down` | Removes this checkout's instance: containers, network, database volume, and image | a reachable Docker daemon |
 | `task deploy:list` | Lists every instance on the host, running or stopped, from every checkout | a reachable Docker daemon |
@@ -90,7 +90,8 @@ the server and run the e2e tests without colliding with the others.
   a free one Docker picks, published on `127.0.0.1` only.
 - **Instance name**: `PAPERCUTS_INSTANCE` when set, which must match `^[a-z0-9][a-z0-9-]{0,39}$`.
   Otherwise the checkout directory's base name, lowercased, with every character outside
-  `a-z0-9-` replaced by `-`, cut to 40 characters. A checkout always gets the same name, and
+  `a-z0-9-` replaced by `-`, cut to 40 characters. `task deploy:fixed` is the exception: it always
+  uses the name `fixed` (see below). Otherwise a checkout always gets the same name, and
   worktrees in this repository's layout get distinct ones. Two checkouts whose directory names
   normalize to the same name (two clones named alike, `Foo_Bar` and `foo-bar`, or two long names
   that share their first 40 characters) share an instance unless one of them sets
@@ -135,14 +136,44 @@ rebuilds and replaces the server container, keeping the database) or
 password themselves, and pass `PAPERCUTS_LOG_LEVEL` and `PAPERCUTS_LOG_FORMAT` through from the
 shell.
 
-`task deploy:fixed` deploys the same instance as `task deploy`, keeping its database, but on
-`http://127.0.0.1:28080` (or `PORT`), so an MCP client can point at one URL across redeploys. Only
-one instance on the host can hold a port: when another instance already publishes it, the target
-names that instance and fails, so pick another `PORT` or remove it. A later `task deploy` moves the
-instance back to a port Docker picks. `task deploy:fixed:down` (with the same `PORT`) removes the
-instance on the port from any checkout but keeps its database volume, so deploying the instance again
-finds its data. `task deploy:down` in the checkout that deployed it removes the volume too, as does
-`PAPERCUTS_INSTANCE=<instance name> task deploy:down` from any checkout.
+`task deploy:fixed` deploys this checkout's code to the **fixed instance**, always named `fixed`
+whichever checkout runs it (it ignores `PAPERCUTS_INSTANCE`), on `http://127.0.0.1:28080` (or
+`PORT`), so an MCP client can point at one URL and keep one database across redeploys and
+worktrees. There is one fixed instance on the host: deploying it from another checkout replaces the
+running server, and deploying it with another `PORT` moves it there. When another instance already
+publishes the port, the target names that instance and fails, so pick another `PORT` or remove it.
+`task deploy:fixed:down` (with the same `PORT`) removes the instance on the port but keeps its
+database volume, so deploying the instance again finds its data.
+`PAPERCUTS_INSTANCE=fixed task deploy:down` removes the volume too, from any checkout. A checkout
+whose own instance name is `fixed` (a directory named `fixed`) shares the fixed instance, so its
+`task deploy:down` deletes that database; set `PAPERCUTS_INSTANCE` there.
+
+The fixed instance's database keeps every migration any checkout applied to it, so do not deploy a
+branch with an unmerged migration to it; use `task deploy` for that. Afterwards:
+
+- A checkout without the migration cannot start the server, which exits with `the database schema is
+  newer than this binary`. Run `task deploy:fixed` from a checkout that has the migration. To go
+  back instead, then roll back one migration at a time, which loses the data it added, with
+  `docker exec papercuts-fixed-papercuts-1 /papercuts-mcp migrate down`, and run
+  `task deploy:fixed` from the older checkout.
+- When two branches each add a migration with the same number, only the first one deployed is
+  applied. Goose records version numbers, not contents, so the second branch's server skips its own
+  and reports ready on the wrong schema.
+
+`task deploy:fixed` used to deploy the checkout's own instance. Records made then stay in that
+instance's volume (`docker volume ls` shows `papercuts-<instance name>_pgdata`), and the fixed
+instance does not see them. To copy them, before recording anything in the fixed instance, since
+this replaces its whole database, run in bash (Git Bash on Windows):
+
+```sh
+PAPERCUTS_INSTANCE=<instance name> task deploy
+task deploy:fixed
+docker exec papercuts-<instance name>-postgres-1 pg_dump -U papercuts --clean --if-exists papercuts |
+  docker exec -i papercuts-fixed-postgres-1 psql -U papercuts -d papercuts -q -v ON_ERROR_STOP=1 --single-transaction
+task deploy:fixed
+```
+
+If the old instance still publishes the port, the first command moves it to a port Docker picks.
 
 `task test:e2e` uses its own instance, `<instance name>-e2e`, and `task test:e2e:vector` its own,
 `<instance name>-e2e-vector`, so neither touches the one `task deploy` started; `task test:e2e:kind`
