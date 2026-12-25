@@ -90,7 +90,8 @@ the server and run the e2e tests without colliding with the others.
   a free one Docker picks, published on `127.0.0.1` only.
 - **Instance name**: `PAPERCUTS_INSTANCE` when set, which must match `^[a-z0-9][a-z0-9-]{0,39}$`.
   Otherwise the checkout directory's base name, lowercased, with every character outside
-  `a-z0-9-` replaced by `-`, cut to 40 characters. A checkout always gets the same name, and
+  `a-z0-9-` replaced by `-`, cut to 40 characters. `task deploy:fixed` is the exception: it always
+  uses the name `fixed` (see below). Otherwise a checkout always gets the same name, and
   worktrees in this repository's layout get distinct ones. Two checkouts whose directory names
   normalize to the same name (two clones named alike, `Foo_Bar` and `foo-bar`, or two long names
   that share their first 40 characters) share an instance unless one of them sets
@@ -146,6 +147,33 @@ database volume, so deploying the instance again finds its data.
 `PAPERCUTS_INSTANCE=fixed task deploy:down` removes the volume too, from any checkout. A checkout
 whose own instance name is `fixed` (a directory named `fixed`) shares the fixed instance, so its
 `task deploy:down` deletes that database; set `PAPERCUTS_INSTANCE` there.
+
+The fixed instance's database keeps every migration any checkout applied to it, so do not deploy a
+branch with an unmerged migration to it; use `task deploy` for that. Afterwards:
+
+- A checkout without the migration cannot start the server, which exits with `the database schema is
+  newer than this binary`. Run `task deploy:fixed` from a checkout that has the migration. To go
+  back instead, then roll back one migration at a time, which loses the data it added, with
+  `docker exec papercuts-fixed-papercuts-1 /papercuts-mcp migrate down`, and run
+  `task deploy:fixed` from the older checkout.
+- When two branches each add a migration with the same number, only the first one deployed is
+  applied. Goose records version numbers, not contents, so the second branch's server skips its own
+  and reports ready on the wrong schema.
+
+`task deploy:fixed` used to deploy the checkout's own instance. Records made then stay in that
+instance's volume (`docker volume ls` shows `papercuts-<instance name>_pgdata`), and the fixed
+instance does not see them. To copy them, before recording anything in the fixed instance, since
+this replaces its whole database, run in bash (Git Bash on Windows):
+
+```sh
+PAPERCUTS_INSTANCE=<instance name> task deploy
+task deploy:fixed
+docker exec papercuts-<instance name>-postgres-1 pg_dump -U papercuts --clean --if-exists papercuts |
+  docker exec -i papercuts-fixed-postgres-1 psql -U papercuts -d papercuts -q -v ON_ERROR_STOP=1 --single-transaction
+task deploy:fixed
+```
+
+If the old instance still publishes the port, the first command moves it to a port Docker picks.
 
 `task test:e2e` uses its own instance, `<instance name>-e2e`, and `task test:e2e:vector` its own,
 `<instance name>-e2e-vector`, so neither touches the one `task deploy` started; `task test:e2e:kind`

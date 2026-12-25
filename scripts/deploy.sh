@@ -240,7 +240,9 @@ port_holders() {
 # up_fixed runs up on the fixed instance, with the server published on
 # 127.0.0.1:$fixed_port. Docker refuses a port another container already
 # publishes, so it names that container's instance first, rather than leaving
-# the user with compose's bind error. A port held by something other than Docker still fails in compose up.
+# the user with compose's bind error. A port held by something other than
+# Docker still fails in compose up, which leaves the server's container created
+# but never started; only then does a failure point at the port.
 up_fixed() {
 	local holder holder_project holder_name
 	holder=$(port_holders)
@@ -256,7 +258,8 @@ up_fixed() {
 	done <<<"$holder"
 	export PAPERCUTS_HOST_PORT=$fixed_port
 	if ! up; then
-		err "if port $fixed_port is in use by another program, pick another port: task deploy:fixed PORT=<port>"
+		[ -z "$(compose ps -a -q --status created papercuts)" ] ||
+			err "if port $fixed_port is in use by another program, pick another port: task deploy:fixed PORT=<port>"
 		return 1
 	fi
 }
