@@ -5,8 +5,9 @@
 #
 #   deploy.sh up          build the image and start this checkout's instance
 #   deploy.sh up-fixed PORT
-#                         the same, but publish the server on 127.0.0.1:PORT
-#                         instead of a port Docker picks
+#                         the same for the fixed instance, named `fixed` from
+#                         every checkout, published on 127.0.0.1:PORT instead
+#                         of a port Docker picks
 #   deploy.sh down-fixed PORT
 #                         remove the instance publishing 127.0.0.1:PORT,
 #                         whichever checkout deployed it, but keep its volumes
@@ -29,10 +30,11 @@
 # An instance is the compose project papercuts-<instance name>. The instance
 # name is PAPERCUTS_INSTANCE when set, otherwise the checkout directory's base
 # name, lowercased, with every character outside a-z0-9- replaced by -, cut to
-# 40 characters. Every name that could collide (network, volume, image) is
-# derived from the project, and the server's host port is ephemeral (except
-# with up-fixed), so instances from different checkouts run side by side. The default project
-# `papercuts` is never touched.
+# 40 characters. up-fixed always uses the name `fixed` instead, ignoring both,
+# so every checkout deploys onto one database. Every name that could collide
+# (network, volume, image) is derived from the project, and the server's host
+# port is ephemeral (except with up-fixed), so instances from different
+# checkouts run side by side. The default project `papercuts` is never touched.
 #
 # Runs under Git Bash on Windows and bash on macOS and Linux, so it uses only
 # bash builtins and flags every platform's tools share. It also needs curl.
@@ -44,6 +46,8 @@ cd "$(dirname "$0")/.."
 
 readonly ready_timeout=120
 readonly compose_file=deploy/docker-compose.yml
+# The instance up-fixed deploys, from any checkout and on any port.
+readonly fixed_instance=fixed
 readonly name_pattern='^[a-z0-9][a-z0-9-]{0,39}$'
 # test:e2e appends -e2e to a valid name, and test:e2e:vector -e2e-vector, so
 # their instance names can reach 51 characters. PAPERCUTS_INSTANCE accepts them
@@ -233,10 +237,10 @@ port_holders() {
 		--format '{{.Names}} {{.Label "com.docker.compose.project"}}' | tr -d '\r'
 }
 
-# up_fixed runs up with the server published on 127.0.0.1:$fixed_port. Docker
-# refuses a port another container already publishes, so it names that
-# container's instance first, rather than leaving the user with compose's bind
-# error. A port held by something other than Docker still fails in compose up.
+# up_fixed runs up on the fixed instance, with the server published on
+# 127.0.0.1:$fixed_port. Docker refuses a port another container already
+# publishes, so it names that container's instance first, rather than leaving
+# the user with compose's bind error. A port held by something other than Docker still fails in compose up.
 up_fixed() {
 	local holder holder_project holder_name
 	holder=$(port_holders)
@@ -427,7 +431,11 @@ up | down | e2e | e2e-vector | name) [ $# -eq 0 ] || usage ;;
 *) usage ;;
 esac
 
-instance=$(instance_name)
+if [ "$cmd" = up-fixed ]; then
+	instance=$fixed_instance
+else
+	instance=$(instance_name)
+fi
 if [ "$cmd" = name ]; then
 	printf '%s\n' "$instance"
 	exit 0
