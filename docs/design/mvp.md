@@ -1621,7 +1621,8 @@ non-zero with a clear message if any are invalid.
     variable stays unset in the container. `stop_grace_period: 20s`, because the server drains for up to 15 s and Docker's default
     grace is 10 s.
   - `deploy/.env.example` sets `COMPOSE_PROFILES=embeddings`, so `up` includes Ollama by default;
-    `COMPOSE_PROFILES=` in the shell overrides it. The deploy targets clear it. It lists the
+    `COMPOSE_PROFILES=` in the shell overrides it. The deploy targets set it themselves: `task deploy`
+    and `task deploy:fixed` to `embeddings` unless `EMBEDDINGS=0`, `task test:e2e` to empty. It lists the
     `PAPERCUTS_AUTH_*` variables commented out; the deploy targets unset them, so every instance
     runs with auth off.
 - **Pinned versions.** Images are pinned by version or digest, and the model by tag, because a new

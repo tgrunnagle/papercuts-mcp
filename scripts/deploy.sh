@@ -150,12 +150,13 @@ enable_embeddings() {
 }
 
 # set_deploy_embeddings applies EMBEDDINGS to up and up-fixed: on unless it is
-# 0. With it off, it removes the Ollama containers an earlier deploy of the
+# 0. With it off, up removes the Ollama containers an earlier deploy of the
 # instance left, which compose up ignores while their profile is inactive.
+remove_ollama=""
 set_deploy_embeddings() {
 	case "${EMBEDDINGS:-1}" in
 	1) enable_embeddings ;;
-	0) compose --profile embeddings rm --stop --force ollama ollama-pull ;;
+	0) remove_ollama=1 ;;
 	*)
 		err "EMBEDDINGS='$EMBEDDINGS' is not valid: it must be 1 or 0"
 		exit 2
@@ -195,11 +196,23 @@ print_logs() {
 	printf -- '--- end of %s logs ---\n\n' "$what" >&2
 }
 
+# model_pulled succeeds when the instance's ollama-pull container has exited 0.
+model_pulled() {
+	local id state
+	id=$(compose --profile embeddings ps -a -q ollama-pull) || return 1
+	[ -n "$id" ] || return 1
+	state=$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id" | tr -d '\r') || return 1
+	[ "$state" = "exited 0" ]
+}
+
 # up builds the image, (re)starts the instance, and waits for /readyz. It sets
-# url on success. On failure it prints the logs, leaves the instance up
-# for inspection, and returns 1.
+# url once the server is ready. On failure it prints the logs, leaves the
+# instance up for inspection, and returns 1. With embeddings on, a failed model
+# pull is a failure too: compose starts the server regardless (the dependency is
+# not required), and /readyz does not check the embedder.
 up() {
 	printf 'Deploying instance %s (compose project %s)\n' "$instance" "$project"
+	[ -z "$remove_ollama" ] || compose --profile embeddings rm --stop --force ollama ollama-pull
 	if ! compose up -d --build --force-recreate; then
 		err "docker compose up failed for $project"
 		# Postgres may be what failed, before the server container started.
@@ -229,12 +242,18 @@ up() {
 	done
 	url="http://$addr"
 	printf '\nInstance: %s\nURL:      %s\nMCP:      %s/mcp\n' "$instance" "$url" "$url"
+	if [ "$EMBEDDING_ENABLED" = true ] && ! model_pulled; then
+		print_logs ollama ollama-pull
+		err "the embedding model pull failed; the server is up, but search is full-text and trigram only. Fix the cause and deploy again, or deploy without Ollama with EMBEDDINGS=0"
+		return 1
+	fi
 }
 
 # down removes the instance with every profile of the compose files active:
 # compose treats the services of an inactive profile as disabled, not as
-# orphans, so a down without the embeddings profile would leave a vector-tier
-# instance's ollama and ollama-pull containers, and the network they hold. The
+# orphans, so a down without the embeddings profile would leave the
+# ollama and ollama-pull containers of an instance deployed with embeddings,
+# and the network they hold. The
 # model volume is external to every instance, so down -v never removes it.
 # `down keep-volumes` leaves the instance's volumes, and so its database.
 down() {
@@ -301,7 +320,7 @@ down_fixed() {
 		# A vector-tier instance has the override's services too.
 		[[ $instance != *-e2e-vector ]] || compose_files+=(-f "$vector_override")
 		down keep-volumes
-		printf 'Kept its database volume. Remove that too with: PAPERCUTS_INSTANCE=%s task deploy:down\n' "$instance"
+		printf 'Kept its volumes (the database and, with embeddings, the model). Remove them too with: PAPERCUTS_INSTANCE=%s task deploy:down\n' "$instance"
 		return
 	done <<<"$holder"
 	printf 'No instance publishes port %s; nothing to remove\n' "$fixed_port"

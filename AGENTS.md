@@ -70,8 +70,8 @@ pinned tools.
 | `task release` | Publishes the GitHub release for the tag at HEAD. Run only by `.github/workflows/release.yml` (started by hand with a version); it fails outside GitHub Actions | Go, cosign, syft, `GITHUB_TOKEN` |
 | `task deploy` | Builds the image and starts (or replaces) this checkout's instance, waits for `/readyz`, and prints its URL; embeddings are on unless `EMBEDDINGS=0` | a reachable Docker daemon, curl; the Ollama image (about 8.6 GB) and registry access unless `EMBEDDINGS=0` |
 | `task deploy:fixed` | Builds the image and starts (or replaces) the instance named `fixed`, which every checkout shares, on `127.0.0.1:PORT` (default 28080) instead of a port Docker picks; `task deploy:fixed PORT=9000` picks another; embeddings are on unless `EMBEDDINGS=0` | as for `task deploy` |
-| `task deploy:fixed:down` | Removes the instance published on `127.0.0.1:PORT` (default 28080), whichever checkout deployed it: containers, network, and image, but not the database volume; `PORT=` matches `task deploy:fixed`'s | a reachable Docker daemon |
-| `task deploy:down` | Removes this checkout's instance: containers, network, database volume, and image | a reachable Docker daemon |
+| `task deploy:fixed:down` | Removes the instance published on `127.0.0.1:PORT` (default 28080), whichever checkout deployed it: containers, network, and image, but not the volumes (the database and, with embeddings, the model); `PORT=` matches `task deploy:fixed`'s | a reachable Docker daemon |
+| `task deploy:down` | Removes this checkout's instance: containers, network, volumes (the database and, with embeddings, the model), and image | a reachable Docker daemon |
 | `task deploy:list` | Lists every instance on the host, running or stopped, from every checkout | a reachable Docker daemon |
 | `task verify` | Runs `lint`, `test`, `test:integration`, and `test:e2e` in that order, stopping at the first failure | everything above |
 
@@ -139,7 +139,8 @@ rebuilds and replaces the server container, keeping the database) or
 settings. Each instance downloads the model into its own volume on its first deploy (not the model
 volume, which only the vector tier reads), and needs about 1 GB of RAM. `EMBEDDINGS=0`
 (`task deploy EMBEDDINGS=0`) deploys without Ollama, removing the instance's Ollama containers, and
-search then uses full-text and trigram matching only. It applies to that deploy only.
+search then uses full-text and trigram matching only. It applies to that deploy only. When the
+model pull fails, the target fails and prints Ollama's logs; the server stays up without it.
 
 `task deploy:fixed` deploys this checkout's code to the **fixed instance**, always named `fixed`
 whichever checkout runs it (it ignores `PAPERCUTS_INSTANCE`), on `http://127.0.0.1:28080` (or
@@ -148,8 +149,8 @@ worktrees. There is one fixed instance on the host: deploying it from another ch
 running server, and deploying it with another `PORT` moves it there. When another instance already
 publishes the port, the target names that instance and fails, so pick another `PORT` or remove it.
 `task deploy:fixed:down` (with the same `PORT`) removes the instance on the port but keeps its
-database volume, so deploying the instance again finds its data.
-`PAPERCUTS_INSTANCE=fixed task deploy:down` removes the volume too, from any checkout. A checkout
+volumes, so deploying the instance again finds its data.
+`PAPERCUTS_INSTANCE=fixed task deploy:down` removes the volumes too, from any checkout. A checkout
 whose own instance name is `fixed` (a directory named `fixed`) shares the fixed instance, so its
 `task deploy:down` deletes that database; set `PAPERCUTS_INSTANCE` there.
 
