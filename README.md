@@ -2,21 +2,23 @@
 
 An [MCP](https://modelcontextprotocol.io) server that AI agents use to **record** and **retrieve**
 workflow papercuts: gotchas, recurring workarounds, flaky tools, misleading docs, and other friction
-that keeps costing time across sessions.
+that keeps costing time across sessions. It also records **bugs** that agents find outside their
+task, each papercut being of type `friction` or `bug`. It remembers bugs for other agents and does
+not replace your project's issue tracker.
 
 An agent uses the retrieved papercuts in one of two ways, depending on why the session exists:
 
 - **Workaround mode.** At the start of a task, or on hitting an error, the agent searches for known
   papercuts that match its context and applies the documented workarounds instead of rediscovering
   them.
-- **Fix mode.** In a session meant to pay down friction, the agent lists the highest-impact active
-  papercuts, plans fixes, links issues and PRs, and resolves papercuts once they are fixed.
+- **Fix mode.** In a session meant to pay down papercuts, the agent lists the highest-impact active
+  ones, plans fixes, links issues and PRs, and resolves papercuts once they are fixed.
 
 A papercut is one **report** (title, description, optional workaround, and context such as the
 repository) plus **addendums**: each **occurrence** of it, later notes, workarounds, and root
-causes, and state changes. Reports and addendums are never edited or deleted; status, severity,
-and links are metadata that can be. The server stores everything in Postgres with pgvector and
-searches it with full-text, trigram, and semantic vector matching. Embeddings come from any
+causes, and state changes. Reports and addendums are never edited or deleted; type, status,
+severity, and links are metadata that can be. The server stores everything in Postgres with pgvector
+and searches it with full-text, trigram, and semantic vector matching. Embeddings come from any
 OpenAI-compatible embeddings API, by default a local Ollama.
 
 > **Local use only, unless you turn on authentication.** Authentication is off by default, and
@@ -162,12 +164,12 @@ The client then offers:
 
   | Tool | Use it to |
   |---|---|
-  | `papercuts_search` | Find papercuts by query and context, or browse them by state, severity, and recency |
+  | `papercuts_search` | Find papercuts by query and context, or browse them by type, state, severity, and recency |
   | `papercuts_get` | Read papercuts in full, with their addendums |
-  | `papercuts_report` | Report a new papercut; it returns `possible_duplicates` instead when one already exists |
+  | `papercuts_report` | Report a new papercut, friction or a bug; it returns `possible_duplicates` instead when one already exists |
   | `papercuts_record_occurrence` | Record that you hit a known papercut again (`reopen: true` for a fixed one that came back) |
   | `papercuts_add_addendum` | Add a better workaround, the root cause, or a note |
-  | `papercuts_update` | Change severity, resolve, reactivate, or link issues and PRs |
+  | `papercuts_update` | Change the type or severity, resolve, reactivate, or link issues and PRs |
 
 - **Four prompts** with the usage guidance agents need: `papercuts-overview` (what a papercut is,
   and the two modes), `papercuts-check` (the task-start search), `papercuts-filing` (when and how to
@@ -178,7 +180,8 @@ The client then offers:
   clients list these as prompts and resources.
 
 The server's instructions, sent in the MCP handshake, tell agents to search before non-trivial work
-and to report friction that cost them time.
+and to report friction that cost them time and bugs they find outside their task, but never security
+vulnerabilities.
 
 ### Reaching sub-agents
 
@@ -196,6 +199,9 @@ If a papercuts MCP server is connected (tools named `papercuts_*`), use it:
 - When something costs you time (a flaky tool, a misleading error, a setup snag),
   search first, then call `papercuts_record_occurrence` on a match or `papercuts_report`
   for a new one, and carry on with your task. Never include secrets.
+- When you find a bug outside your task, do the same, and report it with `type: "bug"`.
+  Never report a security vulnerability: reports are permanent, and redaction does not
+  catch such details.
 
 If no such tools are available, ignore this section.
 ```
@@ -244,7 +250,7 @@ papercuts_report {
   "severity": "medium",
   "context": {"repo_name": "acme/web", "tool": "make"}
 }
-→ {"status": "created", "papercut": {"id": 1, "occurrence_count": 1, "current_workaround": "Stop the host Postgres …", …}}
+→ {"status": "created", "papercut": {"id": 1, "type": "friction", "occurrence_count": 1, "current_workaround": "Stop the host Postgres …", …}}
 ```
 
 A later session hits the same thing and tries to report it again. The server finds the existing
@@ -266,9 +272,9 @@ papercuts_record_occurrence {"id": 1, "body": "Hit again on a fresh laptop with 
 → {"papercut": {"id": 1, "occurrence_count": 2, …}}
 ```
 
-Later, in a session meant to fix friction (fix mode), an agent browses the repository's papercuts
-by how often they happen, reads the top one, and fixes it. When its pull request opens, the agent
-links it, and the papercut stays active:
+Later, in a session meant to pay down papercuts (fix mode), an agent browses the repository's
+papercuts by how often they happen, reads the top one, and fixes it. When its pull request opens,
+the agent links it, and the papercut stays active:
 
 ```json
 papercuts_search {"context_filter": {"repo_name": "acme/web"}, "sort": "occurrences"}

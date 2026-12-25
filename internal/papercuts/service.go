@@ -77,6 +77,8 @@ type Report struct {
 	Description string
 	// Workaround is nil when the report gives none.
 	Workaround *string
+	// Type is empty when omitted; it then defaults to DefaultType.
+	Type Type
 	// Severity is empty when omitted; it then defaults to DefaultSeverity.
 	Severity Severity
 	// Context is nil when omitted.
@@ -113,8 +115,8 @@ type CreateResult struct {
 var errStopped = errors.New("create stopped by its pre-insert step")
 
 // Create stores a new papercut: its papercuts, papercut_metadata, and
-// papercut_search rows in one write transaction, with severity defaulting to
-// medium. step may be nil.
+// papercut_search rows in one write transaction, with type defaulting to
+// friction and severity to medium. step may be nil.
 //
 // After redaction and validation, and before the transaction opens, it
 // embeds the report's text, so the embedder only ever sees redacted text and
@@ -129,6 +131,11 @@ func (s *Service) Create(ctx context.Context, r Report, step PreInsertStep) (Cre
 		Workaround:  s.optText(&ks, r.Workaround),
 		Context:     s.context(&ks, r.Context),
 	}
+	typ, err := ParseType(string(r.Type))
+	if err != nil {
+		return CreateResult{}, err
+	}
+	np.Type = typ
 	sev, err := ParseSeverity(string(r.Severity))
 	if err != nil {
 		return CreateResult{}, err

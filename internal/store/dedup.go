@@ -138,7 +138,7 @@ func (s *Store) ScoreDuplicates(ctx context.Context, tx pgx.Tx, q papercuts.Dedu
 // read only when it is a string; fix_pr_url only while the papercut is active
 // and its metadata context's github.pr_url is a string matching
 // papercuts.FixPRURLPattern.
-const summaryColumns = `p.id, p.title, m.severity::text, m.active, m.resolution::text, m.resolved_at,
+const summaryColumns = `p.id, p.title, m.type::text, m.severity::text, m.active, m.resolution::text, m.resolved_at,
 	m.duplicate_of, s.current_workaround, s.current_root_cause, s.occurrence_count, s.last_seen_at, p.created_at,
 	CASE WHEN jsonb_typeof(p.context->'repo_name') = 'string' THEN p.context->>'repo_name' END,
 	CASE WHEN m.active AND jsonb_typeof(m.context->'github'->'pr_url') = 'string'
@@ -162,14 +162,15 @@ func (s *Store) SummariesTx(ctx context.Context, tx pgx.Tx, ids []int64) ([]pape
 	sums, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (papercuts.Summary, error) {
 		var (
 			sm         papercuts.Summary
+			typ        string
 			severity   string
 			resolution *string
 		)
-		if err := r.Scan(&sm.ID, &sm.Title, &severity, &sm.Active, &resolution, &sm.ResolvedAt,
+		if err := r.Scan(&sm.ID, &sm.Title, &typ, &severity, &sm.Active, &resolution, &sm.ResolvedAt,
 			&sm.DuplicateOf, &sm.CurrentWorkaround, &sm.RootCause, &sm.OccurrenceCount, &sm.LastSeenAt, &sm.CreatedAt, &sm.RepoName, &sm.FixPRURL); err != nil {
 			return papercuts.Summary{}, err
 		}
-		sm.Severity = papercuts.Severity(severity)
+		sm.Type, sm.Severity = papercuts.Type(typ), papercuts.Severity(severity)
 		sm.Resolution = toResolution(resolution)
 		return sm, nil
 	})

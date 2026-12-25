@@ -18,8 +18,8 @@ const Name = "papercuts-mcp"
 // together with § 8.2, which TestInstructionsMatchDesign holds it to.
 const Instructions = "Known gotchas, workarounds, known issues, and flaky tools for this workflow (\"papercuts\"). " +
 	"Before non-trivial work, call `papercuts_search` with your context (e.g. `repo_name`) to learn known workarounds. " +
-	"When you hit friction that cost you time, search first, then either `papercuts_record_occurrence` or `papercuts_report`, and continue your task. " +
-	"Never include secrets. " +
+	"When you hit friction that cost you time, or find a bug outside your task, search first, then either `papercuts_record_occurrence` or `papercuts_report` (with type `bug` for a bug), and continue your task. " +
+	"Never include secrets, and never report security vulnerabilities: reports are permanent, and redaction does not catch such details. " +
 	"For detailed guidance use the `papercuts-*` skills or prompts."
 
 // Searcher runs papercuts_search (papercuts.Searcher implements it).

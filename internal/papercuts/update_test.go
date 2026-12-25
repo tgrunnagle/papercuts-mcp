@@ -28,12 +28,12 @@ func fixContext() map[string]any {
 }
 
 func activeRow() papercuts.Metadata {
-	return papercuts.Metadata{PapercutID: 1, Severity: papercuts.SeverityMedium, Active: true, Context: fixContext()}
+	return papercuts.Metadata{PapercutID: 1, Type: papercuts.TypeFriction, Severity: papercuts.SeverityMedium, Active: true, Context: fixContext()}
 }
 
 func resolvedRow(r papercuts.Resolution, dup *int64) papercuts.Metadata {
 	return papercuts.Metadata{
-		PapercutID: 1, Severity: papercuts.SeverityMedium, Active: false,
+		PapercutID: 1, Type: papercuts.TypeFriction, Severity: papercuts.SeverityMedium, Active: false,
 		Resolution: &r, ResolutionNote: new("closed in #2"), DuplicateOf: dup, ResolvedAt: &tThen,
 		Context: fixContext(),
 	}
@@ -73,6 +73,7 @@ type transitionCase struct {
 	wantResolution  papercuts.Resolution // "" for nil
 	wantNote        string               // "" for nil
 	wantDuplicateOf int64                // 0 for nil
+	wantType        papercuts.Type       // "" for unchanged
 	wantSeverity    papercuts.Severity   // "" for unchanged
 	wantResolvedAt  resolvedAt
 	wantContext     map[string]any // nil for unchanged
@@ -84,6 +85,21 @@ func transitionTable() []transitionCase {
 	tooLong := strings.Repeat("n", papercuts.MaxResolutionNoteLen+1)
 	return []transitionCase{
 		// Accepted.
+		{
+			name: "type only, omitted fields unchanged",
+			cur:  activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.Type = papercuts.Some(papercuts.TypeBug) }),
+			wantChanged: true, wantActive: true, wantType: papercuts.TypeBug, wantResolvedAt: atNil,
+		},
+		{
+			name: "same type is a no-op",
+			cur:  activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.Type = papercuts.Some(papercuts.TypeFriction) }),
+			wantActive: true, wantResolvedAt: atNil,
+		},
+		{
+			name: "type on an inactive papercut",
+			cur:  resolvedRow(papercuts.ResolutionFixed, nil), req: req(func(r *papercuts.UpdateRequest) { r.Type = papercuts.Some(papercuts.TypeBug) }),
+			wantChanged: true, wantType: papercuts.TypeBug, wantResolution: papercuts.ResolutionFixed, wantNote: "closed in #2",
+		},
 		{
 			name: "severity only, omitted fields unchanged",
 			cur:  activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.Severity = papercuts.Some(papercuts.SeverityHigh) }),
@@ -243,6 +259,7 @@ func transitionTable() []transitionCase {
 
 		// Rejected: nulls and empty calls (AC2.1).
 		{name: "no field", cur: activeRow(), req: req(func(*papercuts.UpdateRequest) {}), wantErrType: "validation", wantErr: "sets no field"},
+		{name: "null type", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.Type = papercuts.Null[papercuts.Type]() }), wantErrType: "validation", wantErr: "type: must not be null"},
 		{name: "null severity", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.Severity = papercuts.Null[papercuts.Severity]() }), wantErrType: "validation", wantErr: "severity: must not be null"},
 		{name: "null active", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.Active = papercuts.Null[bool]() }), wantErrType: "validation", wantErr: "active: must not be null"},
 		{name: "null resolution", cur: resolvedRow(papercuts.ResolutionFixed, nil), req: req(func(r *papercuts.UpdateRequest) { r.Resolution = papercuts.Null[papercuts.Resolution]() }), wantErrType: "validation", wantErr: "resolution: must not be null"},
@@ -251,6 +268,8 @@ func transitionTable() []transitionCase {
 		{name: "null context_patch", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.ContextPatch = papercuts.Null[any]() }), wantErrType: "validation", wantErr: "context_patch: must not be null"},
 
 		// Rejected: values.
+		{name: "unknown type", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.Type = papercuts.Some(papercuts.Type("chore")) }), wantErrType: "validation", wantErr: "type: is not an allowed value; allowed values: friction, bug"},
+		{name: "empty type", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.Type = papercuts.Some(papercuts.Type("")) }), wantErrType: "validation", wantErr: "type: is not an allowed value"},
 		{name: "unknown severity", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.Severity = papercuts.Some(papercuts.Severity("urgent")) }), wantErrType: "validation", wantErr: "allowed values: low, medium, high"},
 		{name: "empty severity", cur: activeRow(), req: req(func(r *papercuts.UpdateRequest) { r.Severity = papercuts.Some(papercuts.Severity("")) }), wantErrType: "validation", wantErr: "severity: is not an allowed value"},
 		{name: "unknown resolution", cur: resolvedRow(papercuts.ResolutionFixed, nil), req: req(func(r *papercuts.UpdateRequest) { r.Resolution = papercuts.Some(papercuts.Resolution("done")) }), wantErrType: "validation", wantErr: "resolution: is not an allowed value"},
@@ -434,6 +453,13 @@ func checkTransition(t *testing.T, tc transitionCase, got papercuts.Transition) 
 	if dup := deref(md.DuplicateOf); dup != tc.wantDuplicateOf {
 		t.Errorf("duplicate_of = %d, want %d", dup, tc.wantDuplicateOf)
 	}
+	wantType := tc.cur.Type
+	if tc.wantType != "" {
+		wantType = tc.wantType
+	}
+	if md.Type != wantType {
+		t.Errorf("type = %q, want %q", md.Type, wantType)
+	}
 	wantSev := tc.cur.Severity
 	if tc.wantSeverity != "" {
 		wantSev = tc.wantSeverity
@@ -558,12 +584,12 @@ func TestStateChangeContext(t *testing.T) {
 
 func TestFieldDecodesOmittedNullAndValue(t *testing.T) {
 	var r papercuts.UpdateRequest
-	err := json.Unmarshal([]byte(`{"id": 7, "severity": "high", "active": null, "duplicate_of": 3,
+	err := json.Unmarshal([]byte(`{"id": 7, "type": "bug", "severity": "high", "active": null, "duplicate_of": 3,
 		"context_patch": {"github": {"pr_url": null}}}`), &r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.ID != 7 || r.Severity != papercuts.Some(papercuts.SeverityHigh) || r.Active != papercuts.Null[bool]() ||
+	if r.ID != 7 || r.Type != papercuts.Some(papercuts.TypeBug) || r.Severity != papercuts.Some(papercuts.SeverityHigh) || r.Active != papercuts.Null[bool]() ||
 		r.DuplicateOf != papercuts.Some(int64(3)) {
 		t.Errorf("decoded %+v", r)
 	}

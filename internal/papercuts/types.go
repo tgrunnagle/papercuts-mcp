@@ -33,6 +33,7 @@ type Addendum struct {
 // Metadata is the editable part of a papercut (§ 4.5).
 type Metadata struct {
 	PapercutID int64    `json:"papercut_id"`
+	Type       Type     `json:"type"`
 	Severity   Severity `json:"severity"`
 	Active     bool     `json:"active"`
 	// Resolution, ResolutionNote, and ResolvedAt are nil while active.
@@ -59,6 +60,34 @@ type Projection struct {
 	// LastSeenAt is the latest created_at among the report and its
 	// occurrence addendums.
 	LastSeenAt time.Time `json:"last_seen_at"`
+}
+
+// Type is what a papercut records (§ 4.5).
+type Type string
+
+// Types.
+const (
+	// TypeFriction is a problem in the workflow around the work, such as a
+	// misleading doc, a setup trap, or a flaky test.
+	TypeFriction Type = "friction"
+	// TypeBug is software that does not do what it is meant to do, whoever
+	// ships it.
+	TypeBug Type = "bug"
+)
+
+// DefaultType is the type of a report that omits one.
+const DefaultType = TypeFriction
+
+// Types lists every type.
+var Types = []Type{TypeFriction, TypeBug}
+
+// ParseType parses a type. The empty string stands for an omitted type and
+// resolves to DefaultType. Matching is exact and case-sensitive.
+func ParseType(s string) (Type, error) {
+	if s == "" {
+		return DefaultType, nil
+	}
+	return parseEnum("type", s, Types)
 }
 
 // Severity is how much a papercut costs (§ 4.5). Severities are ordered:

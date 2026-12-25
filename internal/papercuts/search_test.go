@@ -199,6 +199,8 @@ func TestSearchParamFormats(t *testing.T) {
 		{"empty state", papercuts.SearchInput{State: sp("")}, "state", []string{"state", "active, inactive, any"}},
 		{"unknown resolution", papercuts.SearchInput{Resolution: sp("done")}, "resolution",
 			[]string{"resolution", "fixed, obsolete, duplicate, wont_fix, invalid"}},
+		{"unknown type", papercuts.SearchInput{Type: sp("chore")}, "type", []string{"type", "friction, bug"}},
+		{"empty type", papercuts.SearchInput{Type: sp("")}, "type", []string{"type", "friction, bug"}},
 		{"unknown severity_min", papercuts.SearchInput{SeverityMin: sp("critical")}, "severity_min",
 			[]string{"severity_min", "low, medium, high"}},
 		{"unknown sort", papercuts.SearchInput{Sort: sp("newest")}, "sort",
@@ -217,7 +219,7 @@ func TestSearchParamFormats(t *testing.T) {
 	// Accepted forms, including a fractional second and an offset.
 	idx := &fakeIndex{}
 	_, err := searcher(idx, nil, nil).Search(context.Background(), papercuts.SearchInput{
-		SeenSince: sp("2026-01-02T15:04:05.123+02:00"), State: sp("any"), SeverityMin: sp("high"),
+		SeenSince: sp("2026-01-02T15:04:05.123+02:00"), State: sp("any"), Type: sp("bug"), SeverityMin: sp("high"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +228,8 @@ func TestSearchParamFormats(t *testing.T) {
 	if f.SeenSince == nil || !f.SeenSince.Equal(time.Date(2026, 1, 2, 13, 4, 5, 123e6, time.UTC)) {
 		t.Errorf("seen_since = %v", f.SeenSince)
 	}
-	if f.SeverityMin == nil || *f.SeverityMin != papercuts.SeverityHigh || f.State != papercuts.SearchStateAny {
+	if f.SeverityMin == nil || *f.SeverityMin != papercuts.SeverityHigh || f.State != papercuts.SearchStateAny ||
+		f.Type == nil || *f.Type != papercuts.TypeBug {
 		t.Errorf("filter = %+v", f)
 	}
 }
@@ -311,6 +314,7 @@ func TestCursorBinding(t *testing.T) {
 		"sort":              func(in *papercuts.SearchInput) { in.Sort = sp("severity") },
 		"default sort":      func(in *papercuts.SearchInput) { in.Sort = nil },
 		"state":             func(in *papercuts.SearchInput) { in.State = sp("any") },
+		"type":              func(in *papercuts.SearchInput) { in.Type = sp("bug") },
 		"severity_min":      func(in *papercuts.SearchInput) { in.SeverityMin = sp("high") },
 		"resolution":        func(in *papercuts.SearchInput) { in.Resolution = sp("fixed") },
 		"seen_since":        func(in *papercuts.SearchInput) { in.SeenSince = sp("2026-01-01T00:00:00Z") },
@@ -323,6 +327,24 @@ func TestCursorBinding(t *testing.T) {
 		if ve.Field != "cursor" || ve.Error() != "cursor was issued for a different search; repeat the search without cursor" {
 			t.Errorf("%s changed: error = %q (field %q)", name, ve.Error(), ve.Field)
 		}
+	}
+
+	// A cursor issued with type: bug is refused with another type and with
+	// none, and accepted with the same one (#88 AC2.4).
+	bugs := papercuts.SearchInput{Type: sp("bug"), Limit: ip(1)}
+	out, err = searcher(&fakeIndex{hits: hits(9, 8)}, nil, nil).Search(ctx, bugs)
+	if err != nil || out.NextCursor == "" {
+		t.Fatalf("first page of bugs: %v, %q", err, out.NextCursor)
+	}
+	for name, typ := range map[string]*string{"friction": sp("friction"), "none": nil} {
+		ve := rejected(t, papercuts.SearchInput{Type: typ, Cursor: sp(out.NextCursor)})
+		if ve.Field != "cursor" || ve.Error() != papercuts.ErrCursorMismatch {
+			t.Errorf("cursor for type bug with type %s: error = %q (field %q)", name, ve.Error(), ve.Field)
+		}
+	}
+	bugs.Cursor = sp(out.NextCursor)
+	if _, err := searcher(&fakeIndex{hits: hits(9, 8)}, nil, nil).Search(ctx, bugs); err != nil {
+		t.Errorf("cursor for type bug with type bug: %v", err)
 	}
 
 	// An equal search written differently still accepts the cursor: an

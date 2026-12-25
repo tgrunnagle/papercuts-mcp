@@ -46,6 +46,7 @@ func (f *Field[T]) UnmarshalJSON(b []byte) error {
 // UpdateRequest is a papercuts_update call (docs/design/mvp.md § 4.5, § 8.3).
 type UpdateRequest struct {
 	ID             int64             `json:"id"`
+	Type           Field[Type]       `json:"type"`
 	Severity       Field[Severity]   `json:"severity"`
 	Active         Field[bool]       `json:"active"`
 	Resolution     Field[Resolution] `json:"resolution"`
@@ -84,6 +85,9 @@ func ApplyUpdate(cur Metadata, req UpdateRequest, now time.Time) (Transition, er
 		return Transition{}, err
 	}
 	next := cur
+	if req.Type.Set {
+		next.Type = req.Type.Value
+	}
 	if req.Severity.Set {
 		next.Severity = req.Severity.Value
 	}
@@ -100,7 +104,7 @@ func ApplyUpdate(cur Metadata, req UpdateRequest, now time.Time) (Transition, er
 
 	t := Transition{Metadata: next, Cleared: cleared}
 	t.StateChange = IsStateChange(cur, next)
-	t.Changed = t.StateChange || next.Severity != cur.Severity ||
+	t.Changed = t.StateChange || next.Type != cur.Type || next.Severity != cur.Severity ||
 		!equalPtr(next.ResolutionNote, cur.ResolutionNote) || !equalTime(next.ResolvedAt, cur.ResolvedAt) ||
 		!sameJSON(next.Context, cur.Context)
 	if !t.Changed {
@@ -215,7 +219,7 @@ func mergeContext(meta map[string]any, patch Field[any]) (map[string]any, error)
 }
 
 // CheckUpdateRequest runs the checks on an update that need no metadata
-// row: no explicit null, at least one field set, severity and resolution
+// row: no explicit null, at least one field set, type, severity, and resolution
 // values, the resolution_note (on the redacted note), and a context_patch
 // that is a JSON object. ApplyUpdate runs it too.
 func CheckUpdateRequest(req UpdateRequest) error {
@@ -223,6 +227,7 @@ func CheckUpdateRequest(req UpdateRequest) error {
 		name      string
 		set, null bool
 	}{
+		{"type", req.Type.Set, req.Type.Null},
 		{"severity", req.Severity.Set, req.Severity.Null},
 		{"active", req.Active.Set, req.Active.Null},
 		{"resolution", req.Resolution.Set, req.Resolution.Null},
@@ -239,6 +244,12 @@ func CheckUpdateRequest(req UpdateRequest) error {
 	}
 	if !set {
 		return &ValidationError{Field: "update", Rule: RuleNoField}
+	}
+	if req.Type.Set {
+		// parseEnum, not ParseType: an empty type is not an omitted one here.
+		if _, err := parseEnum("type", string(req.Type.Value), Types); err != nil {
+			return err
+		}
 	}
 	if req.Severity.Set && req.Severity.Value == "" {
 		return enumError("severity", "", Severities)

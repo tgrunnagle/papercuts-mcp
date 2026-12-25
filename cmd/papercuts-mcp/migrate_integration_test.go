@@ -260,14 +260,12 @@ func TestMigrateDownAndStatusNeedNoEmbeddingConfig(t *testing.T) {
 		if got := statuses(t, kv)["0002_embedding"]; got != "applied" {
 			t.Errorf("%s: status lists 0002 as %q, want applied", name, got)
 		}
-		// 0003 sits on top of 0002 and needs no embedding config either.
-		code, stdout, stderr := runWith([]string{"migrate", "down"}, kv)
-		if code != 0 || !strings.Contains(stdout, "rolled back 0003_root_cause") {
-			t.Errorf("%s: migrate down = %d, stdout %q, stderr %q", name, code, stdout, stderr)
-		}
-		code, stdout, stderr = runWith([]string{"migrate", "down"}, kv)
-		if code != 0 || !strings.Contains(stdout, "rolled back 0002_embedding") {
-			t.Errorf("%s: migrate down = %d, stdout %q, stderr %q", name, code, stdout, stderr)
+		// 0004 and 0003 sit on top of 0002 and need no embedding config either.
+		for _, want := range []string{"0004_papercut_type", "0003_root_cause", "0002_embedding"} {
+			code, stdout, stderr := runWith([]string{"migrate", "down"}, kv)
+			if code != 0 || !strings.Contains(stdout, "rolled back "+want) {
+				t.Errorf("%s: migrate down = %d, stdout %q, stderr %q; want %s rolled back", name, code, stdout, stderr, want)
+			}
 		}
 		if got := statuses(t, kv)["0002_embedding"]; got != "pending" {
 			t.Errorf("%s: status after down lists 0002 as %q, want pending", name, got)

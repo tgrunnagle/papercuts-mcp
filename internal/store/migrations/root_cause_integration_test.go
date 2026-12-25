@@ -101,12 +101,12 @@ func TestRootCauseMigrationMarksNothingStale(t *testing.T) {
 	markEmbedded(t, pool)
 
 	r := production(t, pool, 768)
-	if res, err := r.DownTo(ctx, 2); err != nil || !slices.Equal(versionsOf(res), []int64{3}) {
-		t.Fatalf("down to 2 = %v, %v; want 0003 rolled back", versionsOf(res), err)
+	if res, err := r.DownTo(ctx, 2); err != nil || !slices.Equal(versionsOf(res), []int64{4, 3}) {
+		t.Fatalf("down to 2 = %v, %v; want 0004 and 0003 rolled back", versionsOf(res), err)
 	}
 	before := rcRows(t, pool)
-	if got := versionsOf(up(t, r)); !slices.Equal(got, []int64{3}) {
-		t.Fatalf("up applied %v, want [3]", got)
+	if got := versionsOf(up(t, r)); !slices.Equal(got, []int64{3, 4}) {
+		t.Fatalf("up applied %v, want [3 4]", got)
 	}
 	if after := rcRows(t, pool); !slices.Equal(after, before) {
 		t.Errorf("0003 up changed papercut_search\n before %+v\n after  %+v", before, after)
@@ -144,14 +144,14 @@ func TestRootCauseMigrationDownUp(t *testing.T) {
 	wantRC := map[int64]string{relabelled: "the state endpoint returns NaN", repaired: "the buffer overflows its ring"}
 
 	r := production(t, pool, 768)
-	if res, err := r.DownTo(ctx, 2); err != nil || !slices.Equal(versionsOf(res), []int64{3}) {
-		t.Fatalf("down to 2 = %v, %v; want 0003 rolled back", versionsOf(res), err)
+	if res, err := r.DownTo(ctx, 2); err != nil || !slices.Equal(versionsOf(res), []int64{4, 3}) {
+		t.Fatalf("down to 2 = %v, %v; want 0004 and 0003 rolled back", versionsOf(res), err)
 	}
 	if got := columnType(t, pool, "papercut_search", "current_root_cause"); got != "" {
 		t.Fatalf("current_root_cause survived down as %q", got)
 	}
-	if got := versionsOf(up(t, r)); !slices.Equal(got, []int64{3}) {
-		t.Fatalf("second up applied %v, want [3]", got)
+	if got := versionsOf(up(t, r)); !slices.Equal(got, []int64{3, 4}) {
+		t.Fatalf("second up applied %v, want [3 4]", got)
 	}
 	if n := countRows(t, pool, "SELECT count(*) FROM addendums WHERE kind = 'root_cause'"); n != 3 {
 		t.Errorf("%d root_cause addendums after down and up, want 3", n)

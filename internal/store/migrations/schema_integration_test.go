@@ -29,6 +29,7 @@ var wantColumns = []string{
 	"column papercut_metadata.resolution_note text",
 	"column papercut_metadata.resolved_at timestamp with time zone",
 	"column papercut_metadata.severity severity not null default 'medium'::severity",
+	"column papercut_metadata.type papercut_type not null default 'friction'::papercut_type",
 	"column papercut_metadata.updated_at timestamp with time zone not null default now()",
 	"column papercut_search.current_root_cause text",
 	"column papercut_search.current_workaround text",
@@ -57,6 +58,7 @@ var wantForeignKeys = []string{
 
 var wantEnums = []string{
 	"enum addendum_kind note,workaround,occurrence,state_change,root_cause",
+	"enum papercut_type friction,bug",
 	"enum resolution fixed,obsolete,duplicate,wont_fix,invalid",
 	"enum severity low,medium,high",
 }

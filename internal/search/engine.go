@@ -33,6 +33,7 @@ func NewEngine(lists *Lists, dims int) *Engine {
 func toFilter(f papercuts.SearchFilter) Filter {
 	return Filter{
 		State:         State(f.State),
+		Type:          f.Type,
 		Resolution:    f.Resolution,
 		ContextFilter: f.ContextFilter,
 		SeverityMin:   f.SeverityMin,
@@ -170,7 +171,7 @@ func (e *Engine) preferred(ctx context.Context, ids []int64, prefer map[string]a
 // when it is a string; fix_pr_url only while the papercut is active and its
 // metadata context's github.pr_url is a string matching
 // papercuts.FixPRURLPattern.
-const summaryColumns = `p.id, p.title, m.severity::text, m.active, m.resolution::text, m.resolved_at,
+const summaryColumns = `p.id, p.title, m.type::text, m.severity::text, m.active, m.resolution::text, m.resolved_at,
 		m.duplicate_of, s.current_workaround, s.current_root_cause, s.occurrence_count, s.last_seen_at, p.created_at,
 		CASE WHEN jsonb_typeof(p.context->'repo_name') = 'string' THEN p.context->>'repo_name' END,
 		CASE WHEN m.active AND jsonb_typeof(m.context->'github'->'pr_url') = 'string'
@@ -181,15 +182,16 @@ const summaryColumns = `p.id, p.title, m.severity::text, m.active, m.resolution:
 func scanSummary(row pgx.CollectableRow, extra ...any) (papercuts.Summary, error) {
 	var (
 		s          papercuts.Summary
+		typ        string
 		severity   string
 		resolution *string
 	)
-	dest := append([]any{&s.ID, &s.Title, &severity, &s.Active, &resolution, &s.ResolvedAt,
+	dest := append([]any{&s.ID, &s.Title, &typ, &severity, &s.Active, &resolution, &s.ResolvedAt,
 		&s.DuplicateOf, &s.CurrentWorkaround, &s.RootCause, &s.OccurrenceCount, &s.LastSeenAt, &s.CreatedAt, &s.RepoName, &s.FixPRURL}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return papercuts.Summary{}, err
 	}
-	s.Severity = papercuts.Severity(severity)
+	s.Type, s.Severity = papercuts.Type(typ), papercuts.Severity(severity)
 	if resolution != nil {
 		r := papercuts.Resolution(*resolution)
 		s.Resolution = &r

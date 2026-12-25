@@ -96,6 +96,24 @@ func TestE2EUpdateSeverityOnly(t *testing.T) {
 	}
 }
 
+// TestE2EUpdateTypeOnly covers #88 AC1.4 on the wire: a call with only type
+// changes it in the metadata and the summary, with no state_change.
+func TestE2EUpdateTypeOnly(t *testing.T) {
+	e := newReadEnv(t)
+	id := e.titled(t, "csv export drops the last row")
+	out := doUpdate(t, e.cs, map[string]any{"id": id, "type": "bug"})
+	if out.Metadata.Type != "bug" || out.Papercut.Type != "bug" || out.Metadata.Severity != "medium" {
+		t.Errorf("type %q (summary %q), severity %q; want bug, bug, medium", out.Metadata.Type, out.Papercut.Type, out.Metadata.Severity)
+	}
+	if n := getOne(t, e.cs, id).AddendumCounts["state_change"]; n != 0 {
+		t.Errorf("%d state_change addendums, want none", n)
+	}
+	toolErr(t, e.cs, mcpserver.UpdateToolName, map[string]any{"id": id, "type": "chore", "severity": "high"}, "/properties/type", "friction", "bug")
+	if md := getOne(t, e.cs, id).Metadata; md.Type != "bug" || md.Severity != "medium" {
+		t.Errorf("after a rejected type: type %q, severity %q; want bug, medium", md.Type, md.Severity)
+	}
+}
+
 // TestE2EUpdateDuplicateOfFixed covers AC7.5.
 func TestE2EUpdateDuplicateOfFixed(t *testing.T) {
 	e := newReadEnv(t)
@@ -222,7 +240,7 @@ func TestE2EUpdateNoFields(t *testing.T) {
 func TestE2EUpdateNullRejected(t *testing.T) {
 	e := newReadEnv(t)
 	id := e.titled(t, "null is not omitted")
-	for _, field := range []string{"severity", "active", "resolution", "resolution_note", "duplicate_of", "context_patch"} {
+	for _, field := range []string{"type", "severity", "active", "resolution", "resolution_note", "duplicate_of", "context_patch"} {
 		t.Run(field, func(t *testing.T) {
 			args := map[string]any{"id": id, field: nil}
 			if field == "severity" {
@@ -230,9 +248,10 @@ func TestE2EUpdateNullRejected(t *testing.T) {
 			} else {
 				args["severity"] = "high"
 			}
-			toolErr(t, e.cs, mcpserver.UpdateToolName, args, field)
+			// The path, not the bare name: "type" is in other schema errors.
+			toolErr(t, e.cs, mcpserver.UpdateToolName, args, "/properties/"+field)
 			md := getOne(t, e.cs, id).Metadata
-			if md.Severity != "medium" || len(md.Context) != 0 || !md.Active {
+			if md.Type != "friction" || md.Severity != "medium" || len(md.Context) != 0 || !md.Active {
 				t.Errorf("metadata = %+v, want nothing written", md)
 			}
 		})
@@ -247,7 +266,7 @@ func TestE2EUpdateSchemaNonNull(t *testing.T) {
 		t.Fatalf("tools/list has no %s", mcpserver.UpdateToolName)
 	}
 	props := asMap(asMap(tool.InputSchema)["properties"])
-	for _, field := range []string{"severity", "active", "resolution", "resolution_note", "duplicate_of", "context_patch"} {
+	for _, field := range []string{"type", "severity", "active", "resolution", "resolution_note", "duplicate_of", "context_patch"} {
 		p := asMap(props[field])
 		typ, isString := p["type"].(string)
 		if !isString || typ == "null" || p["types"] != nil || p["anyOf"] != nil || p["oneOf"] != nil {

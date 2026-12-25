@@ -22,10 +22,19 @@
 //     handling (an occurrence and a workaround on the candidate), an
 //     unrelated report, and redaction of a GitHub token, which docker compose
 //     logs never shows.
+//   - TestFilingFlowRootCause: a report of another symptom of a papercut's
+//     root cause, created while the papercut has no root cause recorded and
+//     blocked as its duplicate once it has one.
 //   - TestFixMode: papercuts-fix's browses, fix links in the metadata
 //     context, a fixed resolution, and a duplicate resolution.
 //   - TestRegression: a report of a fixed papercut blocked as a regression,
 //     and the reopen with papercuts_record_occurrence.
+//
+// One scenario covers the papercut type:
+//
+//   - TestBugTracking: a bug and a friction papercut reported in one repo,
+//     found together and by each type, in a browse and in a query, and a
+//     wrong type corrected with papercuts_update.
 //
 // Two more scenarios take the shapes real use takes next:
 //

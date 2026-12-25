@@ -100,7 +100,7 @@ func (e *ValidationError) Error() string {
 	case RuleNull:
 		b.WriteString("must not be null; omit the field to leave it unchanged (null is only meaningful inside context_patch, where it deletes a key)")
 	case RuleNoField:
-		b.WriteString("sets no field; pass at least one of severity, active, resolution, resolution_note, duplicate_of, or context_patch")
+		b.WriteString("sets no field; pass at least one of type, severity, active, resolution, resolution_note, duplicate_of, or context_patch")
 	case RuleRange:
 		b.WriteString("is out of range")
 	case RuleFormat:

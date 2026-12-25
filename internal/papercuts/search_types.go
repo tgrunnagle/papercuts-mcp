@@ -71,6 +71,7 @@ const (
 // restrict.
 type SearchFilter struct {
 	State         SearchState
+	Type          *Type
 	Resolution    *Resolution
 	ContextFilter map[string]any
 	SeverityMin   *Severity
@@ -84,6 +85,7 @@ type SearchFilter struct {
 type Summary struct {
 	ID       int64    `json:"id"`
 	Title    string   `json:"title"`
+	Type     Type     `json:"type"`
 	Severity Severity `json:"severity"`
 	Active   bool     `json:"active"`
 	// Resolution and ResolvedAt are nil while active.
@@ -130,6 +132,7 @@ type SearchInput struct {
 	// selects browse mode.
 	Query      string
 	State      *string
+	Type       *string
 	Resolution *string
 	// ContextFilter and ContextPrefer are decoded JSON values; each must be
 	// a JSON object when given.

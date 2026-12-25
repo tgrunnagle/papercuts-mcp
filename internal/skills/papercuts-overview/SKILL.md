@@ -5,10 +5,15 @@ description: What a papercut is and is not, the two ways to use papercuts (worka
 
 # Papercuts overview
 
-A **papercut** is workflow friction that keeps costing agents time across sessions: a gotcha, a
-workaround that has to be rediscovered, a flaky tool, a misleading doc, a command that needs a
-non-obvious flag. The papercuts server records them so the next agent applies the known workaround
-instead of paying the cost again, and so someone can fix the cause.
+A **papercut** is a problem that keeps costing agents time across sessions. Each one has a **type**:
+
+- **`bug`**: software that does not do what it is meant to do, whoever ships it.
+- **`friction`** (the default): any other problem in the workflow around the work, such as a gotcha,
+  a workaround that has to be rediscovered, a flaky test, a misleading doc, or a command that needs
+  a non-obvious flag.
+
+The papercuts server records them so the next agent applies the known workaround instead of paying
+the cost again, and so someone can fix the cause.
 
 ## What a papercut is and is not
 
@@ -24,8 +29,13 @@ It is not a papercut:
 - flaky failures that passed on retry, unless they happen repeatedly
 - sandbox or permission prompts and denials
 - anything containing secrets, tokens, or credentials
-- the bug or feature that is your task: papercuts are friction in the workflow around the work,
-  and product bugs belong in the project's issue tracker
+- the bug or feature that is your task: papercuts are the problems you meet around it
+- a bug that your own unmerged change introduced
+- a security vulnerability: report it through the project's private channel, never here
+
+A bug you find in passing, outside your task, is a papercut of type `bug` when both conditions
+hold. The papercuts server remembers bugs for other agents; it does not replace the project's issue
+tracker.
 
 Reports and addendums are permanent: they cannot be edited or deleted. That is why the bar is
 strict. The `papercuts-filing` skill says how to apply it.
@@ -34,9 +44,9 @@ strict. The `papercuts-filing` skill says how to apply it.
 
 - **Workaround mode.** You are doing some other task. At the start, check for known papercuts that
   match your repo and your task, and apply their workarounds (the `papercuts-check` skill). When
-  you hit friction mid-task, search first, then record an occurrence on the known papercut or
-  report a new one, and continue your task (the `papercuts-filing` skill).
-- **Fix mode.** The session exists to pay down friction. Find the highest-impact active papercuts,
+  you hit friction or find a bug mid-task, search first, then record an occurrence on the known
+  papercut or report a new one, and continue your task (the `papercuts-filing` skill).
+- **Fix mode.** The session exists to pay down papercuts. Find the highest-impact active papercuts,
   plan fixes, link issues and pull requests, and resolve papercuts once the fix merges (the
   `papercuts-fix` skill).
 
@@ -44,18 +54,18 @@ strict. The `papercuts-filing` skill says how to apply it.
 
 | Need | Tool |
 |---|---|
-| Find papercuts by words (`query`), or browse them by context, state, severity, or recency (no `query`) | `papercuts_search` |
+| Find papercuts by words (`query`), or browse them by context, type, state, severity, or recency (no `query`) | `papercuts_search` |
 | Read whole papercuts (`ids`): the report, every context, metadata, the addendum history, and the versions and commits it was last seen with | `papercuts_get` |
-| Record a new papercut (`title`, `description`, `workaround`, `context`); the server checks it for duplicates first | `papercuts_report` |
+| Record a new papercut (`title`, `description`, `type`, `workaround`, `context`); the server checks it for duplicates first | `papercuts_report` |
 | Say you hit a known papercut again (`id`), or that a fixed one came back (`reopen: true`) | `papercuts_record_occurrence` |
 | Add a new or better workaround (`kind: "workaround"`), the root cause once you know it (`kind: "root_cause"`, one line), or a note (`kind: "note"`), to a papercut | `papercuts_add_addendum` |
-| Change severity, links (`context_patch`), or state: resolve (`active: false` with a `resolution` and `resolution_note`), close noise (`resolution: "invalid"`), reactivate (`active: true`) | `papercuts_update` |
+| Correct the type, change severity, links (`context_patch`), or state: resolve (`active: false` with a `resolution` and `resolution_note`), close noise (`resolution: "invalid"`), reactivate (`active: true`) | `papercuts_update` |
 
 `papercuts_search` works two ways. With a `query` it ranks by relevance and returns one page.
-Without one it browses: filter with `context_filter`, `state`, `severity_min`, and the rest, and
-order with `sort` (`last_seen`, `occurrences`, `severity`, `created`, or `resolved`). It returns
-active papercuts unless you pass `state`. Results are short summaries; call `papercuts_get` for the
-full text of the ones that matter.
+Without one it browses: filter with `context_filter`, `type`, `state`, `severity_min`, and the
+rest, and order with `sort` (`last_seen`, `occurrences`, `severity`, `created`, or `resolved`). It
+returns active papercuts of both types unless you pass `state` or `type`. Results are short
+summaries; call `papercuts_get` for the full text of the ones that matter.
 
 Papercuts carry a free-form **context**: a JSON object such as
 `{"repo_name": "org/repo", "tools": ["docker compose"]}`. Keys use letters, digits, `_`, and `-`,
@@ -74,5 +84,5 @@ permission. Describe the problem with a placeholder such as `$GITHUB_TOKEN` inst
 ## The other skills
 
 - `papercuts-check`: the task-start check, and what to do when you hit a known papercut.
-- `papercuts-filing`: whether to report friction, and how.
+- `papercuts-filing`: whether to report friction or a bug, and how.
 - `papercuts-fix`: planning fixes and resolving papercuts.

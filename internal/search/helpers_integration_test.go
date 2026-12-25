@@ -257,6 +257,7 @@ var queryVec = vecAt(0, -1)
 type filterCorpus struct {
 	low, medium, high int64 // active, by severity
 	fixed, obsolete   int64 // inactive, medium severity
+	// high and fixed are bugs; the others are friction.
 }
 
 // stale is when filterCorpus.low was last seen, and when obsolete was
@@ -270,11 +271,15 @@ func (e env) seedFilterCorpus(t *testing.T) filterCorpus {
 		np.Severity, np.Context = sev, repo(rp)
 		return np
 	}
+	bug := func(np store.NewPapercut) store.NewPapercut {
+		np.Type = papercuts.TypeBug
+		return np
+	}
 	ids := e.seed(t, []store.NewPapercut{
 		gadget("low", papercuts.SeverityLow, "c/d", 0.05),
 		gadget("medium", papercuts.SeverityMedium, "a/b", 0.2),
-		gadget("high", papercuts.SeverityHigh, "c/d", 0.4),
-		gadget("fixed", papercuts.SeverityMedium, "c/d", 0.3),
+		bug(gadget("high", papercuts.SeverityHigh, "c/d", 0.4)),
+		bug(gadget("fixed", papercuts.SeverityMedium, "c/d", 0.3)),
 		gadget("obsolete", papercuts.SeverityMedium, "c/d", 0.35),
 	})
 	c := filterCorpus{low: ids[0], medium: ids[1], high: ids[2], fixed: ids[3], obsolete: ids[4]}
@@ -301,6 +306,12 @@ var filterCases = []filterCase{
 		func(c filterCorpus) []int64 { return []int64{c.fixed, c.obsolete} }},
 	{"state any", anyState,
 		func(c filterCorpus) []int64 { return []int64{c.low, c.medium, c.high, c.fixed, c.obsolete} }},
+	{"type bug", Filter{State: StateAny, Type: ptr(papercuts.TypeBug)},
+		func(c filterCorpus) []int64 { return []int64{c.high, c.fixed} }},
+	{"type friction", Filter{State: StateAny, Type: ptr(papercuts.TypeFriction)},
+		func(c filterCorpus) []int64 { return []int64{c.low, c.medium, c.obsolete} }},
+	{"type bug, active", Filter{State: StateActive, Type: ptr(papercuts.TypeBug)},
+		func(c filterCorpus) []int64 { return []int64{c.high} }},
 	{"resolution fixed", Filter{State: StateInactive, Resolution: ptr(papercuts.ResolutionFixed)},
 		func(c filterCorpus) []int64 { return []int64{c.fixed} }},
 	{"severity_min medium", Filter{State: StateActive, SeverityMin: ptr(papercuts.SeverityMedium)},

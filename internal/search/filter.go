@@ -1,6 +1,7 @@
 package search
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,8 @@ const (
 // not here: a Filter is applied as given.
 type Filter struct {
 	State State
+	// Type keeps papercuts of this type.
+	Type *papercuts.Type
 	// Resolution keeps papercuts resolved this way.
 	Resolution *papercuts.Resolution
 	// ContextFilter keeps papercuts whose report, metadata, or non
@@ -90,6 +93,12 @@ func (f Filter) where(a *args) (string, error) {
 	case StateAny:
 	default:
 		return "", enumError("state", string(f.State), []State{StateActive, StateInactive, StateAny})
+	}
+	if f.Type != nil {
+		if !slices.Contains(papercuts.Types, *f.Type) {
+			return "", enumError("type", string(*f.Type), papercuts.Types)
+		}
+		conds = append(conds, "m.type = "+a.add(string(*f.Type))+"::text::papercut_type")
 	}
 	if f.Resolution != nil {
 		if _, err := papercuts.ParseResolution(string(*f.Resolution)); err != nil {

@@ -152,7 +152,7 @@ func TestE2ESearchSchema(t *testing.T) {
 	}
 	schema := asMap(tool.InputSchema)
 	props := asMap(schema["properties"])
-	want := []string{"query", "state", "resolution", "context_filter", "context_prefer", "severity_min",
+	want := []string{"query", "state", "type", "resolution", "context_filter", "context_prefer", "severity_min",
 		"seen_since", "resolved_since", "sort", "limit", "cursor"}
 	var got []string
 	for k := range props {
@@ -168,6 +168,7 @@ func TestE2ESearchSchema(t *testing.T) {
 	}
 	for prop, values := range map[string][]any{
 		"state": {"active", "inactive", "any"},
+		"type":  {"friction", "bug"},
 		"sort":  {"last_seen", "occurrences", "severity", "created", "resolved"},
 	} {
 		if got := asMap(props[prop])["enum"]; !reflect.DeepEqual(got, values) {
@@ -328,10 +329,14 @@ func TestE2EWriteToolSchemas(t *testing.T) {
 		t.Errorf("%s addendum_kinds items enum = %v, want it to include root_cause", mcpserver.GetToolName, enum)
 	}
 	report := asMap(asMap(tools[mcpserver.ReportToolName].InputSchema)["properties"])
-	for _, prop := range []string{"title", "description", "workaround", "severity", "context", "confirm_new"} {
+	for _, prop := range []string{"title", "description", "workaround", "type", "severity", "context", "confirm_new"} {
 		if _, ok := report[prop]; !ok {
 			t.Errorf("%s has no %s property", mcpserver.ReportToolName, prop)
 		}
+	}
+	typ := asMap(report["type"])
+	if want := []any{"friction", "bug"}; typ["type"] != "string" || !reflect.DeepEqual(typ["enum"], want) {
+		t.Errorf("%s type = %v, want a string with enum %v", mcpserver.ReportToolName, typ, want)
 	}
 }
 
@@ -354,7 +359,7 @@ func TestE2EUpdateToolAnnotations(t *testing.T) {
 }
 
 // updateFields are papercuts_update's optional fields.
-var updateFields = []string{"severity", "active", "resolution", "resolution_note", "duplicate_of", "context_patch"}
+var updateFields = []string{"type", "severity", "active", "resolution", "resolution_note", "duplicate_of", "context_patch"}
 
 // TestE2EUpdateSchema covers AC6.2.
 func TestE2EUpdateSchema(t *testing.T) {
@@ -377,7 +382,7 @@ func TestE2EUpdateSchema(t *testing.T) {
 		t.Errorf("properties = %v, want %v", got, want)
 	}
 	for prop, want := range map[string]any{
-		"id": "integer", "severity": "string", "active": "boolean", "resolution": "string",
+		"id": "integer", "type": "string", "severity": "string", "active": "boolean", "resolution": "string",
 		"resolution_note": "string", "duplicate_of": "integer", "context_patch": "object",
 	} {
 		if typ := asMap(props[prop])["type"]; typ != want {
@@ -385,6 +390,7 @@ func TestE2EUpdateSchema(t *testing.T) {
 		}
 	}
 	for prop, values := range map[string][]any{
+		"type":       {"friction", "bug"},
 		"severity":   {"low", "medium", "high"},
 		"resolution": {"fixed", "obsolete", "duplicate", "wont_fix", "invalid"},
 	} {

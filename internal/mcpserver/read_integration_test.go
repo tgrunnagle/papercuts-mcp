@@ -104,7 +104,7 @@ func TestE2ESearchSummaryShape(t *testing.T) {
 	if err := json.Unmarshal(b, &raw); err != nil || len(raw.Results) != 2 {
 		t.Fatalf("results %s: %v", b, err)
 	}
-	required := []string{"id", "title", "severity", "active", "current_workaround", "workaround_truncated",
+	required := []string{"id", "title", "type", "severity", "active", "current_workaround", "workaround_truncated",
 		"occurrence_count", "last_seen_at", "created_at"}
 	for _, r := range raw.Results {
 		for _, k := range required {
@@ -350,6 +350,8 @@ func TestE2ESearchBadFormatsAndEnums(t *testing.T) {
 		bad["query"] = "docker"
 		toolErr(t, e.cs, mcpserver.SearchToolName, bad, field)
 	}
+	// The bare word "type" is in other schema errors, so match the path.
+	toolErr(t, e.cs, mcpserver.SearchToolName, map[string]any{"query": "docker", "type": "chore"}, "/properties/type", "friction", "bug")
 	if n := len(e.emb.Calls()); n != 0 {
 		t.Errorf("embedder called %d times for rejected searches, want none", n)
 	}

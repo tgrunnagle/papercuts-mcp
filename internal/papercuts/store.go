@@ -73,8 +73,8 @@ type DedupQuery struct {
 }
 
 // NewPapercut is a report to store. The store writes it as given; the
-// service has already redacted and validated it and applied the default
-// severity.
+// service has already redacted and validated it and applied the default type
+// and severity.
 type NewPapercut struct {
 	Title       string
 	Description string
@@ -82,6 +82,8 @@ type NewPapercut struct {
 	Workaround *string
 	// Context is the report's context; nil is stored as an empty object.
 	Context map[string]any
+	// Type is a Type value, or empty to take the column's default.
+	Type Type
 	// Severity must be a Severity value; the store does not apply the
 	// default.
 	Severity Severity

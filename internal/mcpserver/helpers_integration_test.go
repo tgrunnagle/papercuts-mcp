@@ -196,6 +196,7 @@ type (
 	summaryOut struct {
 		ID                  int64      `json:"id"`
 		Title               string     `json:"title"`
+		Type                string     `json:"type"`
 		Severity            string     `json:"severity"`
 		Active              bool       `json:"active"`
 		Resolution          *string    `json:"resolution"`
@@ -250,6 +251,7 @@ type (
 		} `json:"recorded_commits"`
 	}
 	metadataOut struct {
+		Type           string         `json:"type"`
 		Severity       string         `json:"severity"`
 		Active         bool           `json:"active"`
 		Resolution     *string        `json:"resolution"`
