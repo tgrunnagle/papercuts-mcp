@@ -3,7 +3,8 @@
 # the Taskfile's deploy, deploy:fixed, deploy:down, deploy:list, test:e2e, and
 # test:e2e:vector targets.
 #
-#   deploy.sh up          build the image and start this checkout's instance
+#   deploy.sh up          build the image and start this checkout's instance, with
+#                         embeddings on unless EMBEDDINGS=0
 #   deploy.sh up-fixed PORT
 #                         the same for the fixed instance, named `fixed` from
 #                         every checkout, published on 127.0.0.1:PORT instead
@@ -130,9 +131,9 @@ readonly instance_unset_vars=(
 # assign a free port (an empty value would fall back to 8080). The password is
 # a fixed local-only one: the database is reachable only from the instance's
 # own network. COMPOSE_PROFILES is cleared in case the caller's shell sets it,
-# and EMBEDDING_ENABLED is false, so up and e2e run without Ollama; e2e-vector
-# then turns the embeddings profile on, leaving every other embedding variable
-# unset, so the vector tier runs the shipped defaults.
+# and EMBEDDING_ENABLED is false, so e2e runs without Ollama; up, up-fixed, and
+# e2e-vector then turn the embeddings profile on, leaving every other embedding
+# variable unset, so they run the shipped defaults.
 set_instance_env() {
 	unset "${instance_unset_vars[@]}"
 	export PAPERCUTS_PUBLISH_HOST=127.0.0.1
@@ -142,6 +143,24 @@ set_instance_env() {
 	export POSTGRES_PASSWORD=papercuts-local-only
 	PAPERCUTS_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
 	export PAPERCUTS_VERSION
+}
+
+enable_embeddings() {
+	export COMPOSE_PROFILES=embeddings EMBEDDING_ENABLED=true
+}
+
+# set_deploy_embeddings applies EMBEDDINGS to up and up-fixed: on unless it is
+# 0. With it off, it removes the Ollama containers an earlier deploy of the
+# instance left, which compose up ignores while their profile is inactive.
+set_deploy_embeddings() {
+	case "${EMBEDDINGS:-1}" in
+	1) enable_embeddings ;;
+	0) compose --profile embeddings rm --stop --force ollama ollama-pull ;;
+	*)
+		err "EMBEDDINGS='$EMBEDDINGS' is not valid: it must be 1 or 0"
+		exit 2
+		;;
+	esac
 }
 
 # make_empty_env_file creates the directory env_dir holding an empty file and
@@ -403,7 +422,7 @@ e2e_vector() {
 	export PAPERCUTS_E2E_MODEL=$model
 	ensure_model "$image" "$model"
 	compose_files+=(-f "$vector_override")
-	export COMPOSE_PROFILES=embeddings EMBEDDING_ENABLED=true
+	enable_embeddings
 	# Go's default 10-minute test timeout is too short for the tier:
 	# TestEmbedderOutage alone can wait two warm-ups and up to 5.5 minutes for
 	# the backfill worker. 20 minutes stays inside the e2e-vector CI job's 30.
@@ -464,6 +483,9 @@ set_instance_env
 env_dir=""
 trap '[ -z "$env_dir" ] || rm -rf "$env_dir"' EXIT
 make_empty_env_file
+case "$cmd" in
+up | up-fixed) set_deploy_embeddings ;;
+esac
 
 # Each command runs the function of its name, with - as _ (e2e-vector runs
 # e2e_vector, up-fixed up_fixed, down-fixed down_fixed).

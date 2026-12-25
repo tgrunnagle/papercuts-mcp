@@ -178,8 +178,10 @@ tasks:
   # papercuts-<instance name>, with an ephemeral loopback port; see AGENTS.md
   # and scripts/deploy.sh. PAPERCUTS_INSTANCE overrides the instance name.
   deploy:
-    desc: Build the image and (re)start this checkout's instance, then print its URL (needs Docker)
+    desc: Build the image and (re)start this checkout's instance, then print its URL (needs Docker; EMBEDDINGS=0 leaves out Ollama)
     preconditions: [*bash-precondition]
+    env:
+      EMBEDDINGS: '{{.EMBEDDINGS}}'
     cmds:
       - '"{{.BASH}}" scripts/deploy.sh up'
 
@@ -191,8 +193,10 @@ tasks:
   # ports dev servers usually take, and of the ephemeral range Docker assigns
   # from.
   deploy:fixed:
-    desc: Build the image and (re)start the instance every checkout shares, `fixed`, on 127.0.0.1:PORT (default 28080) (needs Docker)
+    desc: Build the image and (re)start the instance every checkout shares, `fixed`, on 127.0.0.1:PORT (default 28080) (needs Docker; EMBEDDINGS=0 leaves out Ollama)
     preconditions: [*bash-precondition]
+    env:
+      EMBEDDINGS: '{{.EMBEDDINGS}}'
     cmds:
       - '"{{.BASH}}" scripts/deploy.sh up-fixed {{.PORT | default "28080"}}'
 
