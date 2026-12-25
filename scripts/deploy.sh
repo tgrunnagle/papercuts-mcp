@@ -3,7 +3,8 @@
 # the Taskfile's deploy, deploy:fixed, deploy:down, deploy:list, test:e2e, and
 # test:e2e:vector targets.
 #
-#   deploy.sh up          build the image and start this checkout's instance
+#   deploy.sh up          build the image and start this checkout's instance, with
+#                         embeddings on unless EMBEDDINGS=0
 #   deploy.sh up-fixed PORT
 #                         the same for the fixed instance, named `fixed` from
 #                         every checkout, published on 127.0.0.1:PORT instead
@@ -130,9 +131,9 @@ readonly instance_unset_vars=(
 # assign a free port (an empty value would fall back to 8080). The password is
 # a fixed local-only one: the database is reachable only from the instance's
 # own network. COMPOSE_PROFILES is cleared in case the caller's shell sets it,
-# and EMBEDDING_ENABLED is false, so up and e2e run without Ollama; e2e-vector
-# then turns the embeddings profile on, leaving every other embedding variable
-# unset, so the vector tier runs the shipped defaults.
+# and EMBEDDING_ENABLED is false, so e2e runs without Ollama; up, up-fixed, and
+# e2e-vector then turn the embeddings profile on, leaving every other embedding
+# variable unset, so they run the shipped defaults.
 set_instance_env() {
 	unset "${instance_unset_vars[@]}"
 	export PAPERCUTS_PUBLISH_HOST=127.0.0.1
@@ -142,6 +143,25 @@ set_instance_env() {
 	export POSTGRES_PASSWORD=papercuts-local-only
 	PAPERCUTS_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
 	export PAPERCUTS_VERSION
+}
+
+enable_embeddings() {
+	export COMPOSE_PROFILES=embeddings EMBEDDING_ENABLED=true
+}
+
+# set_deploy_embeddings applies EMBEDDINGS to up and up-fixed: on unless it is
+# 0. With it off, up removes the Ollama containers an earlier deploy of the
+# instance left, which compose up ignores while their profile is inactive.
+remove_ollama=""
+set_deploy_embeddings() {
+	case "${EMBEDDINGS:-1}" in
+	1) enable_embeddings ;;
+	0) remove_ollama=1 ;;
+	*)
+		err "EMBEDDINGS='$EMBEDDINGS' is not valid: it must be 1 or 0"
+		exit 2
+		;;
+	esac
 }
 
 # make_empty_env_file creates the directory env_dir holding an empty file and
@@ -176,11 +196,23 @@ print_logs() {
 	printf -- '--- end of %s logs ---\n\n' "$what" >&2
 }
 
+# model_pulled succeeds when the instance's ollama-pull container has exited 0.
+model_pulled() {
+	local id state
+	id=$(compose --profile embeddings ps -a -q ollama-pull) || return 1
+	[ -n "$id" ] || return 1
+	state=$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id" | tr -d '\r') || return 1
+	[ "$state" = "exited 0" ]
+}
+
 # up builds the image, (re)starts the instance, and waits for /readyz. It sets
-# url on success. On failure it prints the logs, leaves the instance up
-# for inspection, and returns 1.
+# url once the server is ready. On failure it prints the logs, leaves the
+# instance up for inspection, and returns 1. With embeddings on, a failed model
+# pull is a failure too: compose starts the server regardless (the dependency is
+# not required), and /readyz does not check the embedder.
 up() {
 	printf 'Deploying instance %s (compose project %s)\n' "$instance" "$project"
+	[ -z "$remove_ollama" ] || compose --profile embeddings rm --stop --force ollama ollama-pull
 	if ! compose up -d --build --force-recreate; then
 		err "docker compose up failed for $project"
 		# Postgres may be what failed, before the server container started.
@@ -210,12 +242,18 @@ up() {
 	done
 	url="http://$addr"
 	printf '\nInstance: %s\nURL:      %s\nMCP:      %s/mcp\n' "$instance" "$url" "$url"
+	if [ "$EMBEDDING_ENABLED" = true ] && ! model_pulled; then
+		print_logs ollama ollama-pull
+		err "the embedding model pull failed; the server is up, but search is full-text and trigram only. Fix the cause and deploy again, or deploy without Ollama with EMBEDDINGS=0"
+		return 1
+	fi
 }
 
 # down removes the instance with every profile of the compose files active:
 # compose treats the services of an inactive profile as disabled, not as
-# orphans, so a down without the embeddings profile would leave a vector-tier
-# instance's ollama and ollama-pull containers, and the network they hold. The
+# orphans, so a down without the embeddings profile would leave the
+# ollama and ollama-pull containers of an instance deployed with embeddings,
+# and the network they hold. The
 # model volume is external to every instance, so down -v never removes it.
 # `down keep-volumes` leaves the instance's volumes, and so its database.
 down() {
@@ -282,7 +320,7 @@ down_fixed() {
 		# A vector-tier instance has the override's services too.
 		[[ $instance != *-e2e-vector ]] || compose_files+=(-f "$vector_override")
 		down keep-volumes
-		printf 'Kept its database volume. Remove that too with: PAPERCUTS_INSTANCE=%s task deploy:down\n' "$instance"
+		printf 'Kept its volumes (the database and, with embeddings, the model). Remove them too with: PAPERCUTS_INSTANCE=%s task deploy:down\n' "$instance"
 		return
 	done <<<"$holder"
 	printf 'No instance publishes port %s; nothing to remove\n' "$fixed_port"
@@ -403,7 +441,7 @@ e2e_vector() {
 	export PAPERCUTS_E2E_MODEL=$model
 	ensure_model "$image" "$model"
 	compose_files+=(-f "$vector_override")
-	export COMPOSE_PROFILES=embeddings EMBEDDING_ENABLED=true
+	enable_embeddings
 	# Go's default 10-minute test timeout is too short for the tier:
 	# TestEmbedderOutage alone can wait two warm-ups and up to 5.5 minutes for
 	# the backfill worker. 20 minutes stays inside the e2e-vector CI job's 30.
@@ -464,6 +502,9 @@ set_instance_env
 env_dir=""
 trap '[ -z "$env_dir" ] || rm -rf "$env_dir"' EXIT
 make_empty_env_file
+case "$cmd" in
+up | up-fixed) set_deploy_embeddings ;;
+esac
 
 # Each command runs the function of its name, with - as _ (e2e-vector runs
 # e2e_vector, up-fixed up_fixed, down-fixed down_fixed).

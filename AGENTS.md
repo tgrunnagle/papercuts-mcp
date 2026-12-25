@@ -68,10 +68,10 @@ pinned tools.
 | `task docker:build` | Builds the server image from `deploy/Dockerfile` as `papercuts-mcp:local`; `IMAGE=` and `VERSION=` override the tag and the stamped version | a reachable Docker daemon |
 | `task release:snapshot` | Builds the release archives and checksums into `dist/` with the pinned GoReleaser, as the release workflow does, but unsigned and unpublished; `SKIP=sign` also makes the SBOMs, which needs [syft](https://github.com/anchore/syft) on `PATH` | Go |
 | `task release` | Publishes the GitHub release for the tag at HEAD. Run only by `.github/workflows/release.yml` (started by hand with a version); it fails outside GitHub Actions | Go, cosign, syft, `GITHUB_TOKEN` |
-| `task deploy` | Builds the image and starts (or replaces) this checkout's instance, waits for `/readyz`, and prints its URL | a reachable Docker daemon, curl |
-| `task deploy:fixed` | Builds the image and starts (or replaces) the instance named `fixed`, which every checkout shares, on `127.0.0.1:PORT` (default 28080) instead of a port Docker picks; `task deploy:fixed PORT=9000` picks another | a reachable Docker daemon, curl |
-| `task deploy:fixed:down` | Removes the instance published on `127.0.0.1:PORT` (default 28080), whichever checkout deployed it: containers, network, and image, but not the database volume; `PORT=` matches `task deploy:fixed`'s | a reachable Docker daemon |
-| `task deploy:down` | Removes this checkout's instance: containers, network, database volume, and image | a reachable Docker daemon |
+| `task deploy` | Builds the image and starts (or replaces) this checkout's instance, waits for `/readyz`, and prints its URL; embeddings are on unless `EMBEDDINGS=0` | a reachable Docker daemon, curl; the Ollama image (about 8.6 GB) and registry access unless `EMBEDDINGS=0` |
+| `task deploy:fixed` | Builds the image and starts (or replaces) the instance named `fixed`, which every checkout shares, on `127.0.0.1:PORT` (default 28080) instead of a port Docker picks; `task deploy:fixed PORT=9000` picks another; embeddings are on unless `EMBEDDINGS=0` | as for `task deploy` |
+| `task deploy:fixed:down` | Removes the instance published on `127.0.0.1:PORT` (default 28080), whichever checkout deployed it: containers, network, and image, but not the volumes (the database and, with embeddings, the model); `PORT=` matches `task deploy:fixed`'s | a reachable Docker daemon |
+| `task deploy:down` | Removes this checkout's instance: containers, network, volumes (the database and, with embeddings, the model), and image | a reachable Docker daemon |
 | `task deploy:list` | Lists every instance on the host, running or stopped, from every checkout | a reachable Docker daemon |
 | `task verify` | Runs `lint`, `test`, `test:integration`, and `test:e2e` in that order, stopping at the first failure | everything above |
 
@@ -84,10 +84,10 @@ uses only bash builtins and flags that macOS, Linux, and Git Bash all support.
 Several agents can work on this repository at once, each in its own worktree, and each can deploy
 the server and run the e2e tests without colliding with the others.
 
-- **Instance**: one isolated deployment of `deploy/docker-compose.yml` (Postgres and the server),
-  the compose project `papercuts-<instance name>`. Its network, database volume, and image
-  (`papercuts-<instance name>-papercuts`) are all named from the project, and its server port is
-  a free one Docker picks, published on `127.0.0.1` only.
+- **Instance**: one isolated deployment of `deploy/docker-compose.yml` (Postgres, the server, and
+  Ollama unless embeddings are off), the compose project `papercuts-<instance name>`. Its
+  network, database volume, and image (`papercuts-<instance name>-papercuts`) are all named from
+  the project, and its server port is a free one Docker picks, published on `127.0.0.1` only.
 - **Instance name**: `PAPERCUTS_INSTANCE` when set, which must match `^[a-z0-9][a-z0-9-]{0,39}$`.
   Otherwise the checkout directory's base name, lowercased, with every character outside
   `a-z0-9-` replaced by `-`, cut to 40 characters. `task deploy:fixed` is the exception: it always
@@ -132,9 +132,15 @@ the MCP endpoint is that URL plus `/mcp`. To find the URL again, run `task deplo
 rebuilds and replaces the server container, keeping the database) or
 `docker compose -p papercuts-<instance name> port papercuts 8080`. Logs are in
 `docker compose -p papercuts-<instance name> logs papercuts`. The deploy targets set
-`PAPERCUTS_PUBLISH_HOST=127.0.0.1`, `EMBEDDING_ENABLED=false`, and a fixed local-only database
-password themselves, and pass `PAPERCUTS_LOG_LEVEL` and `PAPERCUTS_LOG_FORMAT` through from the
-shell.
+`PAPERCUTS_PUBLISH_HOST=127.0.0.1` and a fixed local-only database password themselves, and pass
+`PAPERCUTS_LOG_LEVEL` and `PAPERCUTS_LOG_FORMAT` through from the shell.
+
+`task deploy` and `task deploy:fixed` run the `embeddings` profile with the shipped embedding
+settings. Each instance downloads the model into its own volume on its first deploy (not the model
+volume, which only the vector tier reads), and needs about 1 GB of RAM. `EMBEDDINGS=0`
+(`task deploy EMBEDDINGS=0`) deploys without Ollama, removing the instance's Ollama containers, and
+search then uses full-text and trigram matching only. It applies to that deploy only. When the
+model pull fails, the target fails and prints Ollama's logs; the server stays up without it.
 
 `task deploy:fixed` deploys this checkout's code to the **fixed instance**, always named `fixed`
 whichever checkout runs it (it ignores `PAPERCUTS_INSTANCE`), on `http://127.0.0.1:28080` (or
@@ -143,8 +149,8 @@ worktrees. There is one fixed instance on the host: deploying it from another ch
 running server, and deploying it with another `PORT` moves it there. When another instance already
 publishes the port, the target names that instance and fails, so pick another `PORT` or remove it.
 `task deploy:fixed:down` (with the same `PORT`) removes the instance on the port but keeps its
-database volume, so deploying the instance again finds its data.
-`PAPERCUTS_INSTANCE=fixed task deploy:down` removes the volume too, from any checkout. A checkout
+volumes, so deploying the instance again finds its data.
+`PAPERCUTS_INSTANCE=fixed task deploy:down` removes the volumes too, from any checkout. A checkout
 whose own instance name is `fixed` (a directory named `fixed`) shares the fixed instance, so its
 `task deploy:down` deletes that database; set `PAPERCUTS_INSTANCE` there.
 
@@ -178,8 +184,8 @@ If the old instance still publishes the port, the first command moves it to a po
 `task test:e2e` uses its own instance, `<instance name>-e2e`, and `task test:e2e:vector` its own,
 `<instance name>-e2e-vector`, so neither touches the one `task deploy` started; `task test:e2e:kind`
 deploys no compose instance, only its kind cluster.
-`task test:e2e:vector` sets `COMPOSE_PROFILES=embeddings` and `EMBEDDING_ENABLED=true` itself;
-every other target deploys without Ollama. Instances stay until `task deploy:down`;
+`task deploy`, `task deploy:fixed`, and `task test:e2e:vector` deploy with Ollama; `task test:e2e`
+deploys without it. Instances stay until `task deploy:down`;
 `task deploy:list` shows the leftovers, and `PAPERCUTS_INSTANCE=<name> task deploy:down` removes
 one from any checkout. None of these targets touch the default project `papercuts` that a bare
 `docker compose up` uses.
